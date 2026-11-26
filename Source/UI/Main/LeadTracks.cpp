@@ -1,0 +1,248 @@
+#include "LeadTracks.h"
+
+#include "../../Audio/SourceAudio.h"
+#include "../../Models/SessionSave.h"
+#include "../../Undo/SongKeyEdits.h"
+
+#include <algorithm>
+
+LeadTracks::LeadTracks(Session& sessionToUse, SessionMixer& mixerToUse, Canvas& canvasToUse)
+    : session(sessionToUse), mixer(mixerToUse), canvas(canvasToUse)
+{
+}
+
+void LeadTracks::changed()
+{
+    if (onChanged)
+        onChanged();
+}
+
+bool LeadTracks::isLead(const juce::String& id) const
+{
+    const auto* track = session.find(id);
+    return track != nullptr && track->isEditable();
+}
+
+LeadTracks::Entry& LeadTracks::entry(const juce::String& id)
+{
+    auto& found = entries[id];
+    if (found.history == nullptr)
+        found.history = std::make_unique<PitchUndoManager>(kHistorySteps);
+    return found;
+}
+
+const LeadTracks::Entry* LeadTracks::find(const juce::String& id) const
+{
+    const auto found = entries.find(id);
+    return found != entries.end() ? &found->second : nullptr;
+}
+
+Project* LeadTracks::projectOf(const juce::String& id) const
+{
+    if (!isLead(id))
+        return nullptr;
+    if (id == active)
+        return canvas.shown();
+    const auto* found = find(id);
+    return found != nullptr ? found->project.get() : nullptr;
+}
+
+LeadTracks::Status LeadTracks::status(const juce::String& id) const
+{
+    if (const auto* found = find(id); found != nullptr && found->missing)
+        return Status::missing;
+    const auto* project = projectOf(id);
+    return project != nullptr && sessionsave::hasContent(*project) ? Status::ready : Status::empty;
+}
+
+std::vector<std::pair<juce::String, const Project*>> LeadTracks::projectsWithContent() const
+{
+    std::vector<std::pair<juce::String, const Project*>> out;
+    for (const auto& id : session.editableIds())
+        if (const auto* project = projectOf(id); project != nullptr && sessionsave::hasContent(*project))
+            out.emplace_back(id, project);
+    return out;
+}
+
+PitchUndoManager& LeadTracks::historyOf(const juce::String& id)
+{
+    return *entry(id).history;
+}
+
+void LeadTracks::reset(const juce::String& firstId)
+{
+    entries.clear(); // what was put aside, with its history
+    active = firstId;
+    keyMet = nullptr;
+    keyLaidOutFor = {};
+    for (const auto& id : session.editableIds())
+        entry(id);
+    mixer.setVoiceTrack(firstId);
+    changed();
+}
+
+void LeadTracks::giveLayer(const juce::String& id)
+{
+    const auto* found = find(id);
+    if (found == nullptr || found->project == nullptr || !sessionsave::hasContent(*found->project))
+        return;
+    // The same audio it plays as the voice: the recording with its edits.
+    auto playback = sourceaudio::build(found->project->getAudioData());
+    mixer.setLeadAudio(id, std::move(playback.audio), playback.sampleRate, found->project->getVolume());
+}
+
+void LeadTracks::keyToLeadsAside()
+{
+    for (auto& [id, aside] : entries)
+        if (id != active && aside.project != nullptr && sessionsave::hasContent(*aside.project))
+            songkey::applyTo(session.getKey(), *aside.project);
+}
+
+void LeadTracks::metCanvas()
+{
+    const auto* shown = canvas.shown();
+    keyMet = shown;
+    keyLaidOutFor = shown != nullptr ? shown->getAudioData().warpMap : warp::WarpMap{};
+}
+
+void LeadTracks::syncKeyFromCanvas()
+{
+    auto* shown = canvas.shown();
+    // An empty lead has no key of its own to give; one not met yet neither.
+    if (shown == nullptr || shown != keyMet || !sessionsave::hasContent(*shown))
+        return;
+    if (songkey::follow(session, *shown, keyLaidOutFor) == songkey::Followed::sessionTook)
+        keyToLeadsAside();
+}
+
+bool LeadTracks::activate(const juce::String& id)
+{
+    if (!isLead(id) || id == active)
+        return false;
+
+    syncKeyFromCanvas();
+
+    // The lead going: put aside, as it is.
+    const auto going = active;
+    auto taken = canvas.take();
+    if (isLead(going) && taken != nullptr && sessionsave::hasContent(*taken))
+    {
+        for (auto& note : taken->getNotes())
+            note.setSelected(false);
+        entry(going).project = std::move(taken);
+    }
+    taken.reset();
+
+    // The voice first: the mixer plays no layer for the lead that is the voice.
+    active = id;
+    mixer.setVoiceTrack(id);
+    mixer.clearLeadAudio(id);
+    if (isLead(going))
+        giveLayer(going);
+
+    // The lead coming: the song's key, then onto the canvas with its history.
+    auto& coming = entry(id);
+    auto project = std::move(coming.project);
+    if (project == nullptr)
+        project = std::make_unique<Project>();
+    else
+        songkey::applyTo(session.getKey(), *project);
+    canvas.show(std::move(project), *coming.history);
+    metCanvas();
+    changed();
+    return true;
+}
+
+void LeadTracks::shownProjectReplaced(bool savedOnDisk)
+{
+    auto& shown = entry(active);
+    shown.missing = false;
+    shown.missingFile = juce::File();
+    shown.history->clear();
+    const auto* project = canvas.shown();
+    shown.savedSnapshot =
+        savedOnDisk && project != nullptr ? sessionsave::trackSnapshot(*project) : juce::String();
+    if (auto* lead = canvas.shown(); lead != nullptr && sessionsave::hasContent(*lead))
+    {
+        const auto before = session.getKey();
+        songkey::adopt(session, *lead);
+        if (!(session.getKey() == before))
+            keyToLeadsAside();
+    }
+    metCanvas();
+    changed();
+}
+
+void LeadTracks::remove(const juce::String& id)
+{
+    if (!isLead(id) || session.editableCount() <= 1)
+        return;
+    if (id == active)
+    {
+        const auto ids = session.editableIds();
+        const auto at = std::find(ids.begin(), ids.end(), id) - ids.begin();
+        const auto& other = at > 0 ? ids[static_cast<size_t>(at - 1)] : ids[static_cast<size_t>(at + 1)];
+        activate(other);
+    }
+    mixer.clearLeadAudio(id);
+    mixer.removeTrack(id);
+    entries.erase(id);
+    changed();
+}
+
+void LeadTracks::setMissing(const juce::String& id, const juce::File& file)
+{
+    if (!isLead(id))
+        return;
+    auto& missing = entry(id);
+    missing.missing = true;
+    missing.missingFile = file;
+    changed();
+}
+
+juce::File LeadTracks::missingFile(const juce::String& id) const
+{
+    const auto* found = find(id);
+    return found != nullptr ? found->missingFile : juce::File();
+}
+
+void LeadTracks::rebuildLeadLayers()
+{
+    for (const auto& id : session.editableIds())
+        if (id != active)
+            giveLayer(id);
+}
+
+juce::String LeadTracks::snapshotOf(const juce::String& id) const
+{
+    const auto* project = projectOf(id);
+    return project != nullptr && sessionsave::hasContent(*project) ? sessionsave::trackSnapshot(*project)
+                                                                    : juce::String();
+}
+
+bool LeadTracks::isDirty(const juce::String& id) const
+{
+    const auto snapshot = snapshotOf(id);
+    if (snapshot.isEmpty())
+        return false;
+    const auto* found = find(id);
+    return found == nullptr || found->savedSnapshot.isEmpty() || found->savedSnapshot != snapshot;
+}
+
+bool LeadTracks::anyDirty() const
+{
+    const auto ids = session.editableIds();
+    return std::any_of(ids.begin(), ids.end(), [this](const juce::String& id) { return isDirty(id); });
+}
+
+void LeadTracks::markSaved(const juce::String& id)
+{
+    if (isLead(id))
+        entry(id).savedSnapshot = snapshotOf(id);
+}
+
+void LeadTracks::markUnsaved(const juce::String& id)
+{
+    if (isLead(id))
+        entry(id).savedSnapshot.clear();
+}

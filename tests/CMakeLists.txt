@@ -129,6 +129,11 @@ target_link_libraries(ExportTests PRIVATE pitchnet_ui)
 target_compile_features(ExportTests PRIVATE cxx_std_17)
 add_test(NAME ExportTests COMMAND ExportTests)
 
+add_executable(LeadTracksTests LeadTracksTests.cpp)
+target_link_libraries(LeadTracksTests PRIVATE pitchnet_ui)
+target_compile_features(LeadTracksTests PRIVATE cxx_std_17)
+add_test(NAME LeadTracksTests COMMAND LeadTracksTests)
+
 add_executable(SessionMixerTests SessionMixerTests.cpp)
 target_link_libraries(SessionMixerTests PRIVATE pitchnet_ui)
 target_compile_features(SessionMixerTests PRIVATE cxx_std_17)

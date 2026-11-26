@@ -1,0 +1,307 @@
+// The leads of a session, one on the canvas at a time (multi-lead plan,
+// section 2.2; Main/LeadTracks.h): switching moves each Project, never a
+// copy; each lead keeps its own history; the song's key reaches every lead;
+// the leads put aside play as layers; what counts as unsaved. A real
+// Session, SessionMixer and engine; the canvas is a stand-in holding one
+// Project, as the window's editor does.
+#include "../Source/UI/Main/LeadTracks.h"
+#include "../Source/Models/SessionSave.h"
+#include "../Source/Undo/SongKeyEdits.h"
+#include "../Source/Utils/PitchCurveProcessor.h"
+#include "TestAssert.h"
+
+#include <cmath>
+#include <cstdio>
+
+namespace
+{
+using Kind = SessionTrack::Kind;
+constexpr int kFrames = 400;
+constexpr int kRate = 44100; // the device's: a lead's composite plays without converting
+
+double secondsOf(double frame) { return frame * HOP_SIZE / SAMPLE_RATE; }
+
+struct FakeCanvas : LeadTracks::Canvas
+{
+    std::unique_ptr<Project> project = std::make_unique<Project>();
+    PitchUndoManager* history = nullptr;
+    int shows = 0;
+
+    Project* shown() override { return project.get(); }
+    std::unique_ptr<Project> take() override { return std::move(project); }
+    void show(std::unique_ptr<Project> next, PitchUndoManager& h) override
+    {
+        project = std::move(next);
+        history = &h;
+        ++shows;
+    }
+};
+
+// A lead with something in it: a voice, notes on it, its composite.
+std::unique_ptr<Project> lead(double hz, int frames = kFrames)
+{
+    auto project = std::make_unique<Project>();
+    auto& audio = project->getAudioData();
+    audio.sampleRate = SAMPLE_RATE;
+    audio.melSpectrogram.resize(static_cast<size_t>(frames));
+    audio.denseF0.assign(static_cast<size_t>(frames), static_cast<float>(hz));
+    audio.f0 = audio.denseF0;
+    audio.rawF0 = audio.denseF0;
+    audio.voicedMask.assign(static_cast<size_t>(frames), true);
+    audio.warpMap.setLength(static_cast<double>(frames));
+    audio.waveform.setSize(1, frames * HOP_SIZE);
+    for (int i = 0; i < audio.waveform.getNumSamples(); ++i)
+        audio.waveform.setSample(0, i, static_cast<float>(0.2 * std::sin(2.0 * 3.14159265358979 * hz * i / SAMPLE_RATE)));
+    audio.originalWaveform = audio.waveform;
+    project->addNote(Note(20, 60, 65.0f));
+    project->addNote(Note(80, 120, 67.0f));
+    project->setScaleRootNote(8);
+    PitchCurveProcessor::rebuildBaseFromNotes(*project);
+    project->setModified(false);
+    return project;
+}
+
+// An edit as a history step: note 0 to another pitch.
+struct NoteTo final : UndoableAction
+{
+    Project& project;
+    float before, after;
+    NoteTo(Project& p, float to) : project(p), before(p.getNotes()[0].getMidiNote()), after(to) { redo(); }
+    void undo() override { project.getNotes()[0].setMidiNote(before); }
+    void redo() override { project.getNotes()[0].setMidiNote(after); }
+    juce::String getName() const override { return "note"; }
+    bool requiresAudioResynthesis() const override { return false; }
+};
+
+void edit(FakeCanvas& canvas, float to)
+{
+    canvas.history->addAction(std::make_unique<NoteTo>(*canvas.project, to));
+}
+
+struct Rig
+{
+    AudioEngine engine;
+    Session session;
+    SessionMixer mixer{session};
+    FakeCanvas canvas;
+    LeadTracks leads{session, mixer, canvas};
+    juce::String a, b, band;
+    int changes = 0;
+
+    Rig()
+    {
+        engine.prepareToPlay(512, kRate);
+        a = session.addTrack(Kind::editable, {}, "A");
+        b = session.addTrack(Kind::editable, {}, "B");
+        band = session.addTrack(Kind::reference, {}, "band");
+        mixer.setEngine(&engine);
+        mixer.sessionReplaced();
+        leads.onChanged = [this] { ++changes; };
+        leads.reset(a);
+        // A is opened onto the canvas, as the window does.
+        canvas.show(lead(220.0), leads.historyOf(a));
+        leads.shownProjectReplaced(true);
+    }
+};
+
+// 1, 2. Switching moves A's Project aside - the same object - and shows B;
+// back again, A's own object, its history still able to undo what was done
+// before.
+void switching()
+{
+    Rig rig;
+    auto* aProject = rig.canvas.project.get();
+    edit(rig.canvas, 70.0f);
+    CHECK(rig.leads.activate(rig.b));
+    CHECK(rig.leads.activeId() == rig.b);
+    CHECK(rig.leads.projectOf(rig.a) == aProject); // the same object, put aside
+    CHECK(rig.canvas.project.get() != aProject && rig.canvas.history == &rig.leads.historyOf(rig.b));
+    CHECK(!sessionsave::hasContent(*rig.canvas.project)); // B holds nothing yet
+    CHECK(rig.leads.status(rig.b) == LeadTracks::Status::empty);
+    CHECK(rig.leads.status(rig.a) == LeadTracks::Status::ready);
+    // The engine plays A as a layer, B is the voice, B has no layer.
+    CHECK(rig.engine.hasLayer(rig.a) && !rig.engine.hasLayer(rig.b));
+    CHECK(rig.mixer.getVoiceTrack() == rig.b);
+    // Nothing selected comes back selected.
+    CHECK(!aProject->getNotes()[0].isSelected());
+
+    CHECK(rig.leads.activate(rig.a));
+    CHECK(rig.canvas.project.get() == aProject && rig.canvas.history == &rig.leads.historyOf(rig.a));
+    CHECK(!rig.engine.hasLayer(rig.a));
+    CHECK(rig.canvas.history->canUndo());
+    rig.canvas.history->undo();
+    CHECK(aProject->getNotes()[0].getMidiNote() == 65.0f);
+}
+
+// 3. Each lead's own history.
+void ownHistories()
+{
+    Rig rig;
+    edit(rig.canvas, 66.0f);
+    edit(rig.canvas, 67.0f);
+    rig.leads.activate(rig.b);
+    rig.canvas.show(lead(330.0), rig.leads.historyOf(rig.b)); // B opened
+    rig.leads.shownProjectReplaced(true);
+    edit(rig.canvas, 70.0f);
+    int undoA = 0, undoB = 0;
+    while (rig.leads.historyOf(rig.b).canUndo())
+    {
+        rig.leads.historyOf(rig.b).undo();
+        ++undoB;
+    }
+    rig.leads.activate(rig.a);
+    while (rig.leads.historyOf(rig.a).canUndo())
+    {
+        rig.leads.historyOf(rig.a).undo();
+        ++undoA;
+    }
+    CHECK(undoA == 2 && undoB == 1);
+}
+
+// 4, 5. The song's key reaches every lead: changed on A, B has it in its own
+// frames (B stretched); A's frames stay. Undone on A, both follow.
+void theKeyReachesEveryLead()
+{
+    Rig rig;
+    rig.leads.activate(rig.b);
+    auto bProject = lead(330.0);
+    bProject->getAudioData().warpMap.setAnchors({{120.0, 150.0}});
+    rig.canvas.show(std::move(bProject), rig.leads.historyOf(rig.b));
+    rig.leads.shownProjectReplaced(true);
+    rig.leads.activate(rig.a);
+
+    const auto before = KeyState::of(*rig.canvas.project);
+    auto after = before;
+    after.changes = {{150, 9, ScaleMode::Major}};
+    rig.canvas.history->addAction(std::make_unique<KeyChangeAction>(*rig.canvas.project, before, after, "key"));
+    after.applyTo(*rig.canvas.project);
+    rig.leads.syncKeyFromCanvas();
+    CHECK(rig.session.getKey().changes.size() == 1);
+    CHECK(std::abs(rig.session.getKey().changes[0].seconds - secondsOf(150)) < 1e-9);
+    const auto* bAside = rig.leads.projectOf(rig.b);
+    CHECK(bAside->getKeyChanges().size() == 1 && bAside->getKeyChanges()[0].sourceFrame == 120);
+
+    rig.leads.activate(rig.b);
+    rig.leads.activate(rig.a);
+    CHECK(rig.canvas.project->getKeyChanges()[0].sourceFrame == 150); // A's frames did not move
+
+    rig.canvas.history->undo(); // the change of key undone on A
+    rig.leads.syncKeyFromCanvas();
+    CHECK(rig.session.getKey().changes.empty());
+    CHECK(rig.leads.projectOf(rig.b)->getKeyChanges().empty());
+}
+
+// 6. A project replacing the canvas's: the session takes its key when it has
+// none; a confirmed session key overrides one the project guessed.
+void aProjectShown()
+{
+    Rig rig; // A was shown: the session took A's key (G#)
+    CHECK(rig.session.getKey().set && rig.session.getKey().root == 8);
+    rig.canvas.project->setKeyConfirmed(true); // confirmed on A (the wizard, a flag)
+    rig.leads.syncKeyFromCanvas();
+    CHECK(rig.session.getKey().confirmed);
+    rig.leads.activate(rig.b);
+    auto guessed = lead(330.0);
+    guessed->setScaleRootNote(2);
+    rig.canvas.show(std::move(guessed), rig.leads.historyOf(rig.b));
+    rig.leads.shownProjectReplaced(true);
+    CHECK(rig.canvas.project->getScaleRootNote() == 8 && rig.canvas.project->isKeyConfirmed());
+    CHECK(rig.leads.isDirty(rig.b)); // it now differs from its file
+}
+
+// 7. What is unsaved.
+void unsaved()
+{
+    Rig rig;
+    CHECK(!rig.leads.isDirty(rig.a) && !rig.leads.anyDirty());
+    edit(rig.canvas, 66.0f);
+    CHECK(rig.leads.isDirty(rig.a));
+    rig.leads.markSaved(rig.a);
+    CHECK(!rig.leads.isDirty(rig.a));
+    rig.leads.markUnsaved(rig.a);
+    CHECK(rig.leads.isDirty(rig.a));
+    rig.leads.markSaved(rig.a);
+    // A put aside, unchanged: not dirty. B, with nothing in it: not dirty.
+    rig.leads.activate(rig.b);
+    CHECK(!rig.leads.isDirty(rig.a) && !rig.leads.isDirty(rig.b));
+    // B opened and given a key change: A's copy changes, so A is dirty.
+    rig.canvas.show(lead(330.0), rig.leads.historyOf(rig.b));
+    rig.leads.shownProjectReplaced(true);
+    CHECK(!rig.leads.isDirty(rig.b));
+    rig.canvas.project->setKeyChanges({{200, 4, ScaleMode::Major}});
+    rig.leads.syncKeyFromCanvas();
+    CHECK(rig.leads.isDirty(rig.a) && rig.leads.isDirty(rig.b) && rig.leads.anyDirty());
+}
+
+// 8. A lead taken away: from the canvas first, to the one before it.
+void removing()
+{
+    Rig rig;
+    rig.leads.activate(rig.b);
+    rig.canvas.show(lead(330.0), rig.leads.historyOf(rig.b));
+    rig.leads.shownProjectReplaced(true);
+    auto* aProject = rig.leads.projectOf(rig.a);
+    rig.leads.remove(rig.b);
+    CHECK(rig.session.find(rig.b) == nullptr && rig.leads.activeId() == rig.a);
+    CHECK(rig.canvas.project.get() == aProject);
+    CHECK(!rig.engine.hasLayer(rig.b) && !rig.engine.hasLayer(rig.a));
+    // The last lead stays.
+    rig.leads.remove(rig.a);
+    CHECK(rig.session.find(rig.a) != nullptr && rig.session.editableCount() == 1);
+}
+
+// 9. An empty lead shown is an empty Project; it can be left again.
+void anEmptyLead()
+{
+    Rig rig;
+    rig.leads.activate(rig.b);
+    CHECK(rig.canvas.project != nullptr && rig.canvas.project->getNotes().empty());
+    CHECK(rig.leads.activate(rig.a));
+    CHECK(rig.leads.projectOf(rig.b) == nullptr); // nothing kept of it
+    CHECK(rig.leads.activate(rig.b));
+}
+
+// 10. Nothing changes for the lead shown, an id not there, a reference track.
+void refused()
+{
+    Rig rig;
+    auto* shown = rig.canvas.project.get();
+    const int shows = rig.canvas.shows;
+    CHECK(!rig.leads.activate(rig.a));
+    CHECK(!rig.leads.activate("nobody"));
+    CHECK(!rig.leads.activate(rig.band));
+    CHECK(rig.canvas.project.get() == shown && rig.canvas.shows == shows && rig.leads.activeId() == rig.a);
+}
+
+// 11. The device changed rate: each lead put aside is given again, once.
+void layersAgain()
+{
+    Rig rig;
+    const auto c = rig.session.addTrack(Kind::editable, {}, "C");
+    rig.leads.activate(rig.b);
+    rig.canvas.show(lead(330.0), rig.leads.historyOf(rig.b));
+    rig.leads.shownProjectReplaced(true);
+    rig.leads.activate(c);
+    CHECK(rig.engine.hasLayer(rig.a) && rig.engine.hasLayer(rig.b));
+    rig.engine.removeLayer(rig.a);
+    rig.engine.removeLayer(rig.b);
+    rig.leads.rebuildLeadLayers();
+    CHECK(rig.engine.hasLayer(rig.a) && rig.engine.hasLayer(rig.b) && !rig.engine.hasLayer(c));
+}
+} // namespace
+
+int main()
+{
+    juce::ScopedJuceInitialiser_GUI juce;
+    switching();
+    ownHistories();
+    theKeyReachesEveryLead();
+    aProjectShown();
+    unsaved();
+    removing();
+    anEmptyLead();
+    refused();
+    layersAgain();
+    std::printf("LeadTracksTests: all passed\n");
+    return 0;
+}
