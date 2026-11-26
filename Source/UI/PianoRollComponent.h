@@ -179,6 +179,11 @@ public:
   void setProjectEnd(double seconds, bool shown);
   std::function<void(double seconds)> onProjectEndDragged;
   bool isProjectEndDragging() const { return projectEndDragging; }
+
+  // The left and right locators as two triangles on the ruler, each dragged
+  // by itself (the standalone; the plug-in's loop is the host's).
+  void setLocatorHandlesShown(bool shown);
+  bool areLocatorHandlesShown() const { return locatorHandlesShown; }
   std::function<void()> onLockChanged;
 
   // A note locked: the wizard leaves it as it is (spec section 15). The
@@ -569,6 +574,14 @@ private:
   Button lockButton;
   int lockButtonWidth = 28;
   int lockButtonHeight = 28;
+  // The locators on the ruler (PianoRollLocators.cpp).
+  bool locatorHandlesShown = false;
+  int locatorDrag = 0; // -1 the left, 1 the right, 0 none
+  float locatorX(double seconds) const;
+  void drawLocators(juce::Graphics &g);
+  bool locatorMouseDown(const juce::MouseEvent &e);
+  void locatorMouseDrag(const juce::MouseEvent &e);
+  void locatorMouseUp();
   // The project's end on the ruler (PianoRollProjectEnd.cpp).
   double projectEndSeconds = 0.0;
   bool projectEndShown = false;

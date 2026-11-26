@@ -285,6 +285,45 @@ bool LeadTracks::syncSettingsFromCanvas()
     return true;
 }
 
+namespace
+{
+SongLocators locatorsOf(const Project& project)
+{
+    const auto& loop = project.getLoopRange();
+    SongLocators locators;
+    locators.set = loop.endSeconds > loop.startSeconds || loop.enabled;
+    locators.left = loop.startSeconds;
+    locators.right = loop.endSeconds;
+    locators.cycle = loop.enabled;
+    return locators;
+}
+
+// The lead's loop range as the song's locators say; whether it changed.
+bool giveLocators(const SongLocators& locators, Project& project)
+{
+    if (!locators.set || locatorsOf(project) == locators)
+        return false;
+    project.setLoopRange(locators.left, locators.right);
+    project.setLoopEnabled(locators.cycle);
+    return true;
+}
+} // namespace
+
+bool LeadTracks::syncLocatorsFromCanvas()
+{
+    auto* shown = canvas.shown();
+    if (shown == nullptr || shown != keyMet || !sessionsave::hasContent(*shown))
+        return false;
+    const auto candidate = locatorsOf(*shown);
+    if (!candidate.set || candidate == session.getLocators())
+        return false;
+    session.setLocators(candidate);
+    for (auto& [id, aside] : entries)
+        if (id != active && aside.project != nullptr && sessionsave::hasContent(*aside.project))
+            giveLocators(candidate, *aside.project);
+    return true;
+}
+
 bool LeadTracks::activate(const juce::String& id)
 {
     if (!isLead(id) || id == active)
@@ -292,6 +331,7 @@ bool LeadTracks::activate(const juce::String& id)
 
     syncKeyFromCanvas();
     syncSettingsFromCanvas();
+    syncLocatorsFromCanvas();
 
     // The lead going: put aside, as it is.
     const auto going = active;
@@ -322,6 +362,7 @@ bool LeadTracks::activate(const juce::String& id)
         songsettings::applyTo(session.getSettings(), *project);
         if (tailpad::isEnabled())
             tailpad::setTimelineFrames(*project, timelineFrames());
+        giveLocators(session.getLocators(), *project);
     }
     canvas.show(std::move(project), *coming.history);
     metCanvas();
@@ -365,6 +406,19 @@ void LeadTracks::shownProjectReplaced(bool savedOnDisk)
     }
     keyAtLastStep = session.getKey(); // a key met on opening is no step
     fitLengths(); // a longer lead makes the others as long
+    // The locators: the session's if it has them, else this lead's.
+    if (auto* lead = canvas.shown(); lead != nullptr && sessionsave::hasContent(*lead))
+    {
+        if (session.getLocators().set)
+            giveLocators(session.getLocators(), *lead);
+        else if (locatorsOf(*lead).set)
+        {
+            session.setLocators(locatorsOf(*lead));
+            for (auto& [id, aside] : entries)
+                if (id != active && aside.project != nullptr && sessionsave::hasContent(*aside.project))
+                    giveLocators(session.getLocators(), *aside.project);
+        }
+    }
     metCanvas();
     changed();
 }

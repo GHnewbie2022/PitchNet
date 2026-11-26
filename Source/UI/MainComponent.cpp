@@ -668,6 +668,7 @@ MainComponent::MainComponent(bool enableAudioDevice)
     // A lead can be longer than its recording, up to the project's length.
     tailpad::setEnabled(true);
     leadTracks.onCanvasAudioChanged = [this]() { reloadCanvasAudio(); };
+    pianoRoll.setLocatorHandlesShown(true); // the song's left and right locators
     pianoRoll.onProjectEndDragged = [this](double seconds)
     {
       leadTracks.setProjectLength(seconds, TR("command.project_length"));
@@ -1968,7 +1969,10 @@ void MainComponent::timerCallback()
     // The A4 reference, tempo, time signature and grid are the song's: the
     // panel and the ruler set them on the lead on the canvas.
     if (!isPluginMode())
+    {
       leadTracks.syncSettingsFromCanvas();
+      leadTracks.syncLocatorsFromCanvas();
+    }
   }
   dispatchPendingDragAudition();
 

@@ -164,6 +164,14 @@ juce::var SessionSerializer::toJson(const Session& session, const juce::File& fo
         root->setProperty("settings", settingsToJson(session.getSettings()));
     if (session.getLengthSeconds() > 0.0)
         root->setProperty("lengthSeconds", session.getLengthSeconds());
+    if (session.getLocators().set)
+    {
+        auto* locators = new juce::DynamicObject();
+        locators->setProperty("left", session.getLocators().left);
+        locators->setProperty("right", session.getLocators().right);
+        locators->setProperty("cycle", session.getLocators().cycle);
+        root->setProperty("locators", juce::var(locators));
+    }
     root->setProperty("activeTrack", session.getActiveTrackId());
     return juce::var(root);
 }
@@ -220,6 +228,15 @@ bool SessionSerializer::fromJson(Session& session, const juce::var& json, const 
     read.setKey(keyFromJson(json.getProperty("key", juce::var())));
     read.setSettings(settingsFromJson(json.getProperty("settings", juce::var())));
     read.setLengthSeconds(static_cast<double>(json.getProperty("lengthSeconds", 0.0)));
+    if (const auto locators = json.getProperty("locators", juce::var()); locators.isObject())
+    {
+        SongLocators read_;
+        read_.set = true;
+        read_.left = std::max(0.0, static_cast<double>(locators.getProperty("left", 0.0)));
+        read_.right = std::max(read_.left, static_cast<double>(locators.getProperty("right", 0.0)));
+        read_.cycle = static_cast<bool>(locators.getProperty("cycle", false)) && read_.right > read_.left;
+        read.setLocators(read_);
+    }
     read.setActiveTrack(json.getProperty("activeTrack", "").toString()); // not a lead of this session: none
 
     read.setFile(session.getFile());

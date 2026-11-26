@@ -2,6 +2,7 @@
 
 #include "../JuceHeader.h"
 #include "SongKey.h"
+#include "SongLocators.h"
 #include "SongSettings.h"
 
 #include <algorithm>
@@ -224,6 +225,10 @@ public:
     /** The project's length in seconds on the timeline, as the user set it;
      *  0: as long as what is in it (the accompaniment, the leads). */
     double getLengthSeconds() const { return lengthSeconds; }
+
+    /** The left and right locators and the cycle: one pair for every lead. */
+    const SongLocators& getLocators() const { return locators; }
+    void setLocators(SongLocators newLocators) { locators = newLocators; }
     void setLengthSeconds(double seconds) { lengthSeconds = std::max(0.0, seconds); }
 
     /** The lead edited last: what the file opens on. Only an editable track
@@ -252,7 +257,7 @@ public:
     bool sameContentAs(const Session& other) const
     {
         return tracks == other.tracks && instrumentalId == other.instrumentalId && key == other.key &&
-               settings == other.settings && lengthSeconds == other.lengthSeconds;
+               settings == other.settings && lengthSeconds == other.lengthSeconds && locators == other.locators;
     }
 
 private:
@@ -292,5 +297,6 @@ private:
     SongKey key;
     SongSettings settings;
     double lengthSeconds = 0.0;
+    SongLocators locators;
     juce::File file;
 };

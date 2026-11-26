@@ -174,6 +174,11 @@ public:
      *  gives the engine its audio again. */
     std::function<void()> onCanvasAudioChanged;
 
+    /** The left and right locators and the cycle from the lead on the
+     *  canvas (its loop range), given to every lead put aside. Whether the
+     *  session's changed. */
+    bool syncLocatorsFromCanvas();
+
     /** The canvas's Project is about to be replaced whole: nothing follows
      *  the song's key until the new one has met it (shownProjectReplaced). */
     void canvasReplacing() { keyMet = nullptr; }

@@ -28,7 +28,8 @@ public:
     // grid and ruler's count ("settings", written once a lead has given
     // them); the project's length as the user set it ("lengthSeconds", not
     // written while it follows the content). A format 1 file reads with
-    // none of these.
+    // none of these. The left and right locators and the cycle ("locators",
+    // once set).
     static constexpr int FORMAT_VERSION = 2;
 
     /** The session file's extension, without the dot. */

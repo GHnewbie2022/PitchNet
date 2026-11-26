@@ -8,6 +8,7 @@
 #include "../Source/Models/SessionSave.h"
 #include "../Source/Undo/SongKeyEdits.h"
 #include "../Source/Audio/TailPad.h"
+#include "../Source/Models/SessionSerializer.h"
 #include "../Source/Utils/PitchCurveProcessor.h"
 #include "TestAssert.h"
 
@@ -364,6 +365,30 @@ void projectLength()
     CHECK(rig.leads.projectOf(rig.a)->getAudioData().getNumFrames() == frames);
     tailpad::setEnabled(false);
 }
+
+// 15. The left and right locators: set on A (its loop range), the session
+// and B have them; B shown, the same; there and back in the session file.
+void locatorsShared()
+{
+    Rig rig;
+    rig.leads.activate(rig.b);
+    rig.canvas.show(lead(330.0), rig.leads.historyOf(rig.b));
+    rig.leads.shownProjectReplaced(true);
+    rig.leads.activate(rig.a);
+    rig.canvas.project->setLoopRange(1.0, 2.5);
+    rig.canvas.project->setLoopEnabled(true);
+    CHECK(rig.leads.syncLocatorsFromCanvas());
+    const auto& song = rig.session.getLocators();
+    CHECK(song.set && song.left == 1.0 && song.right == 2.5 && song.cycle);
+    const auto& loopB = rig.leads.projectOf(rig.b)->getLoopRange();
+    CHECK(loopB.startSeconds == 1.0 && loopB.endSeconds == 2.5 && loopB.enabled);
+    CHECK(!rig.leads.syncLocatorsFromCanvas());
+    rig.leads.activate(rig.b);
+    CHECK(rig.canvas.project->getLoopRange().startSeconds == 1.0);
+    Session read;
+    CHECK(SessionSerializer::fromJson(read, SessionSerializer::toJson(rig.session, {}), {}));
+    CHECK(read.getLocators() == song);
+}
 } // namespace
 
 int main()
@@ -381,6 +406,7 @@ int main()
     notMetYet();
     stretchedOnTheCanvas();
     projectLength();
+    locatorsShared();
     std::printf("LeadTracksTests: all passed\n");
     return 0;
 }

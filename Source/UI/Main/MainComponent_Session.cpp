@@ -204,8 +204,10 @@ void MainComponent::saveProject(bool saveAs, std::function<void(bool)> onComplet
   project->uiHeight = getHeight();
   rememberViewInProject(*project);
   followSongKey();
-  if (!isPluginMode())
+  if (!isPluginMode()) {
     leadTracks.syncSettingsFromCanvas();
+    leadTracks.syncLocatorsFromCanvas();
+  }
 
   if (!sessionsave::needsName(session, tracksToSave(), saveAs)) {
     finishSave(saveAs, {}, std::move(onComplete));
