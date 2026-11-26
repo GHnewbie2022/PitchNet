@@ -288,6 +288,33 @@ void layersAgain()
     rig.leads.rebuildLeadLayers();
     CHECK(rig.engine.hasLayer(rig.a) && rig.engine.hasLayer(rig.b) && !rig.engine.hasLayer(c));
 }
+
+// 12. A project replacing the canvas's has not met the song's key: nothing
+// is taken from it until it has (the window calls canvasReplacing first).
+void notMetYet()
+{
+    Rig rig;
+    const auto before = rig.session.getKey();
+    rig.leads.canvasReplacing();
+    rig.canvas.project->setScaleRootNote(3); // as a project read from elsewhere would be
+    CHECK(rig.leads.syncKeyFromCanvas() == songkey::Followed::nothing);
+    CHECK(rig.session.getKey() == before);
+    rig.leads.shownProjectReplaced(false);
+    rig.canvas.project->setKeyChanges({{150, 9, ScaleMode::Major}});
+    CHECK(rig.leads.syncKeyFromCanvas() == songkey::Followed::sessionTook);
+}
+
+// 13. The lead on the canvas stretched: its changes of key put back where the
+// song has them, and the window told so (it redraws the flags).
+void stretchedOnTheCanvas()
+{
+    Rig rig;
+    rig.canvas.project->setKeyChanges({{200, 9, ScaleMode::Major}});
+    CHECK(rig.leads.syncKeyFromCanvas() == songkey::Followed::sessionTook);
+    rig.canvas.project->getAudioData().warpMap.setAnchors({{120.0, 150.0}});
+    CHECK(rig.leads.syncKeyFromCanvas() == songkey::Followed::leadReplaced);
+    CHECK(rig.canvas.project->getKeyChanges()[0].sourceFrame != 200);
+}
 } // namespace
 
 int main()
@@ -302,6 +329,8 @@ int main()
     anEmptyLead();
     refused();
     layersAgain();
+    notMetYet();
+    stretchedOnTheCanvas();
     std::printf("LeadTracksTests: all passed\n");
     return 0;
 }

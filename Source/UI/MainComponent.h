@@ -5,6 +5,7 @@
 #include "../Models/Session.h"
 #include "../Models/SessionSave.h"
 #include "Main/SessionMixer.h"
+#include "Main/LeadTracks.h"
 #include "Main/TrackDrop.h"
 #include "IMainView.h"
 #include "../Audio/IO/AudioFileManager.h"
@@ -416,7 +417,7 @@ private:
 
   void saveProject(bool saveAs = false, std::function<void(bool)> onComplete = {});
   juce::String projectSaveSnapshot() const;
-  juce::String savedProjectSnapshot;
+  juce::String savedProjectSnapshot; // the plug-in's project as last saved (the standalone's leads: LeadTracks)
   bool closePromptActive = false;
   void restoreProjectPresentation();
   // The view (scroll, zoom) and playhead saved with a project.
@@ -433,7 +434,13 @@ private:
 
   std::unique_ptr<EditorController> ownedEditorController;
   EditorController *editorController = nullptr;
-  std::unique_ptr<PitchUndoManager> ownedUndoManager;
+  // The history the window edits with: in the standalone the lead's on the
+  // canvas (LeadTracks), in the plug-in the region's (bindUndoManager).
+  void useUndoManager(PitchUndoManager *manager);
+  // A lead onto the canvas (LeadCanvas::show).
+  void showLead(std::unique_ptr<Project> project, PitchUndoManager &history);
+  // The loading window's title: "(2/3)" while a session's leads are opened.
+  juce::String loadingProjectTitle() const;
   // Debug recording (DebugJournal.h).
   void wireDebugJournal(PitchUndoManager *manager);
   Project *debugJournalProject = nullptr; // the project the journal last saw opened
@@ -521,15 +528,42 @@ private:
   };
   SessionAdoption sessionAdoption = SessionAdoption::fromProject;
   std::optional<Session> pendingSession;
-  // The song's key (multi-lead plan; standalone only): kept with the lead
-  // on the canvas after anything that may change either (songkey::follow).
-  // The lead's warp map when they were last together: a change of it puts
-  // the lead's flags back where the song's key is.
+  // The leads (multi-lead plan; standalone only; Main/LeadTracks.h): each
+  // its own Project and history, the one on the canvas edited, the others
+  // put aside and heard as layers. The window is their canvas.
+  struct LeadCanvas final : LeadTracks::Canvas {
+    explicit LeadCanvas(MainComponent &window) : owner(window) {}
+    Project *shown() override;
+    std::unique_ptr<Project> take() override;
+    void show(std::unique_ptr<Project> project, PitchUndoManager &history) override;
+    MainComponent &owner;
+  };
+  LeadCanvas leadCanvas{*this};
+  LeadTracks leadTracks{session, sessionMixer, leadCanvas};
+  // The song's key kept with the lead on the canvas (LeadTracks::syncKeyFromCanvas).
   void followSongKey();
-  warp::WarpMap songKeyLaidOutFor;
-  // The lead they were met with (adoptSessionForShownProject): until a new
-  // project shown has met the song's key, nothing follows it.
-  const Project *songKeyLead = nullptr;
+  // The session was replaced whole: the leads begin anew, the first on the canvas.
+  void resetLeads();
+  // The user asked for another lead: now, or once the render running ends.
+  void requestActivate(const juce::String &id);
+  void activatePending();
+  juce::String pendingActivateId;
+  // The canvas's project was replaced by one read from its track file, as
+  // it is on disk (shown by showOpenedProject): what adoption is told.
+  bool shownFromDisk = false;
+  // A session file's leads opened one after another (openSessionFile).
+  void continueLeadLoad();
+  std::vector<juce::String> leadLoadQueue;
+  juce::String leadLoading;          // the lead whose track file is being opened
+  const Project *leadLoadPlaceholder = nullptr; // what its canvas held before
+  juce::String leadLoadFinallyActive;
+  int leadLoadTotal = 0;
+  std::vector<juce::String> leadLoadMissing;
+  // Test switch PITCHNET_LEAD_SCRIPT=<file>: a lead's number written there
+  // (1 is the first) is clicked in the list, by the road a click takes; the
+  // file is emptied once read. A covered window's rows cannot be clicked.
+  void runLeadScript();
+  int leadScriptTicks = 0;
   void adoptSessionForShownProject();
   void resetSessionForNewLoad();
   juce::String sessionSnapshot() const;

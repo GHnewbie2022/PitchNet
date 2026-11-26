@@ -5,6 +5,7 @@
 #include "../../Models/Project.h"
 #include "../../Models/Session.h"
 #include "../../Undo/PitchUndoManager.h"
+#include "../../Undo/SongKeyEdits.h"
 #include "SessionMixer.h"
 
 #include <functional>
@@ -109,7 +110,11 @@ public:
     /** The song's key from the lead on the canvas, given to every lead put
      *  aside (songkey::follow: a change of the canvas lead's warp map puts
      *  its changes of key back where the song has them instead). */
-    void syncKeyFromCanvas();
+    songkey::Followed syncKeyFromCanvas();
+
+    /** The canvas's Project is about to be replaced whole: nothing follows
+     *  the song's key until the new one has met it (shownProjectReplaced). */
+    void canvasReplacing() { keyMet = nullptr; }
 
     /** Every lead put aside given to the mixer again (the device changed
      *  rate: SessionMixer::onLeadAudioNeeded). */

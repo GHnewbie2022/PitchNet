@@ -644,8 +644,12 @@ MainComponent::MainComponent(bool enableAudioDevice)
   }
   if (!isPluginMode())
   {
-    ownedUndoManager = std::make_unique<PitchUndoManager>(100);
-    undoManager = ownedUndoManager.get();
+    // Each lead has its own history (LeadTracks); the canvas edits the
+    // first lead's to begin with.
+    if (session.firstEditable() == nullptr)
+      session.addTrack(SessionTrack::Kind::editable);
+    leadTracks.reset(session.firstEditable()->id);
+    undoManager = &leadTracks.historyOf(session.firstEditable()->id);
   }
   commandManager = std::make_unique<juce::ApplicationCommandManager>();
   if (undoManager)
@@ -1508,13 +1512,19 @@ void MainComponent::bindUndoManager(PitchUndoManager *manager)
 {
   if (!isPluginMode())
     return;
+  useUndoManager(manager);
+}
 
-  if (undoManager)
+void MainComponent::useUndoManager(PitchUndoManager *manager)
+{
+  if (undoManager && undoManager != manager)
     undoManager->onHistoryChanged = nullptr;
 
   undoManager = manager;
   pianoRoll.setUndoManager(undoManager);
   parameterPanel.setUndoManager(undoManager);
+  if (menuHandler)
+    menuHandler->setUndoManager(undoManager);
 
   if (undoManager)
   {
@@ -1897,6 +1907,13 @@ void MainComponent::mouseDoubleClick(const juce::MouseEvent &e)
 void MainComponent::timerCallback()
 {
   refreshToolbarKey();
+  if (leadLoadTotal > 0)
+    continueLeadLoad(); // a session's leads, one after another
+  if (++leadScriptTicks >= 30)
+  {
+    leadScriptTicks = 0;
+    runLeadScript();
+  }
   dispatchPendingDragAudition();
 
   // Debug recording: a new render swapped in while playing (AudioEngine).
@@ -2459,7 +2476,7 @@ void MainComponent::exportFile()
           // The reference tracks and every fader, mute and solo, as they are
           // now: for one track alone or the whole.
           const auto references = exportReferences();
-          const auto *voiceTrack = safeThis->isPluginMode() ? nullptr : safeThis->session.firstEditable();
+          const auto *voiceTrack = safeThis->isPluginMode() ? nullptr : safeThis->session.find(safeThis->leadTracks.activeId());
           const float voiceDb = voiceTrack != nullptr ? voiceTrack->gainDb : 0.0f;
           const bool voiceHeard = voiceTrack == nullptr || safeThis->session.isAudible(*voiceTrack);
 
@@ -3429,6 +3446,7 @@ void MainComponent::resynthesizeIncremental()
 
         if (!success)
         {
+          safeThis->activatePending();
           return;
         }
 
@@ -3436,6 +3454,8 @@ void MainComponent::resynthesizeIncremental()
         safeThis->pianoRoll.repaint();
         if (safeThis->isPluginMode())
           safeThis->notifyProjectDataChanged();
+        // Another lead asked for while this rendered: now.
+        safeThis->activatePending();
       },
       pendingIncrementalResynth,
       isPluginMode());

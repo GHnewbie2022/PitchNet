@@ -105,14 +105,16 @@ void LeadTracks::metCanvas()
     keyLaidOutFor = shown != nullptr ? shown->getAudioData().warpMap : warp::WarpMap{};
 }
 
-void LeadTracks::syncKeyFromCanvas()
+songkey::Followed LeadTracks::syncKeyFromCanvas()
 {
     auto* shown = canvas.shown();
     // An empty lead has no key of its own to give; one not met yet neither.
     if (shown == nullptr || shown != keyMet || !sessionsave::hasContent(*shown))
-        return;
-    if (songkey::follow(session, *shown, keyLaidOutFor) == songkey::Followed::sessionTook)
+        return songkey::Followed::nothing;
+    const auto followed = songkey::follow(session, *shown, keyLaidOutFor);
+    if (followed == songkey::Followed::sessionTook)
         keyToLeadsAside();
+    return followed;
 }
 
 bool LeadTracks::activate(const juce::String& id)

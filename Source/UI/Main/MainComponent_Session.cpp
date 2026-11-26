@@ -36,6 +36,9 @@ juce::File MainComponent::documentFile() const {
 }
 
 bool MainComponent::hasUnsavedChanges() const {
+  // The standalone: any lead changed (or never saved), or the session.
+  if (!isPluginMode())
+    return leadTracks.anyDirty() || savedSessionSnapshot != sessionSnapshot();
   const auto *project = getProject();
   const bool content = project != nullptr && sessionsave::hasContent(*project);
   const bool projectSaved = !content || (project->getProjectFilePath() != juce::File{} &&
@@ -47,39 +50,51 @@ bool MainComponent::hasUnsavedChanges() const {
 void MainComponent::resetSessionForNewLoad() {
   // The same document shown again keeps its tracks; anything else begins
   // with the one editable track, until the project is shown.
-  songKeyLead = nullptr; // the project going has met the song's key, not the next
   if (isPluginMode())
     return;
+  leadTracks.canvasReplacing(); // the project going has met the song's key, not the next
   if (sessionAdoption == SessionAdoption::keep) {
-    refreshMixerPanel(); // the editable track's row is empty until its project is shown
+    refreshMixerPanel(); // the lead's row is empty until its project is shown
     return;
   }
   session = Session();
   session.addTrack(SessionTrack::Kind::editable);
   sessionMixer.sessionReplaced();
+  resetLeads();
   savedSessionSnapshot = sessionSnapshot();
   refreshMixerPanel();
+}
+
+void MainComponent::resetLeads() {
+  if (isPluginMode())
+    return;
+  if (session.firstEditable() == nullptr)
+    session.addTrack(SessionTrack::Kind::editable);
+  const auto first = session.firstEditable()->id;
+  pendingActivateId.clear();
+  // The old histories go with the leads: the window edits with the new one.
+  leadTracks.reset(first);
+  useUndoManager(&leadTracks.historyOf(first));
 }
 
 void MainComponent::adoptSessionForShownProject() {
   if (isPluginMode())
     return;
   auto *project = getProject();
-  // The song's key and this lead's meet (songkey::mergeRule): the session
-  // takes the lead's, or the lead is given the session's - it then differs
-  // from its file, and shows as changed.
-  const auto meetKey = [this, project]() {
-    if (project == nullptr)
-      return;
-    if (songkey::adopt(session, *project))
-      refreshKeyDisplays();
-    songKeyLaidOutFor = project->getAudioData().warpMap;
-    songKeyLead = project;
+  const bool fromDisk = std::exchange(shownFromDisk, false);
+  // The lead on the canvas was replaced whole: its key and the song's meet
+  // (songkey::mergeRule) - the session takes the lead's, or the lead is
+  // given the session's and then differs from its file - and its history
+  // begins anew.
+  const auto meetKey = [this, fromDisk]() {
+    leadTracks.shownProjectReplaced(fromDisk);
+    refreshKeyDisplays();
   };
   const auto how = std::exchange(sessionAdoption, SessionAdoption::fromProject);
   if (how == SessionAdoption::keep) {
-    // Its tracks as they are; the editable one is this project.
-    if (auto *voice = session.firstEditable(); voice != nullptr && project != nullptr) {
+    // Its tracks as they are; the lead on the canvas is this project.
+    if (auto *voice = session.find(leadTracks.activeId());
+        voice != nullptr && voice->isEditable() && project != nullptr) {
       voice->file = project->getProjectFilePath();
       if (voice->name.isEmpty())
         voice->name = project->getFilePath().getFileNameWithoutExtension();
@@ -96,8 +111,9 @@ void MainComponent::adoptSessionForShownProject() {
   pendingSession.reset();
   if (session.firstEditable() == nullptr)
     session.addTrack(SessionTrack::Kind::editable);
-  meetKey();
   sessionMixer.sessionReplaced();
+  resetLeads();
+  meetKey();
   // As opened: nothing of it is unsaved yet.
   savedSessionSnapshot = sessionSnapshot();
   refreshMixerPanel();
@@ -145,27 +161,21 @@ void MainComponent::openSessionFile(const juce::File &file) {
   }
   addRecentFile(file);
 
-  const auto *voice = opened.firstEditable();
-  const juce::File trackFile = voice != nullptr ? voice->file : juce::File{};
-  if (trackFile.existsAsFile()) {
-    // The editable track is opened as a track file always is; the session
-    // read here is taken when its project is shown.
-    pendingSession = std::move(opened);
-    sessionAdoption = SessionAdoption::pending;
-    openProjectFile(trackFile, false);
-    return;
-  }
-
-  // No track file to open (none saved, or not where it was): the session's
-  // other tracks, beside an empty project.
+  // The session's tracks at once; then each lead's track file opened as a
+  // track file always is, one after another (continueLeadLoad).
   clearProjectForNewLoad();
-  pendingSession = std::move(opened);
-  sessionAdoption = SessionAdoption::pending;
-  adoptSessionForShownProject();
-  if (trackFile != juce::File{})
-    StyledMessageBox::show(this, TR("dialog.open_failed"),
-                           TR("dialog.track_file_missing") + "\n" + trackFile.getFullPathName(),
-                           StyledMessageBox::WarningIcon);
+  session = std::move(opened);
+  if (session.firstEditable() == nullptr)
+    session.addTrack(SessionTrack::Kind::editable);
+  sessionMixer.sessionReplaced();
+  resetLeads();
+  savedSessionSnapshot = sessionSnapshot();
+  refreshMixerPanel();
+  leadLoadQueue = session.editableIds();
+  leadLoadTotal = static_cast<int>(leadLoadQueue.size());
+  leadLoadMissing.clear();
+  leadLoading.clear();
+  continueLeadLoad();
 }
 
 // ---------------------------------------------------------------------------
@@ -291,6 +301,10 @@ void MainComponent::writeDocument(const sessionsave::Target &target, std::functi
 
   const auto written = sessionsave::write(session, tracksToSave(), target);
   const bool ok = written.ok;
+  // Each lead written is as its file has it, whether the rest was or not.
+  if (!isPluginMode())
+    for (const auto &id : written.written)
+      leadTracks.markSaved(id);
   if (ok) {
     savedProjectSnapshot = projectSaveSnapshot();
     savedSessionSnapshot = sessionSnapshot();
@@ -302,7 +316,18 @@ void MainComponent::writeDocument(const sessionsave::Target &target, std::functi
   }
 
   toolbar.hideProgress();
-  if (!ok)
+  if (!ok && !written.failed.empty() && !isPluginMode()) {
+    // Which track files could not be written: the session file was not either.
+    juce::String list;
+    for (const auto &id : written.failed) {
+      const auto *track = session.find(id);
+      const auto *where = target.find(id);
+      list << "\n" << (track != nullptr ? track->name : id) << "  "
+           << (where != nullptr ? where->file.getFullPathName() : juce::String());
+    }
+    StyledMessageBox::show(this, TR("dialog.save_failed"), TR("dialog.tracks_not_saved") + list,
+                           StyledMessageBox::WarningIcon);
+  } else if (!ok)
     StyledMessageBox::show(this, TR("dialog.save_failed"), TR("dialog.project_save_failed"),
                            StyledMessageBox::WarningIcon);
   if (onComplete)
@@ -312,23 +337,200 @@ void MainComponent::writeDocument(const sessionsave::Target &target, std::functi
 void MainComponent::followSongKey() {
   if (isPluginMode())
     return;
-  auto *project = getProject();
-  if (project == nullptr || project != songKeyLead)
-    return;
-  if (songkey::follow(session, *project, songKeyLaidOutFor) == songkey::Followed::leadReplaced) {
+  if (leadTracks.syncKeyFromCanvas() == songkey::Followed::leadReplaced) {
     refreshKeyDisplays();
     pianoRoll.repaint();
   }
 }
 
 sessionsave::Tracks MainComponent::tracksToSave() {
+  if (!isPluginMode()) {
+    // Every lead; the one on the canvas is written whatever it holds.
+    sessionsave::Tracks tracks;
+    for (const auto &id : session.editableIds())
+      if (auto *project = leadTracks.projectOf(id))
+        tracks.push_back({id, project, project->getProjectFilePath() == juce::File{} || leadTracks.isDirty(id),
+                          id == leadTracks.activeId()});
+    return tracks;
+  }
   auto *project = getProject();
   if (project == nullptr)
     return {};
-  const auto *voice = isPluginMode() ? nullptr : session.firstEditable();
   const bool dirty = project->getProjectFilePath() == juce::File{} ||
                      savedProjectSnapshot != projectSaveSnapshot();
-  return {{voice != nullptr ? voice->id : juce::String(), project, dirty, true}};
+  return {{juce::String(), project, dirty, true}};
+}
+
+// ---------------------------------------------------------------------------
+// The leads: switching, and a session's leads opened one after another
+
+Project *MainComponent::LeadCanvas::shown() { return owner.getProject(); }
+
+std::unique_ptr<Project> MainComponent::LeadCanvas::take() {
+  // Nothing of it is left playing or being heard.
+  owner.finishPreviewRegion(false);
+  owner.finishDraggedNoteAudition();
+  owner.finishPianoKeyAudition();
+  if (auto *project = owner.getProject())
+    owner.rememberViewInProject(*project);
+  return owner.editorController != nullptr ? owner.editorController->takeProject() : nullptr;
+}
+
+void MainComponent::LeadCanvas::show(std::unique_ptr<Project> project, PitchUndoManager &history) {
+  owner.showLead(std::move(project), history);
+}
+
+void MainComponent::showLead(std::unique_ptr<Project> project, PitchUndoManager &history) {
+  if (editorController == nullptr)
+    return;
+  // Playback stays where it was, in seconds; the view does not move.
+  const double at = pianoRoll.getPlayheadTime();
+  editorController->setProject(std::move(project));
+  auto *shown = getProject();
+  pianoRoll.setProject(shown);
+  pianoRollView.setProject(shown);
+  parameterPanel.setProject(shown);
+  parameterPanel.setSelectedNote(nullptr);
+  toolbar.setProject(shown);
+  useUndoManager(&history);
+  if (shown == nullptr)
+    return;
+  const auto &audio = shown->getAudioData();
+  if (auto *engine = editorController->getAudioEngine()) {
+    try {
+      engine->loadProjectAudio(audio);
+      engine->setVolumeDb(shown->getVolume());
+      const auto &loopRange = shown->getLoopRange();
+      if (loopRange.enabled)
+        engine->setLoopRange(loopRange.startSeconds, loopRange.endSeconds);
+      engine->setLoopEnabled(loopRange.enabled);
+    } catch (...) {
+    }
+  }
+  toolbar.setTotalTime(audio.getDuration());
+  toolbar.setLoopEnabled(shown->getLoopRange().enabled);
+  // A lead with nothing in it has nothing to play (nor do the others play without it).
+  toolbar.setTransportEnabled(sessionsave::hasContent(*shown));
+  refreshKeyDisplays();
+  setPlayhead(juce::jlimit(0.0, static_cast<double>(audio.getDuration()), at), false);
+  pianoRoll.invalidateWaveformCache();
+  pianoRollView.refreshOverview();
+  repaint();
+  if (commandManager)
+    commandManager->commandStatusChanged();
+}
+
+void MainComponent::requestActivate(const juce::String &id) {
+  const auto *track = session.find(id);
+  if (isPluginMode() || track == nullptr || !track->isEditable() || id == leadTracks.activeId())
+    return;
+  // Not while a file is read or analysed, nor under the wizard.
+  if (isLoadingAudio.load() || wizardIsShowing())
+    return;
+  // A render running: the switch waits for it, so the render goes into the
+  // lead it was made for.
+  if (!toolGroupEnabled || pendingIncrementalResynth.load() || dragRenderInFlight) {
+    pendingActivateId = id;
+    return;
+  }
+  pendingActivateId.clear();
+  if (isPlaying)
+    pause(); // stays paused where it was
+  LOG("leads: edit " + track->name);
+  leadTracks.activate(id);
+  refreshMixerPanel();
+}
+
+void MainComponent::activatePending() {
+  if (pendingActivateId.isEmpty() || pendingIncrementalResynth.load() || !toolGroupEnabled)
+    return;
+  const auto id = std::exchange(pendingActivateId, juce::String());
+  requestActivate(id);
+}
+
+void MainComponent::runLeadScript() {
+  static const auto path = juce::SystemStats::getEnvironmentVariable("PITCHNET_LEAD_SCRIPT", {});
+  if (path.isEmpty() || isPluginMode())
+    return;
+  const juce::File script(path);
+  const auto text = script.loadFileAsString().trim();
+  if (text.isEmpty())
+    return;
+  script.replaceWithText({});
+  const auto ids = session.editableIds();
+  const int number = text.getIntValue();
+  if (number >= 1 && number <= static_cast<int>(ids.size()))
+    selectTrack(ids[static_cast<size_t>(number - 1)]);
+}
+
+juce::String MainComponent::loadingProjectTitle() const {
+  if (leadLoadTotal > 1)
+    return TR("progress.loading_project_n")
+        .replace("{n}", juce::String(leadLoadTotal - static_cast<int>(leadLoadQueue.size())))
+        .replace("{total}", juce::String(leadLoadTotal));
+  return TR("progress.loading_project_title");
+}
+
+void MainComponent::continueLeadLoad() {
+  if (leadLoading.isNotEmpty()) {
+    // Its track file is still being opened: read, linked, or a question or
+    // a render on the way. (A failure is said in a window first.)
+    if (isLoadingAudio.load() || fileChooser != nullptr || !toolGroupEnabled ||
+        pendingIncrementalResynth.load() ||
+        juce::ModalComponentManager::getInstance()->getNumModalComponents() > 0)
+      return;
+    const auto *shown = getProject();
+    if (shown == nullptr || shown == leadLoadPlaceholder || !sessionsave::hasContent(*shown)) {
+      LOG("leads: could not open " + leadLoading);
+      if (const auto *track = session.find(leadLoading)) {
+        leadTracks.setMissing(leadLoading, track->file);
+        leadLoadMissing.push_back(leadLoading);
+      }
+    }
+    leadLoading.clear();
+  }
+  while (!leadLoadQueue.empty()) {
+    const auto id = leadLoadQueue.front();
+    leadLoadQueue.erase(leadLoadQueue.begin());
+    const auto *track = session.find(id);
+    if (track == nullptr || !track->isEditable())
+      continue;
+    if (id != leadTracks.activeId())
+      leadTracks.activate(id);
+    if (!track->file.existsAsFile()) {
+      if (track->hasFile()) {
+        LOG("leads: not found " + track->file.getFullPathName());
+        leadTracks.setMissing(id, track->file);
+        leadLoadMissing.push_back(id);
+      }
+      continue;
+    }
+    leadLoading = id;
+    leadLoadPlaceholder = getProject();
+    sessionAdoption = SessionAdoption::keep;
+    LOG("leads: open " + track->file.getFullPathName());
+    openProjectFile(track->file, false);
+    return;
+  }
+  // All read: back to the lead edited last, as opened.
+  leadLoadTotal = 0;
+  LOG("leads: all opened, " + juce::String(static_cast<int>(leadLoadMissing.size())) + " not found");
+  const auto *last = session.find(session.getActiveTrackId());
+  const auto target = last != nullptr && last->isEditable() ? last->id : session.firstEditable()->id;
+  if (target != leadTracks.activeId())
+    leadTracks.activate(target);
+  sessionAdoption = SessionAdoption::fromProject;
+  savedSessionSnapshot = sessionSnapshot();
+  refreshMixerPanel();
+  if (!leadLoadMissing.empty()) {
+    juce::String list;
+    for (const auto &id : leadLoadMissing)
+      if (const auto *track = session.find(id))
+        list << "\n" << track->name << "  " << track->file.getFullPathName();
+    leadLoadMissing.clear();
+    StyledMessageBox::show(this, TR("dialog.open_failed"), TR("dialog.tracks_missing") + list,
+                           StyledMessageBox::WarningIcon);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -356,12 +558,20 @@ void MainComponent::refreshMixerPanel() {
     row.heard = session.isAudible(track);
     row.colour = track.colour;
     if (track.isEditable()) {
-      // Its audio is the project on the canvas.
-      row.hasContent = hasProject;
-      if (hasProject) {
-        row.fileName = getProject()->getFilePath().getFileName();
+      // Its audio is its project's: on the canvas, or put aside.
+      const auto *lead = leadTracks.projectOf(track.id);
+      const bool content = track.id == leadTracks.activeId() ? hasProject
+                                                             : lead != nullptr && sessionsave::hasContent(*lead);
+      row.hasContent = content;
+      if (content) {
+        row.fileName = lead->getFilePath().getFileName();
         if (row.name.isEmpty())
-          row.name = getProject()->getFilePath().getFileNameWithoutExtension();
+          row.name = lead->getFilePath().getFileNameWithoutExtension();
+      }
+      if (leadTracks.status(track.id) == LeadTracks::Status::missing) {
+        row.hasContent = true; // a file it should have: "not found, locate..."
+        row.status = MixerPanel::Status::missing;
+        row.fileName = leadTracks.missingFile(track.id).getFileName();
       }
     } else {
       row.hasContent = track.hasFile();
@@ -406,7 +616,8 @@ void MainComponent::connectMixerPanel() {
     const auto *track = session.find(id);
     if (track == nullptr)
       return;
-    const auto file = track->isEditable() && getProject() != nullptr ? getProject()->getFilePath() : track->file;
+    const auto *lead = track->isEditable() ? leadTracks.projectOf(id) : nullptr;
+    const auto file = lead != nullptr ? lead->getFilePath() : track->file;
     if (file.existsAsFile())
       file.revealToUser();
   };
@@ -418,12 +629,20 @@ void MainComponent::connectMixerPanel() {
     handleDroppedFiles(files, place.onRow ? trackdrop::Place::row : trackdrop::Place::addRow, place.rowId, {});
   };
   mixerPanel.onOpenWizard = [this] { showWizard(); };
+  // The leads put aside are given to the engine again at a new device rate;
+  // a change among the leads is shown.
+  sessionMixer.onLeadAudioNeeded = [this] { leadTracks.rebuildLeadLayers(); };
+  leadTracks.onChanged = [this] { refreshMixerPanel(); };
   mixerPanel.onPreferredHeightChanged = [this] { workspace.refreshLeftPanelContentHeight(); };
 }
 
 void MainComponent::selectTrack(const juce::String &id) {
-  if (session.find(id) != nullptr)
+  const auto *track = session.find(id);
+  if (track != nullptr)
     selectedTrackId = id;
+  // A lead's row: that lead onto the canvas.
+  if (track != nullptr && track->isEditable())
+    requestActivate(id);
   refreshMixerPanel();
 }
 
@@ -650,14 +869,22 @@ void MainComponent::performTrackDrop(const trackdrop::Action &action) {
   case Kind::setEditable: {
     if (isLoadingAudio.load() || closePromptActive)
       return;
-    if (!action.replaces) {
+    // Into the lead it was meant for: that lead onto the canvas first.
+    if (!isPluginMode() && id.isNotEmpty() && id != leadTracks.activeId()) {
+      requestActivate(id);
+      if (leadTracks.activeId() != id)
+        return; // not now (a render running, a file being read)
+    }
+    const bool replaces = isPluginMode() ? action.replaces : hasAnalyzedProject();
+    if (!replaces) {
       loadIntoEditableTrack(file);
       return;
     }
     // What is on the canvas would go. With changes not saved: save first,
-    // go on without saving, or leave it.
+    // go on without saving, or leave it. (Only this lead's changes count.)
     const auto message = TR("dialog.track_replace_editable").replace("{new}", file.getFileName());
-    if (!hasUnsavedChanges()) {
+    const bool unsaved = isPluginMode() ? hasUnsavedChanges() : leadTracks.isDirty(leadTracks.activeId());
+    if (!unsaved) {
       juce::NativeMessageBox::showAsync(juce::MessageBoxOptions()
                                             .withIconType(juce::MessageBoxIconType::QuestionIcon)
                                             .withTitle(TR("dialog.track_has_edits_title"))
@@ -706,15 +933,15 @@ void MainComponent::loadIntoEditableTrack(const juce::File &file) {
   // Nothing but the one track, and no session file: a file opened by itself,
   // as from the menu (a track file's own accompaniment, if an old one names
   // one, comes with it).
-  if (session.referenceCount() == 0 && session.getFile() == juce::File{}) {
+  if (session.referenceCount() == 0 && session.getFile() == juce::File{} && session.editableCount() <= 1) {
     openDocument(file);
     return;
   }
-  // The session stays - its reference tracks, its file - and its editable
-  // track becomes this recording or track file.
+  // The session stays - its reference tracks, its file - and the lead on
+  // the canvas becomes this recording or track file.
   sessionAdoption = SessionAdoption::keep;
   pendingSession.reset();
-  if (auto *voice = session.firstEditable()) {
+  if (auto *voice = session.find(leadTracks.activeId()); voice != nullptr && voice->isEditable()) {
     voice->file = juce::File{};
     voice->name.clear(); // named after the recording when it is shown
   }

@@ -32,9 +32,9 @@ void MainComponent::openProjectFile(const juce::File &file, bool remember) {
   shownLoadingProgress = 0.0;
   {
     const juce::ScopedLock sl(loadingMessageLock);
-    loadingMessage = TR("progress.loading_project_title");
+    loadingMessage = loadingProjectTitle();
   }
-  analysisProgressPopup.setTitle(TR("progress.loading_project_title"));
+  analysisProgressPopup.setTitle(loadingProjectTitle());
   showAnalysisProgress(0.0);
 
   juce::Component::SafePointer<MainComponent> safeThis(this);
@@ -193,6 +193,7 @@ void MainComponent::openLoadedProject(const juce::File &file,
                 if (safeThis->undoManager)
                   safeThis->undoManager->clear();
 
+                safeThis->leadTracks.canvasReplacing();
                 if (safeThis->editorController)
                   safeThis->editorController->setProject(std::move(projectToUse));
 
@@ -206,6 +207,7 @@ void MainComponent::openLoadedProject(const juce::File &file,
                 safeThis->pianoRollView.setProject(project);
                 safeThis->restoreProjectPresentation();
                 safeThis->savedProjectSnapshot = safeThis->projectSaveSnapshot();
+                safeThis->shownFromDisk = true; // its track file's, read again with its recording
                 safeThis->parameterPanel.setProject(project);
                 safeThis->toolbar.setTotalTime(project->getAudioData().getDuration());
                 safeThis->toolbar.setLoopEnabled(project->getLoopRange().enabled);
@@ -369,7 +371,11 @@ void MainComponent::showOpenedProject(const juce::File &file,
   // that resynthesizes below clears it for the same reason.
   if (undoManager)
     undoManager->clear();
-  songKeyLead = nullptr; // the project shown next meets the song's key first
+  // The project shown next meets the song's key first; as read from its
+  // track file, it is as that file has it (until it turns out the
+  // recording changed: markUnsaved).
+  leadTracks.canvasReplacing();
+  shownFromDisk = true;
   if (editorController)
     editorController->setProject(std::make_unique<Project>(openedProject));
 
@@ -488,7 +494,7 @@ void MainComponent::openLinkedProject(const juce::File &file,
     const juce::ScopedLock sl(loadingMessageLock);
     loadingMessage = TR("progress.reading_recording");
   }
-  analysisProgressPopup.setTitle(TR("progress.loading_project_title"));
+  analysisProgressPopup.setTitle(loadingProjectTitle());
   showAnalysisProgress(0.0);
 
   juce::Component::SafePointer<MainComponent> safeThis(this);
@@ -527,6 +533,7 @@ void MainComponent::openLinkedProject(const juce::File &file,
           // The same audio in another file: only the link is new, and it is
           // not saved yet.
           safeThis->savedProjectSnapshot = {};
+          safeThis->leadTracks.markUnsaved(safeThis->leadTracks.activeId());
           StyledMessageBox::show(safeThis.getComponent(), TR("dialog.recording_relinked"),
                                  TR("dialog.recording_relinked_same") + "\n" +
                                      loadedProject->getFilePath().getFullPathName(),
@@ -538,6 +545,7 @@ void MainComponent::openLinkedProject(const juce::File &file,
       // Changed outside: the project now differs from the file (new pitch
       // where it changed, the new fingerprint), so closing asks to save.
       safeThis->savedProjectSnapshot = {};
+      safeThis->leadTracks.markUnsaved(safeThis->leadTracks.activeId());
       const auto title = relinked ? TR("dialog.recording_relinked")
                                   : TR("dialog.recording_changed");
       const auto report = TR(relinked ? "dialog.recording_relinked_detail"
@@ -573,6 +581,7 @@ void MainComponent::openLinkedProject(const juce::File &file,
             safeThis->toolbar.hideProgress();
             safeThis->isLoadingAudio = false;
             safeThis->repaint();
+            safeThis->activatePending();
             StyledMessageBox::show(safeThis.getComponent(), title,
                                    success ? report : TR("dialog.pitch_edits_failed"),
                                    success ? StyledMessageBox::InfoIcon
