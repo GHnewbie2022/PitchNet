@@ -66,6 +66,9 @@
 #include <memory>
 #include <fcntl.h>
 #include <unistd.h>
+#if JUCE_MAC
+#include <mach/mach.h>
+#endif
 
 namespace
 {
@@ -1451,6 +1454,286 @@ static std::vector<std::pair<int, int>> differingFrames(const Project &a, const 
   return ranges;
 }
 
+// The process's physical footprint (what Activity Monitor and footprint(1)
+// report as memory), in bytes; -1 where it cannot be read.
+static long long physicalFootprint()
+{
+#if JUCE_MAC
+  task_vm_info_data_t info{};
+  mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+  if (task_info(mach_task_self(), TASK_VM_INFO, reinterpret_cast<task_info_t>(&info), &count) ==
+      KERN_SUCCESS)
+    return static_cast<long long>(info.phys_footprint);
+#endif
+  return -1;
+}
+
+// WarpRender <track.pitchnet | recording.wav> - --lead-memory [copies]
+// [--stretch]: what
+// one lead track costs in memory and time (multi-lead plan, stage 0). A track
+// file is opened the App's way (ProjectSerializer::loadFromFile, then the
+// recording linked as MainComponent::openLinkedProject does); a recording is
+// analysed the App's way (EditorController::loadAudioFileAsync). Prints each
+// buffer's size, the process footprint before and after, how long loading,
+// sourceaudio::build, converting to 44.1 and 48 kHz and the save snapshot take,
+// and - given copies - the footprint with that many more copies of the
+// project, then with as many playback layers (a parked lead each). The
+// footprint is read after each copy and the median step reported: the first
+// copies reuse memory freed earlier (the parsed file), which the process
+// keeps. --stretch: one anchor in the middle moved 0.5 s later first, so the
+// stretched buffers exist (warp::apply, then warp::layOut). MB here is 10^6
+// bytes.
+static int leadMemory(const juce::File &input, int copies, bool stretch)
+{
+  const auto mb = [](double bytes) { return bytes / 1.0e6; };
+  long long lastFootprint = physicalFootprint();
+  const auto stamp = [&](const char *label) {
+    const long long now = physicalFootprint();
+    std::printf("footprint  %-40s %9.1f MB  (%+.1f MB)\n", label, mb(static_cast<double>(now)),
+                mb(static_cast<double>(now - lastFootprint)));
+    lastFootprint = now;
+  };
+  const auto clock = [] { return juce::Time::getMillisecondCounterHiRes(); };
+  stamp("start");
+
+  juce::String ortError;
+  if (!OnnxRuntime::initialise(&ortError))
+  {
+    std::fprintf(stderr, "ONNX Runtime: %s\n", ortError.toRawUTF8());
+    return 1;
+  }
+  EditorController controller(false);
+  controller.reloadInferenceModels(false);
+  {
+    const auto start = juce::Time::getMillisecondCounter();
+    while (!controller.isSelectedPitchDetectorLoaded() || controller.isInferenceBusy())
+    {
+      juce::MessageManager::getInstance()->runDispatchLoopUntil(50);
+      if (juce::Time::getMillisecondCounter() - start > 120000)
+      {
+        std::fprintf(stderr, "pitch model did not load\n");
+        return 1;
+      }
+    }
+  }
+  stamp("models loaded, no project");
+
+  if (input.hasFileExtension("pitchnet"))
+  {
+    const double t0 = clock();
+    auto loaded = std::make_unique<Project>();
+    if (!ProjectSerializer::loadFromFile(*loaded, input))
+    {
+      std::fprintf(stderr, "could not load %s\n", input.getFullPathName().toRawUTF8());
+      return 1;
+    }
+    const double readMs = clock() - t0;
+    loaded->setProjectFilePath(input);
+    double linkMs = 0.0;
+    if (loaded->linksRecording())
+    {
+      // As openLinkedProject: the saved path, else a recording beside the
+      // project with its name.
+      juce::File audioFile;
+      juce::Array<juce::File> candidates{loaded->getFilePath()};
+      for (const auto *extension : {".wav", ".aif", ".aiff", ".flac"})
+        candidates.add(input.withFileExtension(extension));
+      for (const auto &candidate : candidates)
+        if (candidate.existsAsFile())
+        {
+          audioFile = candidate;
+          break;
+        }
+      if (!audioFile.existsAsFile())
+      {
+        std::fprintf(stderr, "recording not found\n");
+        return 1;
+      }
+      if (!loaded->getRecordingFingerprint().sameShape(recordingchange::shapeOf(audioFile)))
+      {
+        std::fprintf(stderr, "recording of another shape\n");
+        return 1;
+      }
+      const double t1 = clock();
+      const auto opened = recordingchange::openLinked(
+          *loaded, audioFile,
+          [&](const float *samples, int numSamples, int frames, std::vector<float> &f0,
+              std::vector<bool> &voiced) {
+            return controller.detectPitch(samples, numSamples, frames, f0, voiced);
+          });
+      linkMs = clock() - t1;
+      if (opened.result != recordingchange::Opened::Result::opened)
+      {
+        std::fprintf(stderr, "recording refused\n");
+        return 1;
+      }
+      std::printf("recording %s (changed outside: %s)\n",
+                  audioFile.getFullPathName().toRawUTF8(), opened.changed ? "yes" : "no");
+    }
+    else if (loaded->getAudioData().waveform.getNumSamples() > 0)
+    {
+      const double t1 = clock();
+      if (!sourceaudio::attachRecording(*loaded, input))
+        std::fprintf(stderr, "recording not found (embedded audio only)\n");
+      linkMs = clock() - t1;
+    }
+    std::printf("time       read the track file %.0f ms, link the recording %.0f ms, total %.0f ms\n",
+                readMs, linkMs, clock() - t0);
+    // The App copies the opened project into its controller (showOpenedProject);
+    // the copy it read from is freed right after.
+    controller.setProject(std::move(loaded));
+  }
+  else
+  {
+    const double t0 = clock();
+    std::atomic<bool> loaded{false}, failed{false};
+    controller.loadAudioFileAsync(
+        input, [](double, const juce::String &) {},
+        [&](const juce::AudioBuffer<float> &) { loaded = true; }, [&]() {
+          failed = true;
+          loaded = true;
+        });
+    if (!waitFor(loaded, 1800000) || failed.load() || controller.getProject() == nullptr)
+    {
+      std::fprintf(stderr, "analysis failed\n");
+      return 1;
+    }
+    std::printf("time       analyse the recording %.0f ms\n", clock() - t0);
+  }
+  stamp("project open");
+
+  Project &project = *controller.getProject();
+  if (stretch)
+  {
+    auto &data = project.getAudioData();
+    warp::fitToProject(data);
+    warp::WarpMap map = data.warpMap;
+    const double middle = data.getNumFrames() / 2.0;
+    const int index = map.addAnchorAtSource(middle);
+    const double placed =
+        index >= 0 ? map.moveAnchor(index, middle + 0.5 * SAMPLE_RATE / HOP_SIZE) : middle;
+    const double t0 = clock();
+    warp::apply(project, map);
+    warp::layOut(project);
+    std::printf("stretch    anchor at frame %.0f moved to %.0f, apply + layOut %.0f ms\n", middle,
+                placed, clock() - t0);
+    stamp("after the stretch");
+  }
+  const AudioData &audio = project.getAudioData();
+  std::printf("project    %d frames (%.1f s), %d notes, recording %d Hz %d ch, warped: %s\n",
+              audio.getNumFrames(), audio.getNumFrames() * static_cast<double>(HOP_SIZE) / SAMPLE_RATE,
+              static_cast<int>(project.getNotes().size()), audio.sourceSampleRate,
+              audio.sourceAudio.getNumChannels(), audio.warpMap.isIdentity() ? "no" : "yes");
+
+  // Each buffer as held (capacity, not size).
+  const auto bufferBytes = [](const juce::AudioBuffer<float> &b) {
+    return static_cast<double>(b.getNumChannels()) * b.getNumSamples() * sizeof(float);
+  };
+  const auto floatBytes = [](const std::vector<float> &v) {
+    return static_cast<double>(v.capacity()) * sizeof(float);
+  };
+  const auto bitBytes = [](const std::vector<bool> &v) { return static_cast<double>(v.capacity()) / 8.0; };
+  double total = 0.0;
+  const auto row = [&](const char *name, double bytes) {
+    std::printf("buffer     %-34s %9.2f MB\n", name, mb(bytes));
+    total += bytes;
+  };
+  row("waveform (44.1 kHz composite)", bufferBytes(audio.waveform));
+  row("originalWaveform (44.1 kHz)", bufferBytes(audio.originalWaveform));
+  double melValues = 0.0;
+  for (const auto &frame : audio.melSpectrogram)
+    melValues += static_cast<double>(frame.capacity()) * sizeof(float);
+  row("melSpectrogram values", melValues);
+  row("melSpectrogram row headers", static_cast<double>(audio.melSpectrogram.capacity()) *
+                                        sizeof(std::vector<float>));
+  row("pitch arrays (7) and masks",
+      floatBytes(audio.rawF0) + floatBytes(audio.cleanedF0) + floatBytes(audio.denseF0) +
+          floatBytes(audio.f0) + floatBytes(audio.baseF0) + floatBytes(audio.basePitch) +
+          floatBytes(audio.deltaPitch) + bitBytes(audio.voicedMask) + bitBytes(audio.vadMask) +
+          static_cast<double>(audio.breathSibilance.capacity()) + floatBytes(audio.breathGainDb) +
+          static_cast<double>(audio.stretchKinds.capacity()));
+  row("sourceAudio (recording, own rate)", bufferBytes(audio.sourceAudio));
+  row("warpedOriginal", bufferBytes(audio.warpedOriginal));
+  row("warpedSourceAudio", bufferBytes(audio.warpedSourceAudio));
+  row("analysisSource", audio.analysisSource != nullptr ? bufferBytes(*audio.analysisSource) : 0.0);
+  row("notes", static_cast<double>(project.getNotes().capacity()) * sizeof(Note));
+  std::printf("buffer     %-34s %9.2f MB\n", "project total", mb(total));
+
+  // What the engine is given: the recording with the edits in, at its own
+  // rate; then at the device rate.
+  double t = clock();
+  auto playback = sourceaudio::build(audio);
+  const double buildMs = clock() - t;
+  std::printf("time       sourceaudio::build %.0f ms -> %d Hz %d ch %d samples (%.2f MB)\n", buildMs,
+              playback.sampleRate, playback.audio.getNumChannels(), playback.audio.getNumSamples(),
+              mb(bufferBytes(playback.audio)));
+  stamp("after build");
+  t = clock();
+  auto at44 = referenceaudio::toRate(playback.audio, playback.sampleRate, 44100);
+  const double to44Ms = clock() - t;
+  t = clock();
+  auto at48 = referenceaudio::toRate(playback.audio, playback.sampleRate, 48000);
+  const double to48Ms = clock() - t;
+  std::printf("time       to 44.1 kHz %.0f ms (%.2f MB), to 48 kHz %.0f ms (%.2f MB)\n", to44Ms,
+              mb(bufferBytes(at44)), to48Ms, mb(bufferBytes(at48)));
+  at44 = {};
+  stamp("after the conversions (48 kHz kept)");
+
+  // The save snapshot the App keeps per document (projectSaveSnapshot).
+  t = clock();
+  auto json = ProjectSerializer::toJson(project);
+  json.getDynamicObject()->removeProperty("uiWidth");
+  json.getDynamicObject()->removeProperty("uiHeight");
+  json.getDynamicObject()->removeProperty("view");
+  const juce::String snapshot = juce::JSON::toString(json, true);
+  const double snapshotMs = clock() - t;
+  json = juce::var();
+  std::printf("time       snapshot (toJson + to text) %.0f ms, %.2f MB as UTF-8, %d characters\n",
+              snapshotMs, mb(static_cast<double>(snapshot.getNumBytesAsUTF8())), snapshot.length());
+  stamp("after snapshot (text kept)");
+
+  if (copies > 0)
+  {
+    const auto median = [](std::vector<long long> steps) {
+      std::sort(steps.begin(), steps.end());
+      return static_cast<double>(steps[steps.size() / 2]);
+    };
+    std::vector<std::unique_ptr<Project>> parked;
+    std::vector<long long> projectSteps, layerSteps;
+    t = clock();
+    for (int i = 0; i < copies; ++i)
+    {
+      const long long before = physicalFootprint();
+      parked.push_back(std::make_unique<Project>(project));
+      projectSteps.push_back(physicalFootprint() - before);
+    }
+    std::printf("time       %d project copies %.0f ms\n", copies, clock() - t);
+    stamp("after the project copies");
+    std::vector<juce::AudioBuffer<float>> layers;
+    for (int i = 0; i < copies; ++i)
+    {
+      const long long before = physicalFootprint();
+      layers.push_back(at48);
+      layerSteps.push_back(physicalFootprint() - before);
+    }
+    stamp("after as many 48 kHz layers");
+    std::printf("per copy   steps of the project copies (MB):");
+    for (const auto step : projectSteps)
+      std::printf(" %.1f", mb(static_cast<double>(step)));
+    std::printf("\nper copy   project %.1f MB, layer %.1f MB, parked lead %.1f MB (medians)\n",
+                mb(median(projectSteps)), mb(median(layerSteps)),
+                mb(median(projectSteps) + median(layerSteps)));
+    // The buffers listed above should account for a copy: a copy measured
+    // more than 5% off their total means one is missing from the list (or
+    // counted wrong).
+    const double off = std::abs(median(projectSteps) - total) / total;
+    std::printf("check      measured copy vs listed buffers: %.1f%% apart -> %s\n", off * 100.0,
+                off <= 0.05 ? "ok" : "MISMATCH");
+  }
+  controller.requestShutdown();
+  return 0;
+}
+
 int main(int argc, char **argv)
 {
   juce::ScopedJuceInitialiser_GUI juce;
@@ -1468,6 +1751,20 @@ int main(int argc, char **argv)
   // to compare with. Read before any project is.
   if (const char *fryCut = std::getenv("PITCHNET_FRY_CUT"))
     frycut::setEnabled(juce::String(fryCut) != "0");
+  if (argc >= 4 && juce::String::fromUTF8(argv[3]) == "--lead-memory")
+  {
+    int copies = 0;
+    bool stretch = false;
+    for (int k = 4; k < argc; ++k)
+    {
+      const auto arg = juce::String::fromUTF8(argv[k]);
+      if (arg == "--stretch")
+        stretch = true;
+      else
+        copies = arg.getIntValue();
+    }
+    return leadMemory(input, copies, stretch);
+  }
   // WarpRender <in.pitchnet> <out.pitchnet> --app-op split|merge|delete|engine
   // <noteStart> [splitFrame]: the App's own note edit, saved without
   // synthesis, as the reference an agent's direct JSON edit is checked against.
