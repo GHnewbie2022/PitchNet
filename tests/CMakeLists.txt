@@ -42,6 +42,7 @@ set(PITCHNET_TEST_SOURCES
     RubberBandShiftTests.cpp
     SessionSaveTests.cpp
     SessionTests.cpp
+    SongKeyTests.cpp
     TiltPivotTests.cpp
     TimelineCoordinateTests.cpp
     UndoNoteRefTests.cpp

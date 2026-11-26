@@ -56,7 +56,7 @@ Session someSession(const juce::File &voice, const juce::File &band, const juce:
 void theList()
 {
   Session session;
-  CHECK(session.isEmpty() && session.editable() == nullptr && session.instrumental() == nullptr);
+  CHECK(session.isEmpty() && session.firstEditable() == nullptr && session.instrumental() == nullptr);
 
   const auto band = session.addTrack(Kind::reference, juce::File(juce::String::fromUTF8("/a/晚餐歌_伴奏.wav")));
   const auto voice = session.addTrack(Kind::editable, juce::File("/a/v18.pitchnet"), "Lead");
@@ -66,7 +66,7 @@ void theList()
   CHECK(session.getTracks().size() == 3);
   CHECK(session.getTracks()[0].id == voice && session.getTracks()[1].id == band &&
         session.getTracks()[2].id == empty);
-  CHECK(session.editable()->id == voice && session.referenceCount() == 2);
+  CHECK(session.firstEditable()->id == voice && session.referenceCount() == 2);
 
   // Named after its file unless a name is given; a level by its kind.
   CHECK(session.find(band)->name == juce::String::fromUTF8("晚餐歌_伴奏"));
@@ -377,8 +377,8 @@ void whatIsRefused()
 
   CHECK(reads(good, kept) && kept.sameContentAs(session));
   // A later build's file.
-  CHECK(!reads(good.replace("\"formatVersion\": 1", "\"formatVersion\": 2"), kept));
-  CHECK(!reads(good.replace("\"formatVersion\": 1", "\"formatVersion\": 0"), kept));
+  CHECK(!reads(good.replace("\"formatVersion\": 2", "\"formatVersion\": 3"), kept));
+  CHECK(!reads(good.replace("\"formatVersion\": 2", "\"formatVersion\": 0"), kept));
   // Not a session: a track file, something else, nothing.
   CHECK(!reads("{\"formatVersion\": 11, \"name\": \"Untitled\", \"notes\": []}", kept));
   CHECK(!reads(good.replace("pitchnet-session", "something-else"), kept));
@@ -421,6 +421,113 @@ void whatIsRefused()
   CHECK(mended.getTracks()[0].gainDb == Session::kEditableDefaultDb);
   CHECK(mended.getTracks()[1].gainDb == Session::kReferenceDefaultDb);
 }
+
+// --- Several leads and the song's key (multi-lead plan, stage 1) ------------
+
+SongKey aKey()
+{
+  SongKey key;
+  key.set = true;
+  key.confirmed = true;
+  key.root = 8;
+  key.mode = ScaleMode::Minor;
+  key.changes = {{169.3, 9, ScaleMode::Major}, {201.25, 2, ScaleMode::Dorian}};
+  return key;
+}
+
+// 8. Format 2 there and back: the key, every field; the lead edited last.
+void theKeyThereAndBack()
+{
+  const auto folder = scratch().getChildFile("key");
+  Session session;
+  const auto a = session.addTrack(Kind::editable, touch(folder.getChildFile("a.pitchnet")), "A");
+  const auto b = session.addTrack(Kind::editable, touch(folder.getChildFile("b.pitchnet")), "B");
+  session.setKey(aKey());
+  CHECK(session.setActiveTrack(b) && session.getActiveTrackId() == b);
+  const auto file = folder.getChildFile("song." + SessionSerializer::extension());
+  CHECK(SessionSerializer::saveToFile(session, file));
+
+  const auto json = juce::JSON::parse(file.loadFileAsString());
+  CHECK(static_cast<int>(json.getProperty("formatVersion", 0)) == 2);
+  const auto key = json.getProperty("key", juce::var());
+  CHECK(static_cast<int>(key.getProperty("root", -1)) == 8);
+  CHECK(static_cast<int>(key.getProperty("mode", -1)) == static_cast<int>(ScaleMode::Minor));
+  CHECK(static_cast<bool>(key.getProperty("confirmed", false)));
+  CHECK(key.getProperty("changes", juce::var()).size() == 2);
+  CHECK(json.getProperty("activeTrack", "").toString() == b);
+
+  Session read;
+  CHECK(SessionSerializer::loadFromFile(read, file));
+  CHECK(read.getKey() == aKey());
+  CHECK(read.getActiveTrackId() == b && read.sameContentAs(session));
+  CHECK(read.editableCount() == 2 && read.editableIds() == (std::vector<juce::String>{a, b}));
+
+  // No key given yet: none written, none read.
+  Session none;
+  none.addTrack(Kind::editable);
+  CHECK(!SessionSerializer::toJson(none, folder).hasProperty("key"));
+  // An active track that is no lead of the file: none.
+  const auto text = juce::JSON::toString(SessionSerializer::toJson(session, folder))
+                        .replace("\"activeTrack\": \"" + b + "\"", "\"activeTrack\": \"zzz\"");
+  Session odd;
+  CHECK(SessionSerializer::fromJson(odd, juce::JSON::parse(text), folder));
+  CHECK(odd.getActiveTrackId().isEmpty());
+  // Only a lead can be the active one.
+  const auto ref = session.addTrack(Kind::reference);
+  CHECK(!session.setActiveTrack(ref) && session.getActiveTrackId() == b);
+  // The active lead taken away: none.
+  session.removeTrack(b);
+  CHECK(session.getActiveTrackId().isEmpty());
+}
+
+// 9. A format 1 file reads with no key, the rest as before.
+void formatOne()
+{
+  const auto folder = scratch().getChildFile("format one");
+  const juce::String old =
+      "{\"type\": \"pitchnet-session\", \"formatVersion\": 1, \"instrumental\": \"r\", \"tracks\": ["
+      "{\"id\": \"v\", \"kind\": \"editable\", \"name\": \"voice\"},"
+      "{\"id\": \"r\", \"kind\": \"reference\", \"name\": \"band\", \"gainDb\": -9.5}]}";
+  Session read;
+  CHECK(SessionSerializer::fromJson(read, juce::JSON::parse(old), folder));
+  CHECK(!read.getKey().set && read.getActiveTrackId().isEmpty());
+  CHECK(read.getTracks().size() == 2 && read.instrumental()->gainDb == -9.5f);
+}
+
+// 10. Three leads and two references: leads first in order, counted.
+void severalLeads()
+{
+  Session session;
+  const auto r1 = session.addTrack(Kind::reference, {}, "band");
+  const auto l1 = session.addTrack(Kind::editable, {}, "one");
+  const auto r2 = session.addTrack(Kind::reference, {}, "guide");
+  const auto l2 = session.addTrack(Kind::editable, {}, "two");
+  const auto l3 = session.addTrack(Kind::editable, {}, "three");
+  CHECK(session.editableCount() == 3 && session.referenceCount() == 2);
+  CHECK(session.editableIds() == (std::vector<juce::String>{l1, l2, l3}));
+  CHECK(session.getTracks()[3].id == r1 && session.getTracks()[4].id == r2);
+  CHECK(session.firstEditable()->id == l1);
+}
+
+// 11. Only the key changed: the content differs.
+void theKeyIsContent()
+{
+  Session a;
+  a.addTrack(Kind::editable);
+  Session b = a;
+  CHECK(a.sameContentAs(b));
+  b.setKey(aKey());
+  CHECK(!a.sameContentAs(b));
+  auto changed = aKey();
+  changed.changes[0].seconds += 0.5;
+  a.setKey(changed);
+  CHECK(!a.sameContentAs(b));
+  a.setKey(aKey());
+  CHECK(a.sameContentAs(b));
+  // Which lead is active is not content.
+  a.setActiveTrack(a.firstEditable()->id);
+  CHECK(a.sameContentAs(b));
+}
 } // namespace
 
 int main()
@@ -434,6 +541,10 @@ int main()
   theLinks();
   aTrackFileByItself();
   whatIsRefused();
+  theKeyThereAndBack();
+  formatOne();
+  severalLeads();
+  theKeyIsContent();
   scratch().deleteRecursively();
   std::printf("SessionTests: all passed\n");
   return 0;

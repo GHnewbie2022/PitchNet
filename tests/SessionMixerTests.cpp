@@ -145,7 +145,7 @@ void levelsMuteAndSolo()
     const auto band = writeWav("band.wav", tone(2, kRate, 330.0, 0.2));
     const auto guide = writeWav("guide.wav", tone(1, kRate, 440.0, 0.2));
     Rig rig;
-    const auto voice = rig.session.editable()->id;
+    const auto voice = rig.session.firstEditable()->id;
     const auto a = rig.mixer.addReference(band);
     const auto b = rig.mixer.addReference(guide);
     wait(rig.mixer);
@@ -341,7 +341,7 @@ void aFileChosen()
 
     // Not a reference track, or no track: refused.
     told = false;
-    rig.mixer.replaceReference(rig.session.editable()->id, band, [&](bool ok) { told = !ok; });
+    rig.mixer.replaceReference(rig.session.firstEditable()->id, band, [&](bool ok) { told = !ok; });
     CHECK(told);
     told = false;
     rig.mixer.replaceReference("nobody", band, [&](bool ok) { told = !ok; });
@@ -453,7 +453,7 @@ void whatTheKeyCheckHears()
     const auto band = writeWav("heard band.wav", tone(2, kRate, 330.0, 0.2));
     const auto guide = writeWav("heard guide.wav", tone(1, kRate, 440.0, 0.2));
     Rig rig;
-    const auto voice = rig.session.editable()->id;
+    const auto voice = rig.session.firstEditable()->id;
     const auto a = rig.mixer.addReference(band);
     const auto b = rig.mixer.addReference(guide);
     wait(rig.mixer);

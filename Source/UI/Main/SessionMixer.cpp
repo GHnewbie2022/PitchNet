@@ -32,7 +32,7 @@ void SessionMixer::applyLevels()
     if (engine == nullptr)
         return;
     // The editable track is the project's own audio in the engine.
-    const auto* voice = session.editable();
+    const auto* voice = session.firstEditable();
     engine->setVoiceGainDb(voice != nullptr ? voice->gainDb : Session::kEditableDefaultDb);
     engine->setVoiceAudible(auditioning ? auditionVoice : voice == nullptr || session.isAudible(*voice));
     for (const auto& track : session.getTracks())

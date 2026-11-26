@@ -534,6 +534,8 @@ private:
   // Saving: sessionsave (Models/SessionSave.h) decides what is written where.
   void finishSave(bool saveAs, const juce::File &named, std::function<void(bool)> onComplete);
   void writeDocument(const sessionsave::Target &target, std::function<void(bool)> onComplete);
+  // The leads a save is about: for now the one on the canvas.
+  sessionsave::Tracks tracksToSave();
   // The left panel: the session's tracks, one row each (MixerPanel), and
   // what the user does there. Which track is selected is the window's alone:
   // it is where files dropped on the canvas go, and is not saved.

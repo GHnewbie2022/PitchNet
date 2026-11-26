@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../JuceHeader.h"
+#include "SongKey.h"
 
 #include <algorithm>
 #include <vector>
@@ -59,8 +60,12 @@ struct SessionTrack
  * and whether a track's file is being read or was not found, are the
  * window's and are not kept here.
  *
- * Editable tracks come first. One at most is made for now (the canvas edits
- * one Project); the model and the file do not count on that.
+ * Editable tracks (the leads) come first; there may be any number of them,
+ * the canvas editing one at a time. The song's key (SongKey) is the
+ * session's, one for every lead: each lead's Project keeps a copy in frames
+ * of its own recording (songkey, SongKeyEdits.h). Which lead was edited
+ * last is kept too, for the file to open on it again - not as content: a
+ * switch is no change to save.
  */
 class Session
 {
@@ -93,7 +98,7 @@ public:
     }
 
     /** The first editable track, or none. */
-    const SessionTrack* editable() const
+    const SessionTrack* firstEditable() const
     {
         for (const auto& track : tracks)
             if (track.isEditable())
@@ -101,12 +106,28 @@ public:
         return nullptr;
     }
 
-    SessionTrack* editable()
+    SessionTrack* firstEditable()
     {
         for (auto& track : tracks)
             if (track.isEditable())
                 return &track;
         return nullptr;
+    }
+
+    int editableCount() const
+    {
+        return static_cast<int>(std::count_if(tracks.begin(), tracks.end(),
+                                              [](const SessionTrack& t) { return t.isEditable(); }));
+    }
+
+    /** The editable tracks' ids, in the list's order. */
+    std::vector<juce::String> editableIds() const
+    {
+        std::vector<juce::String> ids;
+        for (const auto& track : tracks)
+            if (track.isEditable())
+                ids.push_back(track.id);
+        return ids;
     }
 
     int referenceCount() const
@@ -152,6 +173,8 @@ public:
         tracks.erase(tracks.begin() + index);
         if (instrumentalId == id)
             instrumentalId.clear();
+        if (activeTrackId == id)
+            activeTrackId.clear();
         return true;
     }
 
@@ -189,14 +212,36 @@ public:
         return !anySolo || track.solo;
     }
 
+    /** The song's key: one for every lead (SongKey.h). */
+    const SongKey& getKey() const { return key; }
+    void setKey(SongKey newKey) { key = std::move(newKey); }
+
+    /** The lead edited last: what the file opens on. Only an editable track
+     *  of this session can be it; an empty id says none. */
+    bool setActiveTrack(const juce::String& id)
+    {
+        if (id.isEmpty())
+        {
+            activeTrackId.clear();
+            return true;
+        }
+        const auto* track = find(id);
+        if (track == nullptr || !track->isEditable())
+            return false;
+        activeTrackId = id;
+        return true;
+    }
+    const juce::String& getActiveTrackId() const { return activeTrackId; }
+
     /** The session's own file; none until it is saved. */
     const juce::File& getFile() const { return file; }
     void setFile(const juce::File& newFile) { file = newFile; }
 
-    /** The tracks, in order, and the accompaniment: not where the session is saved. */
+    /** The tracks, in order, the accompaniment and the key: not where the
+     *  session is saved, nor which lead was edited last. */
     bool sameContentAs(const Session& other) const
     {
-        return tracks == other.tracks && instrumentalId == other.instrumentalId;
+        return tracks == other.tracks && instrumentalId == other.instrumentalId && key == other.key;
     }
 
 private:
@@ -232,5 +277,7 @@ private:
 
     std::vector<SessionTrack> tracks;
     juce::String instrumentalId;
+    juce::String activeTrackId;
+    SongKey key;
     juce::File file;
 };

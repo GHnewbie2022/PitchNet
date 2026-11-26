@@ -128,7 +128,7 @@ inline Action decide(const Input& input, const Session& session, const juce::Str
 
     const auto* track = session.find(input.place == Place::row ? input.rowId : input.selectedId);
     if (track == nullptr)
-        track = session.editable();
+        track = session.firstEditable();
     if (track == nullptr)
         return action;
 

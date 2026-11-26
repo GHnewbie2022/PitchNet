@@ -238,7 +238,7 @@ void theWholeIsWhatIsPlayed()
         for (const auto& track : session.getTracks())
             if (track.isReference() && track.hasFile())
                 references.push_back({track.id, track.name, track.file, track.gainDb, session.isAudible(track)});
-        const auto* voiceTrack = session.editable();
+        const auto* voiceTrack = session.firstEditable();
         const auto built = ExportHelper::buildExportAudio(asking(ExportTrack::mix, {}, rate, 2), voice, rate,
                                                           voiceTrack->gainDb, session.isAudible(*voiceTrack),
                                                           references);

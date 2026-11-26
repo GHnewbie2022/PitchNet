@@ -2044,13 +2044,7 @@ juce::String MainComponent::projectSaveSnapshot() const
   auto *project = getProject();
   if (!project)
     return {};
-  auto json = ProjectSerializer::toJson(*project);
-  // Window geometry, the view and the playhead do not change the document's
-  // edited content.
-  json.getDynamicObject()->removeProperty("uiWidth");
-  json.getDynamicObject()->removeProperty("uiHeight");
-  json.getDynamicObject()->removeProperty("view");
-  return juce::JSON::toString(json, true);
+  return sessionsave::trackSnapshot(*project);
 }
 
 void MainComponent::requestClose(std::function<void()> onClose)
@@ -2464,7 +2458,7 @@ void MainComponent::exportFile()
           // The reference tracks and every fader, mute and solo, as they are
           // now: for one track alone or the whole.
           const auto references = exportReferences();
-          const auto *voiceTrack = safeThis->isPluginMode() ? nullptr : safeThis->session.editable();
+          const auto *voiceTrack = safeThis->isPluginMode() ? nullptr : safeThis->session.firstEditable();
           const float voiceDb = voiceTrack != nullptr ? voiceTrack->gainDb : 0.0f;
           const bool voiceHeard = voiceTrack == nullptr || safeThis->session.isAudible(*voiceTrack);
 

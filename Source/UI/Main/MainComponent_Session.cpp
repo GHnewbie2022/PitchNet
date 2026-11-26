@@ -66,7 +66,7 @@ void MainComponent::adoptSessionForShownProject() {
   const auto how = std::exchange(sessionAdoption, SessionAdoption::fromProject);
   if (how == SessionAdoption::keep) {
     // Its tracks as they are; the editable one is this project.
-    if (auto *voice = session.editable(); voice != nullptr && project != nullptr) {
+    if (auto *voice = session.firstEditable(); voice != nullptr && project != nullptr) {
       voice->file = project->getProjectFilePath();
       if (voice->name.isEmpty())
         voice->name = project->getFilePath().getFileNameWithoutExtension();
@@ -80,7 +80,7 @@ void MainComponent::adoptSessionForShownProject() {
   else
     session = project != nullptr ? SessionSerializer::fromProject(*project) : Session();
   pendingSession.reset();
-  if (session.editable() == nullptr)
+  if (session.firstEditable() == nullptr)
     session.addTrack(SessionTrack::Kind::editable);
   sessionMixer.sessionReplaced();
   // As opened: nothing of it is unsaved yet.
@@ -130,7 +130,7 @@ void MainComponent::openSessionFile(const juce::File &file) {
   }
   addRecentFile(file);
 
-  const auto *voice = opened.editable();
+  const auto *voice = opened.firstEditable();
   const juce::File trackFile = voice != nullptr ? voice->file : juce::File{};
   if (trackFile.existsAsFile()) {
     // The editable track is opened as a track file always is; the session
@@ -177,7 +177,7 @@ void MainComponent::saveProject(bool saveAs, std::function<void(bool)> onComplet
   project->uiHeight = getHeight();
   rememberViewInProject(*project);
 
-  if (!sessionsave::needsName(session, *project, saveAs)) {
+  if (!sessionsave::needsName(session, tracksToSave(), saveAs)) {
     finishSave(saveAs, {}, std::move(onComplete));
     return;
   }
@@ -198,7 +198,7 @@ void MainComponent::saveProject(bool saveAs, std::function<void(bool)> onComplet
   }
 
   // The session file when there is one to write, else the track file.
-  const auto suggested = sessionsave::suggestedName(session, *project);
+  const auto suggested = sessionsave::suggestedName(session, tracksToSave());
   const auto pattern = "*." + sessionsave::nameExtension(session);
 
 #if JUCE_WINDOWS && JUCE_MODAL_LOOPS_PERMITTED
@@ -236,8 +236,10 @@ void MainComponent::finishSave(bool saveAs, const juce::File &named, std::functi
       onComplete(false);
     return;
   }
-  const auto target = sessionsave::target(session, *project, saveAs, named);
-  if (!sessionsave::wouldOverwriteAnotherTrackFile(target, *project)) {
+  const auto tracks = tracksToSave();
+  const auto target = sessionsave::target(session, tracks, saveAs, named);
+  const auto overwritten = sessionsave::anotherFileOverwritten(target, tracks);
+  if (overwritten == juce::File{}) {
     writeDocument(target, std::move(onComplete));
     return;
   }
@@ -247,7 +249,7 @@ void MainComponent::finishSave(bool saveAs, const juce::File &named, std::functi
   juce::Component::SafePointer<MainComponent> safeThis(this);
   juce::AlertWindow::showOkCancelBox(
       juce::AlertWindow::WarningIcon, TR("dialog.track_file_exists_title"),
-      TR("dialog.track_file_exists") + "\n" + target.trackFile.getFullPathName(), TR("dialog.overwrite"),
+      TR("dialog.track_file_exists") + "\n" + overwritten.getFullPathName(), TR("dialog.overwrite"),
       TR("dialog.cancel"), this,
       juce::ModalCallbackFunction::create([safeThis, target, onComplete](int result) {
         if (safeThis == nullptr)
@@ -271,13 +273,16 @@ void MainComponent::writeDocument(const sessionsave::Target &target, std::functi
   toolbar.showProgress(TR("progress.saving"));
   toolbar.setProgress(-1.0f);
 
-  const bool ok = sessionsave::write(session, *project, target);
+  const auto written = sessionsave::write(session, tracksToSave(), target);
+  const bool ok = written.ok;
   if (ok) {
     savedProjectSnapshot = projectSaveSnapshot();
     savedSessionSnapshot = sessionSnapshot();
     // What is opened next time: the session file when there is one.
     if (!isPluginMode())
-      addRecentFile(target.sessionFile != juce::File{} ? target.sessionFile : target.trackFile);
+      addRecentFile(target.sessionFile != juce::File{}
+                        ? target.sessionFile
+                        : (target.tracks.empty() ? juce::File{} : target.tracks.front().file));
   }
 
   toolbar.hideProgress();
@@ -286,6 +291,16 @@ void MainComponent::writeDocument(const sessionsave::Target &target, std::functi
                            StyledMessageBox::WarningIcon);
   if (onComplete)
     onComplete(ok);
+}
+
+sessionsave::Tracks MainComponent::tracksToSave() {
+  auto *project = getProject();
+  if (project == nullptr)
+    return {};
+  const auto *voice = isPluginMode() ? nullptr : session.firstEditable();
+  const bool dirty = project->getProjectFilePath() == juce::File{} ||
+                     savedProjectSnapshot != projectSaveSnapshot();
+  return {{voice != nullptr ? voice->id : juce::String(), project, dirty, true}};
 }
 
 // ---------------------------------------------------------------------------
@@ -297,7 +312,7 @@ void MainComponent::refreshMixerPanel() {
   // The selected track is one of the session's: the editable one when the
   // one that was selected is gone.
   if (session.find(selectedTrackId) == nullptr)
-    selectedTrackId = session.editable() != nullptr ? session.editable()->id : juce::String();
+    selectedTrackId = session.firstEditable() != nullptr ? session.firstEditable()->id : juce::String();
 
   MixerPanel::State state;
   state.selectedId = selectedTrackId;
@@ -671,7 +686,7 @@ void MainComponent::loadIntoEditableTrack(const juce::File &file) {
   // track becomes this recording or track file.
   sessionAdoption = SessionAdoption::keep;
   pendingSession.reset();
-  if (auto *voice = session.editable()) {
+  if (auto *voice = session.firstEditable()) {
     voice->file = juce::File{};
     voice->name.clear(); // named after the recording when it is shown
   }

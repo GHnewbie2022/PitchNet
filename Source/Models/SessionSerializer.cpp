@@ -10,6 +10,60 @@ juce::String kindName(SessionTrack::Kind kind)
 {
     return kind == SessionTrack::Kind::editable ? "editable" : "reference";
 }
+
+// A mode a key can be in; anything else read back is major.
+ScaleMode keyMode(const juce::var& value)
+{
+    const int mode = static_cast<int>(value);
+    if (mode < static_cast<int>(ScaleMode::Major) || mode > static_cast<int>(ScaleMode::WholeTone))
+        return ScaleMode::Major;
+    return static_cast<ScaleMode>(mode);
+}
+
+int pitchClass(const juce::var& value) { return (static_cast<int>(value) % 12 + 12) % 12; }
+
+juce::var keyToJson(const SongKey& key)
+{
+    auto* object = new juce::DynamicObject();
+    object->setProperty("root", key.root);
+    object->setProperty("mode", static_cast<int>(key.mode));
+    object->setProperty("confirmed", key.confirmed);
+    juce::Array<juce::var> changes;
+    for (const auto& change : key.changes)
+    {
+        auto* entry = new juce::DynamicObject();
+        entry->setProperty("seconds", change.seconds);
+        entry->setProperty("root", change.root);
+        entry->setProperty("mode", static_cast<int>(change.mode));
+        changes.add(juce::var(entry));
+    }
+    object->setProperty("changes", changes);
+    return juce::var(object);
+}
+
+// No "key" (format 1, or none given yet): not set.
+SongKey keyFromJson(const juce::var& json)
+{
+    SongKey key;
+    if (!json.isObject())
+        return key;
+    key.set = true;
+    key.root = pitchClass(json.getProperty("root", 0));
+    key.mode = keyMode(json.getProperty("mode", static_cast<int>(ScaleMode::Major)));
+    key.confirmed = static_cast<bool>(json.getProperty("confirmed", false));
+    if (const auto* changes = json.getProperty("changes", juce::var()).getArray())
+        for (const auto& saved : *changes)
+        {
+            const double seconds = static_cast<double>(saved.getProperty("seconds", 0.0));
+            if (!(seconds > 0.0))
+                continue;
+            key.changes.push_back({seconds, pitchClass(saved.getProperty("root", 0)),
+                                   keyMode(saved.getProperty("mode", static_cast<int>(ScaleMode::Major)))});
+        }
+    std::stable_sort(key.changes.begin(), key.changes.end(),
+                     [](const SongKeyChange& a, const SongKeyChange& b) { return a.seconds < b.seconds; });
+    return key;
+}
 } // namespace
 
 juce::String SessionSerializer::relativeLink(const juce::File& file, const juce::File& folder)
@@ -66,6 +120,9 @@ juce::var SessionSerializer::toJson(const Session& session, const juce::File& fo
     }
     root->setProperty("tracks", list);
     root->setProperty("instrumental", session.getInstrumentalId());
+    if (session.getKey().set)
+        root->setProperty("key", keyToJson(session.getKey()));
+    root->setProperty("activeTrack", session.getActiveTrackId());
     return juce::var(root);
 }
 
@@ -118,6 +175,8 @@ bool SessionSerializer::fromJson(Session& session, const juce::var& json, const 
     std::stable_partition(read.tracks.begin(), read.tracks.end(),
                           [](const SessionTrack& track) { return track.isEditable(); });
     read.setInstrumental(json.getProperty("instrumental", "").toString()); // one that is not there: none
+    read.setKey(keyFromJson(json.getProperty("key", juce::var())));
+    read.setActiveTrack(json.getProperty("activeTrack", "").toString()); // not a lead of this session: none
 
     read.setFile(session.getFile());
     session = std::move(read);

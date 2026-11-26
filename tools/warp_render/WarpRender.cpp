@@ -29,6 +29,7 @@
 #include "../../Source/Utils/PitchCurveProcessor.h"
 #include "../../Source/Models/ProjectSerializer.h"
 #include "../../Source/Models/SessionSerializer.h"
+#include "../../Source/Undo/SongKeyEdits.h"
 #include "../../Source/Audio/ReferenceAudio.h"
 #include "../../Source/Models/DrawnCurve.h"
 #include "../../Source/Audio/IO/MidiReference.h"
@@ -5247,6 +5248,19 @@ int main(int argc, char **argv)
                 static_cast<int>(saved.getProperty("formatVersion", 0)),
                 static_cast<int>(session.getTracks().size()),
                 session.instrumental() != nullptr ? session.instrumental()->name.toRawUTF8() : "(none)");
+    const auto &key = session.getKey();
+    if (!key.set)
+      std::printf("  key: (none)\n");
+    else
+    {
+      std::printf("  key: %s%s\n", keyflags::shortKeyName(key.root, key.mode).toRawUTF8(),
+                  key.confirmed ? ", confirmed" : "");
+      for (const auto &change : key.changes)
+        std::printf("    at %.3f s: %s\n", change.seconds,
+                    keyflags::shortKeyName(change.root, change.mode).toRawUTF8());
+    }
+    const auto *active = session.find(session.getActiveTrackId());
+    std::printf("  edited last: %s\n", active != nullptr ? active->name.toRawUTF8() : "(none)");
     int index = 0;
     for (const auto &track : session.getTracks())
     {
@@ -5267,6 +5281,79 @@ int main(int argc, char **argv)
                   !track.hasFile() ? "-" : track.file.existsAsFile() ? "found" : "MISSING");
       ++index;
     }
+    return 0;
+  }
+  // WarpRender <out.pitchnetproj> - --session-make <track.pitchnet>...
+  // [--ref <audio>...]: a session of those track files, one lead each, in
+  // order, and a reference track for each audio file - the first the
+  // wizard's accompaniment, marked aligned. The song's key is merged from
+  // the leads as a session opening them would (songkey::mergeRule); the
+  // track files are not written. For trying several leads in the App.
+  if (argc >= 5 && juce::String::fromUTF8(argv[3]) == "--session-make")
+  {
+    Session session;
+    bool references = false;
+    juce::AudioFormatManager formats;
+    formats.registerBasicFormats();
+    for (int k = 4; k < argc; ++k)
+    {
+      const auto arg = juce::String::fromUTF8(argv[k]);
+      if (arg == "--ref")
+      {
+        references = true;
+        continue;
+      }
+      const auto file = juce::File::getCurrentWorkingDirectory().getChildFile(arg);
+      if (!references)
+      {
+        Project project;
+        if (!ProjectSerializer::loadFromFile(project, file))
+        {
+          std::fprintf(stderr, "not a track file this build reads: %s\n", file.getFullPathName().toRawUTF8());
+          return 1;
+        }
+        const auto recording = project.getFilePath();
+        session.addTrack(SessionTrack::Kind::editable, file,
+                         recording != juce::File{} ? recording.getFileNameWithoutExtension()
+                                                   : file.getFileNameWithoutExtension());
+        const bool takes = songkey::mergeRule(session.getKey(), project) == songkey::Merge::takeProject;
+        if (takes)
+          session.setKey(songkey::fromProject(project));
+        std::printf("lead %s: key %s%s -> %s\n", file.getFileName().toRawUTF8(),
+                    keyflags::shortKeyName(project.getScaleRootNote(), project.getPreferredScaleMode()).toRawUTF8(),
+                    project.isKeyConfirmed() ? " (confirmed)" : "", takes ? "taken" : "the session's kept");
+        continue;
+      }
+      std::unique_ptr<juce::AudioFormatReader> reader(formats.createReaderFor(file));
+      if (reader == nullptr)
+      {
+        std::fprintf(stderr, "not audio: %s\n", file.getFullPathName().toRawUTF8());
+        return 1;
+      }
+      const auto id = session.addTrack(SessionTrack::Kind::reference, file);
+      auto *track = session.find(id);
+      track->sampleRate = static_cast<int>(reader->sampleRate);
+      track->channels = static_cast<int>(reader->numChannels);
+      track->samples = reader->lengthInSamples;
+      if (session.instrumental() == nullptr)
+      {
+        track->aligned = true;
+        session.setInstrumental(id);
+      }
+    }
+    if (session.editableCount() == 0)
+    {
+      std::fprintf(stderr, "no track file given\n");
+      return 1;
+    }
+    session.setActiveTrack(session.editableIds().front());
+    if (!SessionSerializer::saveToFile(session, output))
+    {
+      std::fprintf(stderr, "could not write %s\n", output.getFullPathName().toRawUTF8());
+      return 1;
+    }
+    std::printf("wrote %s: %d lead(s), %d reference track(s)\n", output.getFullPathName().toRawUTF8(),
+                session.editableCount(), session.referenceCount());
     return 0;
   }
   // WarpRender <project.pitchnet> - --notes [from:to]: the notes (index,

@@ -22,7 +22,10 @@ public:
     // 1: tracks (id, kind, name, the two paths, level, mute, solo, colour;
     // a reference track's rate, channels, length and "aligned") and the
     // wizard's accompaniment ("instrumental").
-    static constexpr int FORMAT_VERSION = 1;
+    // 2: the song's key ("key": root, mode, confirmed, changes in seconds on
+    // the timeline; not written while no track has given one) and the lead
+    // edited last ("activeTrack"). A format 1 file reads with no key.
+    static constexpr int FORMAT_VERSION = 2;
 
     /** The session file's extension, without the dot. */
     static juce::String extension() { return "pitchnetproj"; }

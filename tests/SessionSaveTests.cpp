@@ -11,6 +11,8 @@
 #include "TestAssert.h"
 
 #include <cstdio>
+#include <memory>
+#include <vector>
 
 namespace
 {
@@ -46,11 +48,28 @@ Session oneVoice()
   return session;
 }
 
+// The one lead a save is about, on the canvas, as the App gives it.
+sessionsave::Tracks one(const Session &session, Project &project)
+{
+  const auto *voice = session.firstEditable();
+  return {{voice != nullptr ? voice->id : juce::String(), &project, true, true}};
+}
+
+juce::File trackFileOf(const sessionsave::Target &target)
+{
+  return target.tracks.empty() ? juce::File{} : target.tracks.front().file;
+}
+
+bool writeOk(Session &session, Project &project, const sessionsave::Target &target)
+{
+  return sessionsave::write(session, one(session, project), target).ok;
+}
+
 // The App's Save, without its windows: name the file when one is needed.
 bool save(Session &session, Project &project, bool saveAs, const juce::File &named)
 {
-  CHECK(sessionsave::needsName(session, project, saveAs) == (named != juce::File{}));
-  return sessionsave::write(session, project, sessionsave::target(session, project, saveAs, named));
+  CHECK(sessionsave::needsName(session, one(session, project), saveAs) == (named != juce::File{}));
+  return writeOk(session, project, sessionsave::target(session, one(session, project), saveAs, named));
 }
 
 int filesIn(const juce::File &folder, const juce::String &pattern)
@@ -69,20 +88,20 @@ void theTrackFileAlone()
 
   CHECK(sessionsave::hasContent(project));
   CHECK(!sessionsave::needsSessionFile(session));
-  CHECK(sessionsave::needsName(session, project, false));
+  CHECK(sessionsave::needsName(session, one(session, project), false));
   CHECK(sessionsave::nameExtension(session) == "pitchnet");
 
   // Named with or without the extension, it is a track file.
-  auto where = sessionsave::target(session, project, false, folder.getChildFile("song"));
-  CHECK(where.trackFile == folder.getChildFile("song.pitchnet") && where.sessionFile == juce::File{});
+  auto where = sessionsave::target(session, one(session, project), false, folder.getChildFile("song"));
+  CHECK(trackFileOf(where) == folder.getChildFile("song.pitchnet") && where.sessionFile == juce::File{});
   CHECK(save(session, project, false, folder.getChildFile("song.pitchnet")));
   CHECK(filesIn(folder, "*.pitchnet") == 1 && filesIn(folder, "*." + SessionSerializer::extension()) == 0);
   CHECK(project.getProjectFilePath() == folder.getChildFile("song.pitchnet"));
-  CHECK(session.editable()->file == project.getProjectFilePath());
+  CHECK(session.firstEditable()->file == project.getProjectFilePath());
   CHECK(session.getFile() == juce::File{});
 
   // Saved again: where it is, no name asked.
-  CHECK(!sessionsave::needsName(session, project, false));
+  CHECK(!sessionsave::needsName(session, one(session, project), false));
   CHECK(save(session, project, false, {}));
   CHECK(filesIn(folder, "*") == 1);
 
@@ -114,64 +133,64 @@ void theTwoFiles()
   const auto bandId = session.addTrack(Kind::reference, band);
   session.setInstrumental(bandId);
   session.find(bandId)->gainDb = -9.5f;
-  session.editable()->gainDb = -2.0f;
+  session.firstEditable()->gainDb = -2.0f;
 
-  CHECK(sessionsave::needsSessionFile(session) && sessionsave::needsName(session, project, false));
+  CHECK(sessionsave::needsSessionFile(session) && sessionsave::needsName(session, one(session, project), false));
   CHECK(sessionsave::nameExtension(session) == SessionSerializer::extension());
   const auto sessionFile = folder.getChildFile("My Song." + SessionSerializer::extension());
   // Named without the extension, or with the track file's: the session file all the same.
-  CHECK(sessionsave::target(session, project, false, folder.getChildFile("My Song")).sessionFile == sessionFile);
-  CHECK(sessionsave::target(session, project, false, folder.getChildFile("My Song.pitchnet")).sessionFile ==
+  CHECK(sessionsave::target(session, one(session, project), false, folder.getChildFile("My Song")).sessionFile == sessionFile);
+  CHECK(sessionsave::target(session, one(session, project), false, folder.getChildFile("My Song.pitchnet")).sessionFile ==
         sessionFile);
-  const auto where = sessionsave::target(session, project, false, sessionFile);
-  CHECK(where.sessionFile == sessionFile && where.trackFile == folder.getChildFile("My Song.pitchnet"));
-  CHECK(!sessionsave::wouldOverwriteAnotherTrackFile(where, project));
+  const auto where = sessionsave::target(session, one(session, project), false, sessionFile);
+  CHECK(where.sessionFile == sessionFile && trackFileOf(where) == folder.getChildFile("My Song.pitchnet"));
+  CHECK(!sessionsave::wouldOverwriteAnotherTrackFile(where, one(session, project)));
 
   CHECK(save(session, project, false, sessionFile));
-  CHECK(sessionFile.existsAsFile() && where.trackFile.existsAsFile());
-  CHECK(session.getFile() == sessionFile && project.getProjectFilePath() == where.trackFile);
-  CHECK(session.editable()->file == where.trackFile);
+  CHECK(sessionFile.existsAsFile() && trackFileOf(where).existsAsFile());
+  CHECK(session.getFile() == sessionFile && project.getProjectFilePath() == trackFileOf(where));
+  CHECK(session.firstEditable()->file == trackFileOf(where));
 
   // The session file links the track file beside it; the track file keeps no mix.
   const auto saved = juce::JSON::parse(sessionFile.loadFileAsString());
   CHECK(saved.getProperty("tracks", juce::var())[0].getProperty("path", "").toString() == "My Song.pitchnet");
   CHECK(saved.getProperty("tracks", juce::var())[1].getProperty("path", "").toString() == "audio/band.wav");
-  const auto track = juce::JSON::parse(where.trackFile.loadFileAsString());
+  const auto track = juce::JSON::parse(trackFileOf(where).loadFileAsString());
   CHECK(!track.hasProperty("backing") && !track.hasProperty("vocalGainDb"));
 
   // Opened again: the same tracks, and the notes.
   Session reopened;
   CHECK(SessionSerializer::loadFromFile(reopened, sessionFile));
   CHECK(reopened.sameContentAs(session));
-  CHECK(reopened.editable()->gainDb == -2.0f && reopened.instrumental()->gainDb == -9.5f);
+  CHECK(reopened.firstEditable()->gainDb == -2.0f && reopened.instrumental()->gainDb == -9.5f);
   Project read;
-  CHECK(ProjectSerializer::loadFromFile(read, reopened.editable()->file));
+  CHECK(ProjectSerializer::loadFromFile(read, reopened.firstEditable()->file));
   CHECK(read.getNotes().size() == project.getNotes().size());
 
   // Saved again: both where they are.
-  CHECK(!sessionsave::needsName(session, project, false));
-  const auto again = sessionsave::target(session, project, false, {});
-  CHECK(again.sessionFile == sessionFile && again.trackFile == where.trackFile);
+  CHECK(!sessionsave::needsName(session, one(session, project), false));
+  const auto again = sessionsave::target(session, one(session, project), false, {});
+  CHECK(again.sessionFile == sessionFile && trackFileOf(again) == trackFileOf(where));
   CHECK(save(session, project, false, {}));
 
   // The last reference track taken away: it has a session file, and keeps being saved to it.
   session.removeTrack(bandId);
-  CHECK(sessionsave::needsSessionFile(session) && !sessionsave::needsName(session, project, false));
+  CHECK(sessionsave::needsSessionFile(session) && !sessionsave::needsName(session, one(session, project), false));
   CHECK(save(session, project, false, {}));
   CHECK(SessionSerializer::loadFromFile(reopened, sessionFile) && reopened.getTracks().size() == 1);
 
   // Saved as another: both anew under the new name; what was saved before stays as it was.
   session.setInstrumental(session.addTrack(Kind::reference, band));
   const auto oldSession = sessionFile.loadFileAsString();
-  const auto oldTrack = where.trackFile.loadFileAsString();
+  const auto oldTrack = trackFileOf(where).loadFileAsString();
   const auto other = folder.getChildFile("later/My Song v2." + SessionSerializer::extension());
   other.getParentDirectory().createDirectory();
-  CHECK(sessionsave::needsName(session, project, true));
-  const auto anew = sessionsave::target(session, project, true, other);
-  CHECK(anew.sessionFile == other && anew.trackFile == folder.getChildFile("later/My Song v2.pitchnet"));
+  CHECK(sessionsave::needsName(session, one(session, project), true));
+  const auto anew = sessionsave::target(session, one(session, project), true, other);
+  CHECK(anew.sessionFile == other && trackFileOf(anew) == folder.getChildFile("later/My Song v2.pitchnet"));
   CHECK(save(session, project, true, other));
-  CHECK(session.getFile() == other && project.getProjectFilePath() == anew.trackFile);
-  CHECK(sessionFile.loadFileAsString() == oldSession && where.trackFile.loadFileAsString() == oldTrack);
+  CHECK(session.getFile() == other && project.getProjectFilePath() == trackFileOf(anew));
+  CHECK(sessionFile.loadFileAsString() == oldSession && trackFileOf(where).loadFileAsString() == oldTrack);
   // The reference audio is linked from where the new session file is, not copied.
   CHECK(juce::JSON::parse(other.loadFileAsString())
             .getProperty("tracks", juce::var())[1]
@@ -194,35 +213,35 @@ void whereTheTrackFileGoes()
   // A reference track added later: the session file is asked for, offered
   // beside the track file under its name; the track file stays where it is.
   session.addTrack(Kind::reference, folder.getChildFile("band.wav"));
-  CHECK(sessionsave::needsName(session, project, false));
-  CHECK(sessionsave::suggestedName(session, project) ==
+  CHECK(sessionsave::needsName(session, one(session, project), false));
+  CHECK(sessionsave::suggestedName(session, one(session, project)) ==
         folder.getChildFile("v18." + SessionSerializer::extension()));
   const auto named = folder.getChildFile("the song." + SessionSerializer::extension());
-  const auto where = sessionsave::target(session, project, false, named);
-  CHECK(where.sessionFile == named && where.trackFile == folder.getChildFile("v18.pitchnet"));
-  CHECK(!sessionsave::wouldOverwriteAnotherTrackFile(where, project)); // its own file
+  const auto where = sessionsave::target(session, one(session, project), false, named);
+  CHECK(where.sessionFile == named && trackFileOf(where) == folder.getChildFile("v18.pitchnet"));
+  CHECK(!sessionsave::wouldOverwriteAnotherTrackFile(where, one(session, project))); // its own file
   CHECK(save(session, project, false, named));
 
   // Saved as another, under the name of a track file that is already there.
   folder.getChildFile("taken.pitchnet").replaceWithText("someone else's");
-  const auto taken = sessionsave::target(session, project, true, folder.getChildFile("taken"));
-  CHECK(taken.trackFile == folder.getChildFile("taken.pitchnet"));
-  CHECK(sessionsave::wouldOverwriteAnotherTrackFile(taken, project));
-  const auto free = sessionsave::target(session, project, true, folder.getChildFile("free"));
-  CHECK(!sessionsave::wouldOverwriteAnotherTrackFile(free, project));
+  const auto taken = sessionsave::target(session, one(session, project), true, folder.getChildFile("taken"));
+  CHECK(trackFileOf(taken) == folder.getChildFile("taken.pitchnet"));
+  CHECK(sessionsave::wouldOverwriteAnotherTrackFile(taken, one(session, project)));
+  const auto free = sessionsave::target(session, one(session, project), true, folder.getChildFile("free"));
+  CHECK(!sessionsave::wouldOverwriteAnotherTrackFile(free, one(session, project)));
 
   // What is offered when nothing is saved yet: beside the recording, under its name.
   Project fresh;
   fill(fresh);
   auto freshSession = oneVoice();
-  CHECK(sessionsave::suggestedName(freshSession, fresh).getFileName() == "Untitled.pitchnet");
+  CHECK(sessionsave::suggestedName(freshSession, one(freshSession, fresh)).getFileName() == "Untitled.pitchnet");
   const auto recording = folder.getChildFile(juce::String::fromUTF8("晚餐歌_LeadVocal 1.wav"));
   recording.replaceWithText("x");
   fresh.setFilePath(recording);
-  CHECK(sessionsave::suggestedName(freshSession, fresh) ==
+  CHECK(sessionsave::suggestedName(freshSession, one(freshSession, fresh)) ==
         folder.getChildFile(juce::String::fromUTF8("晚餐歌_LeadVocal 1.pitchnet")));
   freshSession.addTrack(Kind::reference, folder.getChildFile("band.wav"));
-  CHECK(sessionsave::suggestedName(freshSession, fresh) ==
+  CHECK(sessionsave::suggestedName(freshSession, one(freshSession, fresh)) ==
         folder.getChildFile(juce::String::fromUTF8("晚餐歌_LeadVocal 1.") + SessionSerializer::extension()));
 }
 
@@ -234,15 +253,15 @@ void withNoProject()
   Project empty;
   CHECK(!sessionsave::hasContent(empty));
   auto session = oneVoice();
-  CHECK(!sessionsave::write(session, empty, sessionsave::target(session, empty, false, folder.getChildFile("x"))));
+  CHECK(!writeOk(session, empty, sessionsave::target(session, one(session, empty), false, folder.getChildFile("x"))));
   CHECK(filesIn(folder, "*") == 0);
 
   session.addTrack(Kind::reference, folder.getChildFile("band.wav"));
   const auto named = folder.getChildFile("refs." + SessionSerializer::extension());
-  const auto where = sessionsave::target(session, empty, false, named);
-  CHECK(where.trackFile == juce::File{} && where.sessionFile == named);
-  CHECK(sessionsave::write(session, empty, where));
-  CHECK(filesIn(folder, "*") == 1 && !session.editable()->hasFile());
+  const auto where = sessionsave::target(session, one(session, empty), false, named);
+  CHECK(trackFileOf(where) == juce::File{} && where.sessionFile == named);
+  CHECK(writeOk(session, empty, where));
+  CHECK(filesIn(folder, "*") == 1 && !session.firstEditable()->hasFile());
 }
 
 // 5. What counts as changed.
@@ -283,6 +302,228 @@ void whatCountsAsChanged()
   session.setFile(juce::File("/somewhere/else.pitchnetproj"));
   CHECK(sessionsave::snapshot(session) == saved);
 }
+
+// --- Several leads (multi-lead plan, stage 1) -------------------------------
+
+struct Lead
+{
+  juce::String id;
+  Project project;
+};
+
+// Two (or more) leads with content, each named; no reference track.
+std::vector<std::unique_ptr<Lead>> leads(Session &session, std::initializer_list<const char *> names)
+{
+  std::vector<std::unique_ptr<Lead>> out;
+  for (const auto *name : names)
+  {
+    auto lead = std::make_unique<Lead>();
+    lead->id = session.addTrack(Kind::editable, {}, juce::String::fromUTF8(name));
+    fill(lead->project);
+    out.push_back(std::move(lead));
+  }
+  return out;
+}
+
+sessionsave::Tracks toSave(const std::vector<std::unique_ptr<Lead>> &all, int active,
+                           std::vector<bool> dirty = {})
+{
+  sessionsave::Tracks out;
+  for (size_t i = 0; i < all.size(); ++i)
+    out.push_back({all[i]->id, &all[i]->project, i < dirty.size() ? static_cast<bool>(dirty[i]) : true,
+                   static_cast<int>(i) == active});
+  return out;
+}
+
+// 6. Two leads never saved: a track file each, "<session> - <track>", and
+// the session file, written last.
+void twoLeadsNeverSaved()
+{
+  const auto folder = scratch().getChildFile("two leads");
+  folder.createDirectory();
+  Session session;
+  auto all = leads(session, {"Alto", "Tenor"});
+  const auto tracks = toSave(all, 1);
+  CHECK(sessionsave::needsSessionFile(session) && sessionsave::needsName(session, tracks, false));
+  CHECK(sessionsave::nameExtension(session) == SessionSerializer::extension());
+
+  const auto where = sessionsave::target(session, tracks, false, folder.getChildFile("Duet"));
+  CHECK(where.sessionFile == folder.getChildFile("Duet." + SessionSerializer::extension()));
+  CHECK(where.tracks.size() == 2);
+  CHECK(where.find(all[0]->id)->file == folder.getChildFile("Duet - Alto.pitchnet"));
+  CHECK(where.find(all[1]->id)->file == folder.getChildFile("Duet - Tenor.pitchnet"));
+  CHECK(where.tracks[0].write && where.tracks[1].write);
+  CHECK(!sessionsave::wouldOverwriteAnotherTrackFile(where, tracks));
+
+  const auto result = sessionsave::write(session, tracks, where);
+  CHECK(result.ok && result.sessionWritten && result.failed.empty());
+  CHECK(result.written == (std::vector<juce::String>{all[0]->id, all[1]->id}));
+  CHECK(all[0]->project.getProjectFilePath() == where.tracks[0].file);
+  CHECK(session.find(all[1]->id)->file == where.tracks[1].file);
+  CHECK(session.getFile() == where.sessionFile && session.getActiveTrackId() == all[1]->id);
+  // Written last: not before either track file.
+  const auto sessionTime = where.sessionFile.getLastModificationTime();
+  for (const auto &track : where.tracks)
+    CHECK(track.file.getLastModificationTime() <= sessionTime);
+
+  // Opened again: both leads, the one edited last, and each lead's notes.
+  Session reopened;
+  CHECK(SessionSerializer::loadFromFile(reopened, where.sessionFile));
+  CHECK(reopened.editableCount() == 2 && reopened.getActiveTrackId() == all[1]->id);
+  for (const auto &id : reopened.editableIds())
+  {
+    Project read;
+    CHECK(ProjectSerializer::loadFromFile(read, reopened.find(id)->file));
+    CHECK(read.getNotes().size() == 2);
+  }
+}
+
+// 7. Two leads of the same name: the second file gets " 2".
+void sameNames()
+{
+  const auto folder = scratch().getChildFile("same names");
+  folder.createDirectory();
+  Session session;
+  auto all = leads(session, {"Lead", "Lead", "Lead"});
+  const auto where = sessionsave::target(session, toSave(all, 0), false, folder.getChildFile("Song"));
+  CHECK(where.tracks[0].file.getFileName() == "Song - Lead.pitchnet");
+  CHECK(where.tracks[1].file.getFileName() == "Song - Lead 2.pitchnet");
+  CHECK(where.tracks[2].file.getFileName() == "Song - Lead 3.pitchnet");
+  // A name a file cannot have is made one.
+  Session slashed;
+  auto two = leads(slashed, {"A/B", "C:D"});
+  const auto named = sessionsave::target(slashed, toSave(two, 0), false, folder.getChildFile("S"));
+  CHECK(!named.tracks[0].file.getFileName().containsChar('/'));
+  CHECK(named.tracks[0].file.getParentDirectory() == folder);
+}
+
+// 8. One lead and nothing else: its track file alone; a second lead makes a
+// session file needed (and named).
+void aSecondLeadNeedsTheSessionFile()
+{
+  const auto folder = scratch().getChildFile("second lead");
+  folder.createDirectory();
+  Session session;
+  auto all = leads(session, {"Solo"});
+  CHECK(!sessionsave::needsSessionFile(session));
+  auto where = sessionsave::target(session, toSave(all, 0), false, folder.getChildFile("solo"));
+  CHECK(where.sessionFile == juce::File{} && where.tracks.size() == 1);
+  CHECK(sessionsave::write(session, toSave(all, 0), where).ok);
+  CHECK(filesIn(folder, "*") == 1);
+
+  auto lead = std::make_unique<Lead>();
+  lead->id = session.addTrack(Kind::editable, {}, "Harmony");
+  fill(lead->project);
+  all.push_back(std::move(lead));
+  CHECK(sessionsave::needsSessionFile(session) && sessionsave::needsName(session, toSave(all, 0), false));
+  where = sessionsave::target(session, toSave(all, 0), false, folder.getChildFile("song"));
+  // The first lead keeps its file; the second goes beside the session file.
+  CHECK(where.find(all[0]->id)->file == folder.getChildFile("solo.pitchnet"));
+  CHECK(where.find(all[1]->id)->file == folder.getChildFile("song - Harmony.pitchnet"));
+}
+
+// 9. Saved again: a lead put aside with nothing changed is not written; the
+// one on the canvas is, changed or not; a changed one put aside is.
+void onlyWhatChanged()
+{
+  const auto folder = scratch().getChildFile("only changed");
+  folder.createDirectory();
+  Session session;
+  auto all = leads(session, {"One", "Two", "Three"});
+  CHECK(sessionsave::write(session, toSave(all, 0),
+                           sessionsave::target(session, toSave(all, 0), false, folder.getChildFile("trio")))
+            .ok);
+  const auto file = [&](int i) { return all[static_cast<size_t>(i)]->project.getProjectFilePath(); };
+  // Older times, to see which are written again.
+  const auto old = juce::Time::getCurrentTime() - juce::RelativeTime::hours(1);
+  for (int i = 0; i < 3; ++i)
+    file(i).setLastModificationTime(old);
+
+  const auto tracks = toSave(all, 1, {false, false, true});
+  CHECK(!sessionsave::needsName(session, tracks, false));
+  const auto where = sessionsave::target(session, tracks, false, {});
+  CHECK(!where.tracks[0].write && where.tracks[1].write && where.tracks[2].write);
+  const auto result = sessionsave::write(session, tracks, where);
+  CHECK(result.ok && result.written == (std::vector<juce::String>{all[1]->id, all[2]->id}));
+  CHECK(file(0).getLastModificationTime() == old);
+  CHECK(file(1).getLastModificationTime() > old && file(2).getLastModificationTime() > old);
+}
+
+// 10. Saved as another: every file anew; what was saved before stays as it was.
+void saveAsWritesAll()
+{
+  const auto folder = scratch().getChildFile("save as all");
+  folder.createDirectory();
+  Session session;
+  auto all = leads(session, {"One", "Two"});
+  CHECK(sessionsave::write(session, toSave(all, 0),
+                           sessionsave::target(session, toSave(all, 0), false, folder.getChildFile("first")))
+            .ok);
+  const auto before = folder.findChildFiles(juce::File::findFiles, false, "*");
+  juce::StringArray contents;
+  for (const auto &f : before)
+    contents.add(f.loadFileAsString());
+
+  const auto tracks = toSave(all, 0, {false, false});
+  CHECK(sessionsave::needsName(session, tracks, true));
+  const auto where = sessionsave::target(session, tracks, true, folder.getChildFile("second"));
+  CHECK(where.tracks[0].write && where.tracks[1].write);
+  CHECK(where.tracks[0].file == folder.getChildFile("second - One.pitchnet"));
+  CHECK(sessionsave::write(session, tracks, where).ok);
+  CHECK(filesIn(folder, "*") == 6);
+  for (int i = 0; i < before.size(); ++i)
+    CHECK(before[i].loadFileAsString() == contents[i]);
+  CHECK(all[1]->project.getProjectFilePath() == folder.getChildFile("second - Two.pitchnet"));
+}
+
+// 11. The second of three cannot be written: the others are, the session
+// file is not, and the result says which failed.
+void oneFails()
+{
+  const auto folder = scratch().getChildFile("one fails");
+  folder.createDirectory();
+  Session session;
+  auto all = leads(session, {"One", "Two", "Three"});
+  const auto tracks = toSave(all, 0);
+  auto where = sessionsave::target(session, tracks, false, folder.getChildFile("trio"));
+  where.tracks[1].file = juce::File("/dev/null/cannot be.pitchnet");
+  const auto result = sessionsave::write(session, tracks, where);
+  CHECK(!result.ok && !result.sessionWritten);
+  CHECK(result.failed == (std::vector<juce::String>{all[1]->id}));
+  CHECK(result.written == (std::vector<juce::String>{all[0]->id, all[2]->id}));
+  CHECK(!where.sessionFile.existsAsFile() && session.getFile() == juce::File{});
+  CHECK(all[0]->project.getProjectFilePath() == where.tracks[0].file);
+  CHECK(all[1]->project.getProjectFilePath() == juce::File{});
+  CHECK(all[2]->project.getProjectFilePath().existsAsFile());
+}
+
+// 12. A lead's snapshot: the window and the view are no change; the key is.
+void trackSnapshots()
+{
+  Project project;
+  fill(project);
+  const auto saved = sessionsave::trackSnapshot(project);
+  project.uiWidth = 1234;
+  project.uiHeight = 777;
+  project.viewSaved = true;
+  project.viewScrollX = 42.0;
+  project.playheadSeconds = 3.5;
+  CHECK(sessionsave::trackSnapshot(project) == saved);
+  project.setKeyChanges({{60, 9, ScaleMode::Major}});
+  CHECK(sessionsave::trackSnapshot(project) != saved);
+
+  // The session's: which lead was edited last is no change; the key is.
+  Session session;
+  auto all = leads(session, {"A", "B"});
+  const auto before = sessionsave::snapshot(session);
+  session.setActiveTrack(all[1]->id);
+  CHECK(sessionsave::snapshot(session) == before);
+  SongKey key;
+  key.set = true;
+  key.root = 8;
+  session.setKey(key);
+  CHECK(sessionsave::snapshot(session) != before);
+}
 } // namespace
 
 int main()
@@ -294,6 +535,13 @@ int main()
   whereTheTrackFileGoes();
   withNoProject();
   whatCountsAsChanged();
+  twoLeadsNeverSaved();
+  sameNames();
+  aSecondLeadNeedsTheSessionFile();
+  onlyWhatChanged();
+  saveAsWritesAll();
+  oneFails();
+  trackSnapshots();
   scratch().deleteRecursively();
   std::printf("SessionSaveTests: all passed\n");
   return 0;
