@@ -458,6 +458,34 @@ void MainComponent::activatePending() {
     historyStep(step == 1);
 }
 
+void MainComponent::publishLeadPreviews() {
+  if (isPluginMode())
+    return;
+  auto list = std::make_shared<std::vector<MainViewRegionPreview>>();
+  for (const auto &id : session.editableIds()) {
+    const auto *track = session.find(id);
+    if (id == leadTracks.activeId() || track == nullptr || !track->showNotes)
+      continue;
+    auto *project = leadTracks.projectOf(id);
+    if (project == nullptr || !sessionsave::hasContent(*project))
+      continue;
+    MainViewRegionPreview preview;
+    preview.key = id;
+    preview.name = track->name;
+    preview.pinned = true;
+    preview.hasContent = true;
+    preview.startSeconds = 0.0;
+    preview.endSeconds = project->getAudioData().getDuration();
+    preview.projectHostOffsetSeconds = 0.0;
+    preview.outlineColour = MixerPanel::colourFor(track->colour);
+    // Not owned: LeadTracks keeps it, and lets the previews go first
+    // whenever it moves or lets go of a Project (onAboutToChange).
+    preview.project = std::shared_ptr<Project>(project, [](Project *) {});
+    list->push_back(std::move(preview));
+  }
+  pianoRoll.setRegionPreviews(list->empty() ? nullptr : MainViewRegionPreviewList(std::move(list)));
+}
+
 void MainComponent::reloadCanvasAudio() {
   auto *project = getProject();
   if (project == nullptr || isPluginMode())
@@ -705,7 +733,10 @@ void MainComponent::connectMixerPanel() {
   // The leads put aside are given to the engine again at a new device rate;
   // a change among the leads is shown.
   sessionMixer.onLeadAudioNeeded = [this] { leadTracks.rebuildLeadLayers(); };
-  leadTracks.onChanged = [this] { refreshMixerPanel(); };
+  leadTracks.onChanged = [this] {
+    refreshMixerPanel();
+    publishLeadPreviews();
+  };
   mixerPanel.onPreferredHeightChanged = [this] { workspace.refreshLeftPanelContentHeight(); };
 }
 

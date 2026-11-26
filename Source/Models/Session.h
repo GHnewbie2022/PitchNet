@@ -38,6 +38,7 @@ struct SessionTrack
     bool muted = false;
     bool solo = false;
     int colour = 0; // 1..Session::kColourCount, given as the track is made
+    bool showNotes = true; // a lead: its notes drawn faintly while another is edited
 
     bool isEditable() const { return kind == Kind::editable; }
     bool isReference() const { return kind == Kind::reference; }
@@ -48,7 +49,7 @@ struct SessionTrack
         return id == other.id && kind == other.kind && name == other.name && file == other.file &&
                sampleRate == other.sampleRate && channels == other.channels && samples == other.samples &&
                aligned == other.aligned && gainDb == other.gainDb && muted == other.muted &&
-               solo == other.solo && colour == other.colour;
+               solo == other.solo && colour == other.colour && showNotes == other.showNotes;
     }
     bool operator!=(const SessionTrack& other) const { return !(*this == other); }
 };

@@ -140,6 +140,11 @@ target_link_libraries(SongSettingsTests PRIVATE pitchnet_ui)
 target_compile_features(SongSettingsTests PRIVATE cxx_std_17)
 add_test(NAME SongSettingsTests COMMAND SongSettingsTests)
 
+add_executable(PinnedLeadTests PinnedLeadTests.cpp)
+target_link_libraries(PinnedLeadTests PRIVATE pitchnet_ui)
+target_compile_features(PinnedLeadTests PRIVATE cxx_std_17)
+add_test(NAME PinnedLeadTests COMMAND PinnedLeadTests)
+
 add_executable(LocatorTests LocatorTests.cpp)
 target_link_libraries(LocatorTests PRIVATE pitchnet_ui)
 target_compile_features(LocatorTests PRIVATE cxx_std_17)

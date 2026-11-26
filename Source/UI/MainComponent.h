@@ -444,6 +444,9 @@ private:
   // ruler's end mark follows; the File menu asks for it.
   void reloadCanvasAudio();
   void refreshProjectEnd();
+  // The other leads' notes, faint on the canvas (stage 6): one pinned
+  // preview each, pointing at its Project without owning it.
+  void publishLeadPreviews();
   void askProjectLength();
   // The loading window's title: "(2/3)" while a session's leads are opened.
   juce::String loadingProjectTitle() const;

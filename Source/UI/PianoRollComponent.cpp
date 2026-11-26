@@ -1014,6 +1014,15 @@ void PianoRollComponent::drawAudioSourceRegionOverlay(juce::Graphics &g)
   }
 }
 
+void PianoRollComponent::setPinnedPreviewsOutsideTrackView(bool shown)
+{
+  if (pinnedOutsideTrackView == shown)
+    return;
+  pinnedOutsideTrackView = shown;
+  pinnedLayer = {};
+  repaint();
+}
+
 void PianoRollComponent::setRegionPreviews(MainViewRegionPreviewList previews)
 {
   regionPreviews = std::move(previews);
@@ -1225,7 +1234,7 @@ void PianoRollComponent::drawInactiveRegionEdits(
 void PianoRollComponent::drawPinnedTrackNotes(
     juce::Graphics &g, const juce::Rectangle<int> &mainArea)
 {
-  if (!trackViewMode || !regionPreviews || regionPreviews->empty() ||
+  if ((!trackViewMode && !pinnedOutsideTrackView) || !regionPreviews || regionPreviews->empty() ||
       mainArea.isEmpty() || pixelsPerSecond <= 0.0f)
     return;
 

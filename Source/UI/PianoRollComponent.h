@@ -183,6 +183,11 @@ public:
   // The left and right locators as two triangles on the ruler, each dragged
   // by itself (the standalone; the plug-in's loop is the host's).
   void setLocatorHandlesShown(bool shown);
+
+  // Pinned previews (other tracks' notes, faint, never clickable) are drawn
+  // in Track mode only - the plug-in's track list. Switched on, they are
+  // drawn on the plain canvas too: the standalone's other leads.
+  void setPinnedPreviewsOutsideTrackView(bool shown);
   bool areLocatorHandlesShown() const { return locatorHandlesShown; }
   std::function<void()> onLockChanged;
 
@@ -576,6 +581,7 @@ private:
   int lockButtonHeight = 28;
   // The locators on the ruler (PianoRollLocators.cpp).
   bool locatorHandlesShown = false;
+  bool pinnedOutsideTrackView = false;
   int locatorDrag = 0; // -1 the left, 1 the right, 0 none
   float locatorX(double seconds) const;
   void drawLocators(juce::Graphics &g);

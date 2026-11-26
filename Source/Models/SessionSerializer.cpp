@@ -154,6 +154,8 @@ juce::var SessionSerializer::toJson(const Session& session, const juce::File& fo
         entry->setProperty("muted", track.muted);
         entry->setProperty("solo", track.solo);
         entry->setProperty("colour", track.colour);
+        if (track.isEditable() && !track.showNotes)
+            entry->setProperty("showNotes", false);
         list.add(juce::var(entry));
     }
     root->setProperty("tracks", list);
@@ -217,6 +219,7 @@ bool SessionSerializer::fromJson(Session& session, const juce::var& json, const 
             "gainDb", track.isEditable() ? Session::kEditableDefaultDb : Session::kReferenceDefaultDb));
         track.muted = static_cast<bool>(saved.getProperty("muted", false));
         track.solo = static_cast<bool>(saved.getProperty("solo", false));
+        track.showNotes = static_cast<bool>(saved.getProperty("showNotes", true));
         track.colour = juce::jlimit(1, Session::kColourCount,
                                     static_cast<int>(saved.getProperty("colour", read.nextColour())));
         read.tracks.push_back(std::move(track));

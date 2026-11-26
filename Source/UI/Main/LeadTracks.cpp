@@ -222,6 +222,8 @@ PitchUndoManager& LeadTracks::historyOf(const juce::String& id)
 
 void LeadTracks::reset(const juce::String& firstId)
 {
+    if (onAboutToChange)
+        onAboutToChange();
     entries.clear(); // what was put aside, with its history
     song->clear();
     keyAtLastStep = session.getKey();
@@ -328,6 +330,8 @@ bool LeadTracks::activate(const juce::String& id)
 {
     if (!isLead(id) || id == active)
         return false;
+    if (onAboutToChange)
+        onAboutToChange();
 
     syncKeyFromCanvas();
     syncSettingsFromCanvas();
@@ -427,6 +431,8 @@ void LeadTracks::remove(const juce::String& id)
 {
     if (!isLead(id) || session.editableCount() <= 1)
         return;
+    if (onAboutToChange)
+        onAboutToChange();
     if (id == active)
     {
         const auto ids = session.editableIds();

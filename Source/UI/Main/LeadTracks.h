@@ -198,6 +198,10 @@ public:
 
     /** Shown leads, layers or statuses changed: the panel and the faint notes. */
     std::function<void()> onChanged;
+    /** A Project is about to be moved or let go (a switch, a lead removed,
+     *  all replaced): whatever points at one without owning it lets go
+     *  first - the faint notes - and is given again on onChanged. */
+    std::function<void()> onAboutToChange;
 
 private:
     struct Entry

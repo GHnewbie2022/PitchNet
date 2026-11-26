@@ -669,6 +669,8 @@ MainComponent::MainComponent(bool enableAudioDevice)
     tailpad::setEnabled(true);
     leadTracks.onCanvasAudioChanged = [this]() { reloadCanvasAudio(); };
     pianoRoll.setLocatorHandlesShown(true); // the song's left and right locators
+    pianoRoll.setPinnedPreviewsOutsideTrackView(true); // the other leads' notes, faint
+    leadTracks.onAboutToChange = [this]() { pianoRoll.setRegionPreviews(nullptr); };
     pianoRoll.onProjectEndDragged = [this](double seconds)
     {
       leadTracks.setProjectLength(seconds, TR("command.project_length"));
