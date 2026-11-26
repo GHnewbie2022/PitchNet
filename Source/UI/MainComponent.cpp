@@ -2700,6 +2700,12 @@ void MainComponent::exportFile()
             // A reference track and the whole go under their own names, not
             // offered over the voice's export.
             defaultFile = ExportHelper::exportFileFor(defaultFile, *exportSettings, exportReferences(), exportLeads());
+            // Another lead with a track file of its own: under its own name.
+            if (exportSettings->track == ExportHelper::ExportTrack::voice && exportSettings->trackId.isNotEmpty())
+              if (const auto *lead = safeThis->leadTracks.projectOf(exportSettings->trackId);
+                  lead != nullptr && lead != activeProject && exportNamedAfter(*lead) != juce::File{})
+                defaultFile = exportNamedAfter(*lead).withFileExtension(
+                    ExportHelper::getFormatExtension(exportSettings->format));
           }
         }
 
