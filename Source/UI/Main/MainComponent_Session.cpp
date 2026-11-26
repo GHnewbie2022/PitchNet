@@ -16,6 +16,7 @@
 
 #include "../../Models/ProjectSerializer.h"
 #include "../../Models/SessionSerializer.h"
+#include "../../Undo/SongKeyEdits.h"
 #include "../../Utils/AudioFileTypes.h"
 #include "../../Utils/Localization.h"
 
@@ -46,6 +47,7 @@ bool MainComponent::hasUnsavedChanges() const {
 void MainComponent::resetSessionForNewLoad() {
   // The same document shown again keeps its tracks; anything else begins
   // with the one editable track, until the project is shown.
+  songKeyLead = nullptr; // the project going has met the song's key, not the next
   if (isPluginMode())
     return;
   if (sessionAdoption == SessionAdoption::keep) {
@@ -62,7 +64,18 @@ void MainComponent::resetSessionForNewLoad() {
 void MainComponent::adoptSessionForShownProject() {
   if (isPluginMode())
     return;
-  const auto *project = getProject();
+  auto *project = getProject();
+  // The song's key and this lead's meet (songkey::mergeRule): the session
+  // takes the lead's, or the lead is given the session's - it then differs
+  // from its file, and shows as changed.
+  const auto meetKey = [this, project]() {
+    if (project == nullptr)
+      return;
+    if (songkey::adopt(session, *project))
+      refreshKeyDisplays();
+    songKeyLaidOutFor = project->getAudioData().warpMap;
+    songKeyLead = project;
+  };
   const auto how = std::exchange(sessionAdoption, SessionAdoption::fromProject);
   if (how == SessionAdoption::keep) {
     // Its tracks as they are; the editable one is this project.
@@ -71,6 +84,7 @@ void MainComponent::adoptSessionForShownProject() {
       if (voice->name.isEmpty())
         voice->name = project->getFilePath().getFileNameWithoutExtension();
     }
+    meetKey();
     sessionMixer.sync();
     refreshMixerPanel();
     return;
@@ -82,6 +96,7 @@ void MainComponent::adoptSessionForShownProject() {
   pendingSession.reset();
   if (session.firstEditable() == nullptr)
     session.addTrack(SessionTrack::Kind::editable);
+  meetKey();
   sessionMixer.sessionReplaced();
   // As opened: nothing of it is unsaved yet.
   savedSessionSnapshot = sessionSnapshot();
@@ -176,6 +191,7 @@ void MainComponent::saveProject(bool saveAs, std::function<void(bool)> onComplet
   project->uiWidth = getWidth();
   project->uiHeight = getHeight();
   rememberViewInProject(*project);
+  followSongKey();
 
   if (!sessionsave::needsName(session, tracksToSave(), saveAs)) {
     finishSave(saveAs, {}, std::move(onComplete));
@@ -291,6 +307,18 @@ void MainComponent::writeDocument(const sessionsave::Target &target, std::functi
                            StyledMessageBox::WarningIcon);
   if (onComplete)
     onComplete(ok);
+}
+
+void MainComponent::followSongKey() {
+  if (isPluginMode())
+    return;
+  auto *project = getProject();
+  if (project == nullptr || project != songKeyLead)
+    return;
+  if (songkey::follow(session, *project, songKeyLaidOutFor) == songkey::Followed::leadReplaced) {
+    refreshKeyDisplays();
+    pianoRoll.repaint();
+  }
 }
 
 sessionsave::Tracks MainComponent::tracksToSave() {

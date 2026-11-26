@@ -369,6 +369,7 @@ void MainComponent::showOpenedProject(const juce::File &file,
   // that resynthesizes below clears it for the same reason.
   if (undoManager)
     undoManager->clear();
+  songKeyLead = nullptr; // the project shown next meets the song's key first
   if (editorController)
     editorController->setProject(std::make_unique<Project>(openedProject));
 

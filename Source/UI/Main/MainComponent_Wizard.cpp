@@ -398,9 +398,16 @@ void MainComponent::wizardShowKeys(const keyfinder::Chroma &chroma) {
     return;
   }
   wizardModel.setResult(found);
-  // Confirmed before: its own key and changes of key are what is chosen to
-  // begin with (the candidates are still this analysis's).
-  if (project->isKeyConfirmed()) {
+  // Confirmed before: that key and its changes are what is chosen to begin
+  // with (the candidates are still this analysis's) - the song's, in
+  // seconds, where there is a session; the project's own in the plug-in.
+  const auto &songKey = session.getKey();
+  if (!isPluginMode() && songKey.set && songKey.confirmed) {
+    std::vector<wizard::Model::Span> spans{{0.0, songKey.root, songKey.mode}};
+    for (const auto &change : songKey.changes)
+      spans.push_back({change.seconds, change.root, change.mode});
+    wizardModel.adopt(spans);
+  } else if (project->isKeyConfirmed()) {
     std::vector<wizard::Model::Span> spans;
     for (const auto &stretch : keyflags::stretches(*project))
       if (stretch.root >= 0)
@@ -587,6 +594,7 @@ void MainComponent::wizardConfirm() {
     if (commandManager)
       commandManager->commandStatusChanged();
   }
+  followSongKey(); // the session takes the key confirmed
   refreshKeyDisplays();
   pianoRoll.repaint();
   showWizardPage(wizard::Page::nextStep);

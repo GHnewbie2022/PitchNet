@@ -521,6 +521,15 @@ private:
   };
   SessionAdoption sessionAdoption = SessionAdoption::fromProject;
   std::optional<Session> pendingSession;
+  // The song's key (multi-lead plan; standalone only): kept with the lead
+  // on the canvas after anything that may change either (songkey::follow).
+  // The lead's warp map when they were last together: a change of it puts
+  // the lead's flags back where the song's key is.
+  void followSongKey();
+  warp::WarpMap songKeyLaidOutFor;
+  // The lead they were met with (adoptSessionForShownProject): until a new
+  // project shown has met the song's key, nothing follows it.
+  const Project *songKeyLead = nullptr;
   void adoptSessionForShownProject();
   void resetSessionForNewLoad();
   juce::String sessionSnapshot() const;

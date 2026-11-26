@@ -206,6 +206,65 @@ void sameKey()
   CHECK(songkey::same(SongKey{}, SongKey{}));
   CHECK(!songkey::same(a, SongKey{}));
 }
+
+// 10. A lead shown in a session (stage 2): the session takes its key when it
+// has none; a confirmed session key is given to a lead that guessed.
+void adoptInASession()
+{
+  Session session;
+  session.addTrack(SessionTrack::Kind::editable);
+  Project guessed;
+  fill(guessed);
+  guessed.setScaleRootNote(2);
+  guessed.setKeyChanges({{150, 9, ScaleMode::Major}});
+  guessed.setModified(false);
+  CHECK(!songkey::adopt(session, guessed));
+  CHECK(session.getKey().set && session.getKey().root == 2 && !session.getKey().confirmed);
+  CHECK(!guessed.isModified());
+
+  // A confirmed song key, and another lead that guessed its own: it takes the song's.
+  session.setKey(keyWith({{secondsOf(200), 4, ScaleMode::Minor}}, 7, ScaleMode::Major, true));
+  Project other;
+  fill(other);
+  other.setScaleRootNote(0);
+  other.setModified(false);
+  CHECK(songkey::adopt(session, other));
+  CHECK(other.getScaleRootNote() == 7 && other.isKeyConfirmed() && other.isModified());
+  CHECK(other.getKeyChanges().size() == 1 && other.getKeyChanges()[0].sourceFrame == 200);
+  CHECK(session.getKey().root == 7);
+}
+
+// 11. Kept together (stage 2): a flag edited on the lead becomes the song's
+// key; the lead stretched afterwards keeps its flags where they stood on the
+// timeline.
+void followTheLead()
+{
+  Session session;
+  session.addTrack(SessionTrack::Kind::editable);
+  Project lead;
+  fill(lead);
+  lead.setScaleRootNote(8);
+  lead.setKeyChanges({{200, 9, ScaleMode::Major}});
+  songkey::adopt(session, lead);
+  auto laidOut = lead.getAudioData().warpMap;
+  CHECK(songkey::follow(session, lead, laidOut) == songkey::Followed::nothing);
+
+  // A flag moved on the lead: the session takes it.
+  lead.setKeyChanges({{220, 9, ScaleMode::Major}});
+  CHECK(songkey::follow(session, lead, laidOut) == songkey::Followed::sessionTook);
+  CHECK(std::abs(session.getKey().changes[0].seconds - secondsOf(220)) < 1e-9);
+  CHECK(songkey::follow(session, lead, laidOut) == songkey::Followed::nothing);
+
+  // The lead stretched (frame 120 now plays at 150): the flag stays at 220 on
+  // the timeline, so on the recording it moves to the frame playing there.
+  stretch(lead);
+  CHECK(songkey::follow(session, lead, laidOut) == songkey::Followed::leadReplaced);
+  CHECK(std::abs(keyflags::secondsOfSourceFrame(lead.getAudioData(), lead.getKeyChanges()[0].sourceFrame) -
+                 secondsOf(220)) <= songkey::frameSeconds());
+  CHECK(lead.getKeyChanges()[0].sourceFrame != 220);
+  CHECK(std::abs(session.getKey().changes[0].seconds - secondsOf(220)) < 1e-9);
+  CHECK(songkey::follow(session, lead, laidOut) == songkey::Followed::nothing);
+}
 } // namespace
 
 int main()
@@ -221,6 +280,8 @@ int main()
   whichWins();
   notSet();
   sameKey();
+  adoptInASession();
+  followTheLead();
   std::printf("SongKeyTests: all passed\n");
   return 0;
 }

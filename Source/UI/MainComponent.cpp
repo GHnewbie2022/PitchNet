@@ -972,6 +972,7 @@ MainComponent::MainComponent(bool enableAudioDevice)
   {
     if (auto *edited = getProject())
       edited->setKeyConfirmed(true);
+    followSongKey(); // the song's key is the session's (standalone)
     toolbar.setProject(getProject());
     refreshToolbarKey();
     parameterPanel.updateGlobalSliders();
@@ -3385,6 +3386,8 @@ void MainComponent::resynthesizeIncremental()
   {
     return;
   }
+  // A stretch let go: the flags go back to where the song's key is.
+  followSongKey();
 
   // A note drag that renders as it goes: an edit's render then follows it
   // rather than cancelling it (a cancelled job hands its rerun to whoever
@@ -3467,6 +3470,7 @@ void MainComponent::onZoomChanged(float pixelsPerSecond)
 
 void MainComponent::notifyProjectDataChanged()
 {
+  followSongKey();
   if (onProjectDataChanged)
     onProjectDataChanged();
 }
@@ -3499,6 +3503,7 @@ void MainComponent::afterHistoryChange(bool requiresResynthesis)
 {
   parameterPanel.updateFromNote();
   pianoRoll.invalidateBasePitchCache(); // Refresh cache after note split etc.
+  followSongKey(); // a key undone, or a stretch undone (the flags stay put)
   refreshKeyDisplays(); // the key the wizard confirmed is a step of the history
   pianoRoll.repaint();
   pianoRollView.refreshOverview();

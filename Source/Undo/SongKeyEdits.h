@@ -1,6 +1,7 @@
 #pragma once
 
 #include "KeyFlagEdits.h"
+#include "../Models/Session.h"
 #include "../Models/SongKey.h"
 
 #include <algorithm>
@@ -123,5 +124,54 @@ inline Merge mergeRule(const SongKey& sessionKey, const Project& incoming)
     if (!sessionKey.confirmed && incoming.isKeyConfirmed())
         return Merge::takeProject;
     return Merge::keepSession;
+}
+
+/** A lead was shown (opened, analysed, put in): its key and the session's
+ *  meet by mergeRule. The session takes the project's, or the project is
+ *  given the session's. Returns whether the project's copy changed (it then
+ *  differs from its file). */
+inline bool adopt(Session& session, Project& project)
+{
+    if (mergeRule(session.getKey(), project) == Merge::takeProject)
+    {
+        const auto key = fromProject(project);
+        if (key.set)
+            session.setKey(key);
+        return false;
+    }
+    return applyTo(session.getKey(), project);
+}
+
+enum class Followed
+{
+    nothing,
+    sessionTook,  // the lead's copy was edited: the session took it
+    leadReplaced  // the lead was stretched: its copy was put back where the song's key is
+};
+
+/**
+ * Keeps the session's key and the lead's copy on the canvas together after
+ * anything that may have changed either (a flag, the wizard, the history, a
+ * stretch). `laidOutFor` is the warp map the lead had when the two were
+ * last together; it is brought up to date.
+ *
+ * A change of key stands on the timeline: once the lead's warp map has
+ * changed, its copy is placed anew from the song's key, in its frames as
+ * stretched now - the flags stay where they were. Otherwise an edited copy
+ * becomes the song's key; one the same within a frame is left alone, so
+ * going back and forth does not drift.
+ */
+inline Followed follow(Session& session, Project& lead, warp::WarpMap& laidOutFor)
+{
+    if (!(lead.getAudioData().warpMap == laidOutFor))
+    {
+        laidOutFor = lead.getAudioData().warpMap;
+        return applyTo(session.getKey(), lead) ? Followed::leadReplaced : Followed::nothing;
+    }
+    const auto candidate = fromProject(lead);
+    if (!candidate.set || same(session.getKey(), candidate))
+        return Followed::nothing;
+    session.setKey(candidate);
+    return Followed::sessionTook;
 }
 } // namespace songkey
