@@ -1,9 +1,14 @@
 #include "SpliceAlignment.h"
 
+#if defined(__APPLE__)
+#include <Accelerate/Accelerate.h>
+#else
 #include "../../JuceHeader.h"
+#endif
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 
 namespace splicealign
 {
@@ -17,6 +22,49 @@ std::vector<float> hilbert(const std::vector<float> &x)
   int order = 1;
   while ((1 << order) < n)
     ++order;
+#if defined(__APPLE__)
+  // vDSP's DFT interface, not juce::dsp::FFT: JUCE sets up the older
+  // vDSP_create_fftsetup, which for a whole-song span (2^24 points) took 24 s
+  // and 7.5 GB each time; this one takes 0.2 s and a few hundred MB for the
+  // same transform (results agree to about -126 dBFS). It needs 8 points or
+  // more.
+  order = std::max(order, 3);
+  const size_t size = static_cast<size_t>(1) << order;
+  const vDSP_DFT_Setup forward =
+      vDSP_DFT_zop_CreateSetup(nullptr, size, vDSP_DFT_FORWARD);
+  const vDSP_DFT_Setup inverse =
+      vDSP_DFT_zop_CreateSetup(forward, size, vDSP_DFT_INVERSE);
+  if (forward == nullptr || inverse == nullptr)
+  {
+    if (forward != nullptr)
+      vDSP_DFT_DestroySetup(forward);
+    if (inverse != nullptr)
+      vDSP_DFT_DestroySetup(inverse);
+    return result;
+  }
+  std::vector<float> timeReal(size, 0.0f), timeImag(size, 0.0f),
+      spectrumReal(size), spectrumImag(size);
+  std::memcpy(timeReal.data(), x.data(), x.size() * sizeof(float));
+  vDSP_DFT_Execute(forward, timeReal.data(), timeImag.data(),
+                   spectrumReal.data(), spectrumImag.data());
+
+  // Analytic signal: keep DC and Nyquist, double the positive frequencies,
+  // drop the negative ones.
+  for (size_t k = 1; k < size / 2; ++k)
+  {
+    spectrumReal[k] *= 2.0f;
+    spectrumImag[k] *= 2.0f;
+  }
+  for (size_t k = size / 2 + 1; k < size; ++k)
+    spectrumReal[k] = spectrumImag[k] = 0.0f;
+  vDSP_DFT_Execute(inverse, spectrumReal.data(), spectrumImag.data(),
+                   timeReal.data(), timeImag.data());
+  const float scale = 1.0f / static_cast<float>(size);
+  for (int i = 0; i < n; ++i)
+    result[static_cast<size_t>(i)] = timeImag[static_cast<size_t>(i)] * scale;
+  vDSP_DFT_DestroySetup(forward);
+  vDSP_DFT_DestroySetup(inverse);
+#else
   const int size = 1 << order;
   juce::dsp::FFT fft(order);
   std::vector<juce::dsp::Complex<float>> time(static_cast<size_t>(size)),
@@ -34,6 +82,7 @@ std::vector<float> hilbert(const std::vector<float> &x)
   fft.perform(spectrum.data(), time.data(), true);
   for (int i = 0; i < n; ++i)
     result[static_cast<size_t>(i)] = time[static_cast<size_t>(i)].imag();
+#endif
   return result;
 }
 
