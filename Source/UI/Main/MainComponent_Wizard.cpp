@@ -585,7 +585,11 @@ void MainComponent::wizardConfirm() {
   if (!(before == after)) {
     after.applyTo(*project);
     project->setModified(true);
-    if (undoManager)
+    // The standalone: a step of the song's history (the session's key and
+    // every lead's copy); the plug-in: of the project's.
+    if (!isPluginMode())
+      leadTracks.recordSongKeyStep(TR("wizard.confirm_key"));
+    else if (undoManager)
       undoManager->addAction(
           std::make_unique<KeyChangeAction>(*project, before, after, TR("wizard.confirm_key")));
     refreshKeyDisplays();

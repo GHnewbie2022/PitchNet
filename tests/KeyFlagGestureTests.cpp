@@ -426,6 +426,48 @@ void notesAreLocked(PianoRollComponent &roll)
 }
 } // namespace
 
+// The standalone keeps a key edit as a step of the song's history: given
+// onKeyEditCommitted, the piano roll hands it over (applied) and keeps no
+// step itself; taken away again (the plug-in), it keeps a KeyChangeAction.
+void theWindowKeepsTheStep(PianoRollComponent &roll)
+{
+  Project project;
+  fill(project);
+  setKey(project, {{80, 7}});
+  PitchUndoManager history;
+  show(roll, project, history);
+  int handed = 0;
+  juce::String lastName;
+  KeyState lastBefore, lastAfter;
+  roll.onKeyEditCommitted = [&](const KeyState &before, const KeyState &after, const juce::String &name) {
+    ++handed;
+    lastBefore = before;
+    lastAfter = after;
+    lastName = name;
+  };
+
+  // A flag dragged and let go.
+  const auto grab = roll.keyFlags()[1].bounds.getCentre();
+  roll.mouseMove(mouse(roll, grab, 0));
+  roll.mouseDown(mouse(roll, grab));
+  roll.mouseDrag(mouse(roll, grab.translated(20 * kPixelsPerFrame, 0.0f)));
+  roll.mouseUp(mouse(roll, grab.translated(20 * kPixelsPerFrame, 0.0f), 0));
+  CHECK(handed == 1 && !history.canUndo());
+  CHECK(lastBefore.changes[0].sourceFrame == 80 && lastAfter.changes[0].sourceFrame == 100);
+  CHECK(project.getKeyChanges()[0].sourceFrame == 100); // applied
+
+  // A key chosen for a stretch.
+  CHECK(roll.setStretchKey(1, 4));
+  CHECK(handed == 2 && !history.canUndo() && project.getKeyChanges()[0].root == 4);
+
+  // Not given: the piano roll keeps the step, as the plug-in has it.
+  roll.onKeyEditCommitted = nullptr;
+  CHECK(roll.setStretchKey(1, 5));
+  CHECK(handed == 2 && history.canUndo());
+  stepBack(history);
+  CHECK(project.getKeyChanges()[0].root == 4);
+}
+
 int main()
 {
   juce::ScopedJuceInitialiser_GUI gui;
@@ -439,6 +481,7 @@ int main()
     theGridFollowsTheStretches(roll);
     theModeOfAStretch(roll);
     notesAreLocked(roll);
+    theWindowKeepsTheStep(roll);
   }
   std::printf("KeyFlagGestureTests: all passed\n");
   return 0;

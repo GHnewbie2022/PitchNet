@@ -72,6 +72,7 @@ void MainComponent::resetLeads() {
     session.addTrack(SessionTrack::Kind::editable);
   const auto first = session.firstEditable()->id;
   pendingActivateId.clear();
+  pendingHistoryStep = 0;
   // The old histories go with the leads: the window edits with the new one.
   leadTracks.reset(first);
   useUndoManager(&leadTracks.historyOf(first));
@@ -445,7 +446,11 @@ void MainComponent::activatePending() {
   if (pendingActivateId.isEmpty() || pendingIncrementalResynth.load() || !toolGroupEnabled)
     return;
   const auto id = std::exchange(pendingActivateId, juce::String());
+  const int step = std::exchange(pendingHistoryStep, 0);
   requestActivate(id);
+  // An undo or redo that waited for its lead: now.
+  if (step != 0 && leadTracks.activeId() == id)
+    historyStep(step == 1);
 }
 
 void MainComponent::runLeadScript() {

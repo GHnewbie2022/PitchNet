@@ -152,7 +152,9 @@ bool PianoRollComponent::commitKeyEdit(const KeyState &before, const KeyState &a
   if (project == nullptr || before == after)
     return false;
   after.applyTo(*project);
-  if (undoManager != nullptr)
+  if (onKeyEditCommitted)
+    onKeyEditCommitted(before, after, name);
+  else if (undoManager != nullptr)
     undoManager->addAction(std::make_unique<KeyChangeAction>(*project, before, after, name));
   refreshScaleFromProject();
   if (onKeyChangesEdited)
@@ -249,7 +251,9 @@ void PianoRollComponent::keyFlagMouseUp()
     const auto after = KeyState::of(*project);
     auto before = after;
     before.changes = keyFlagDragBefore;
-    if (undoManager != nullptr)
+    if (onKeyEditCommitted)
+      onKeyEditCommitted(before, after, TR("key.move_change"));
+    else if (undoManager != nullptr)
       undoManager->addAction(
           std::make_unique<KeyChangeAction>(*project, before, after, TR("key.move_change")));
     if (onKeyChangesEdited)

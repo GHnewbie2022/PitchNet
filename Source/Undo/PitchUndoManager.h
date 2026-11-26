@@ -18,6 +18,7 @@ public:
     {
         if (decorateAction) action = decorateAction(std::move(action));
         if (!action) return;
+        if (nextSerial) action->serial = nextSerial();
         // Clear redo stack when new action is added
         redoStack.clear();
         redoStack.shrink_to_fit();
@@ -33,6 +34,24 @@ public:
             undoStack.erase(undoStack.begin());
         }
 
+        if (onHistoryChanged)
+            onHistoryChanged();
+        if (onActionAdded)
+            onActionAdded();
+    }
+
+    /** The serial of the step undo would take back, of the step redo would
+     *  do again; 0 when there is none (or no one numbers them). */
+    std::uint64_t undoSerial() const { return undoStack.empty() ? 0 : undoStack.back()->serial; }
+    std::uint64_t redoSerial() const { return redoStack.empty() ? 0 : redoStack.back()->serial; }
+
+    /** What could be done again is let go (a new step done elsewhere). */
+    void clearRedo()
+    {
+        if (redoStack.empty())
+            return;
+        redoStack.clear();
+        redoStack.shrink_to_fit();
         if (onHistoryChanged)
             onHistoryChanged();
     }
@@ -111,6 +130,11 @@ public:
     }
     std::function<std::unique_ptr<UndoableAction>(std::unique_ptr<UndoableAction>)> decorateAction;
     std::function<void()> onHistoryChanged;
+    // Several histories in one order (the standalone's leads and the song,
+    // LeadTracks): each new step takes the next serial, and the others are
+    // told a step was added. Not set in the plug-in: nothing changes there.
+    std::function<std::uint64_t()> nextSerial;
+    std::function<void()> onActionAdded;
     // Each step as it happens - "apply" (an action added, already done),
     // "undo" or "redo" - with the action's name (the debug recording).
     std::function<void(const juce::String& kind, const juce::String& name)> onHistoryEvent;

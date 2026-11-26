@@ -2,13 +2,91 @@
 
 #include "../../Audio/SourceAudio.h"
 #include "../../Models/SessionSave.h"
+#include "../../Undo/SongActions.h"
 #include "../../Undo/SongKeyEdits.h"
 
 #include <algorithm>
 
 LeadTracks::LeadTracks(Session& sessionToUse, SessionMixer& mixerToUse, Canvas& canvasToUse)
-    : session(sessionToUse), mixer(mixerToUse), canvas(canvasToUse)
+    : session(sessionToUse), mixer(mixerToUse), canvas(canvasToUse),
+      song(std::make_unique<PitchUndoManager>(kHistorySteps))
 {
+    numbered(*song);
+}
+
+void LeadTracks::numbered(PitchUndoManager& history)
+{
+    history.nextSerial = [this] { return ++serial; };
+    // A new step anywhere: what could be redone anywhere else goes too.
+    history.onActionAdded = [this, added = &history]
+    {
+        if (song.get() != added)
+            song->clearRedo();
+        for (auto& [id, other] : entries)
+            if (other.history != nullptr && other.history.get() != added)
+                other.history->clearRedo();
+    };
+}
+
+LeadTracks::HistoryStep LeadTracks::undoTarget() const
+{
+    HistoryStep best;
+    std::uint64_t latest = 0;
+    if (song->undoSerial() > latest)
+    {
+        latest = song->undoSerial();
+        best = {song.get(), {}};
+    }
+    for (const auto& [id, lead] : entries)
+        if (lead.history != nullptr && isLead(id) && lead.history->undoSerial() > latest)
+        {
+            latest = lead.history->undoSerial();
+            best = {lead.history.get(), id};
+        }
+    return best;
+}
+
+LeadTracks::HistoryStep LeadTracks::redoTarget() const
+{
+    HistoryStep best;
+    std::uint64_t earliest = 0;
+    const auto consider = [&](PitchUndoManager& history, const juce::String& id)
+    {
+        const auto at = history.redoSerial();
+        if (at != 0 && (earliest == 0 || at < earliest))
+        {
+            earliest = at;
+            best = {&history, id};
+        }
+    };
+    consider(*song, {});
+    for (const auto& [id, lead] : entries)
+        if (lead.history != nullptr && isLead(id))
+            consider(*lead.history, id);
+    return best;
+}
+
+void LeadTracks::recordSongKeyStep(const juce::String& name)
+{
+    syncKeyFromCanvas();
+    const auto now = session.getKey();
+    if (now == keyAtLastStep)
+        return;
+    song->addAction(std::make_unique<SongKeyAction>([this](const SongKey& key) { applySongKey(key); },
+                                                    keyAtLastStep, now, name));
+    keyAtLastStep = now;
+}
+
+void LeadTracks::applySongKey(const SongKey& key)
+{
+    session.setKey(key);
+    for (const auto& id : session.editableIds())
+        if (auto* project = projectOf(id); project != nullptr && sessionsave::hasContent(*project))
+            songkey::applyTo(key, *project);
+    keyAtLastStep = key;
+    metCanvas();
+    if (onSongKeyApplied)
+        onSongKeyApplied();
 }
 
 void LeadTracks::changed()
@@ -27,7 +105,10 @@ LeadTracks::Entry& LeadTracks::entry(const juce::String& id)
 {
     auto& found = entries[id];
     if (found.history == nullptr)
+    {
         found.history = std::make_unique<PitchUndoManager>(kHistorySteps);
+        numbered(*found.history);
+    }
     return found;
 }
 
@@ -72,6 +153,8 @@ PitchUndoManager& LeadTracks::historyOf(const juce::String& id)
 void LeadTracks::reset(const juce::String& firstId)
 {
     entries.clear(); // what was put aside, with its history
+    song->clear();
+    keyAtLastStep = session.getKey();
     active = firstId;
     keyMet = nullptr;
     keyLaidOutFor = {};
@@ -171,6 +254,7 @@ void LeadTracks::shownProjectReplaced(bool savedOnDisk)
         if (!(session.getKey() == before))
             keyToLeadsAside();
     }
+    keyAtLastStep = session.getKey(); // a key met on opening is no step
     metCanvas();
     changed();
 }

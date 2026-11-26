@@ -8,6 +8,7 @@
 #include "../../Undo/SongKeyEdits.h"
 #include "SessionMixer.h"
 
+#include <cstdint>
 #include <functional>
 #include <map>
 #include <memory>
@@ -29,6 +30,12 @@
  * frames of its own recording: whatever changed the one on the canvas is
  * taken into the session and given to every lead put aside
  * (syncKeyFromCanvas); a lead coming onto the canvas is given it first.
+ *
+ * History is Cubase's (section 2.12): each lead's own, and the song's
+ * (what belongs to no one lead - the key), numbered in one order. Undo
+ * takes back the latest step of them all - on another lead, the window
+ * shows that lead first - and a new step anywhere lets go of everything
+ * that could have been redone.
  *
  * It holds no window: the window is a Canvas, so that all of this is tested
  * with a stand-in and the calls the App makes. For the message thread.
@@ -74,6 +81,36 @@ public:
 
     /** A lead's history (made with the lead, kHistorySteps deep). */
     PitchUndoManager& historyOf(const juce::String& id);
+
+    /** The song's history: what belongs to no one lead (the key). */
+    PitchUndoManager& songHistory() { return *song; }
+
+    /** Which history undo (or redo) takes its step from: the latest step
+     *  of them all (redo: the one undone last). `leadId` is the lead whose
+     *  it is - shown first if it is not on the canvas - or empty for the
+     *  song's. No history: nothing to take. */
+    struct HistoryStep
+    {
+        PitchUndoManager* history = nullptr;
+        juce::String leadId;
+    };
+    HistoryStep undoTarget() const;
+    HistoryStep redoTarget() const;
+    bool canUndo() const { return undoTarget().history != nullptr; }
+    bool canRedo() const { return redoTarget().history != nullptr; }
+
+    /** The song's key as it is now (taken from the canvas) becomes a step of
+     *  the song's history, from what it was at the last step - a flag let
+     *  go, a key chosen, the wizard's key confirmed. Nothing when the key
+     *  did not change. */
+    void recordSongKeyStep(const juce::String& name);
+
+    /** The song's key given to the session and every lead (a song key step
+     *  undone or done again). */
+    void applySongKey(const SongKey& key);
+
+    /** The song's key was applied from the history: the window redraws. */
+    std::function<void()> onSongKeyApplied;
 
     /** The session was replaced whole: nothing put aside is kept; `firstId`
      *  is on the canvas (whatever the canvas holds is the caller's). */
@@ -143,6 +180,7 @@ private:
     };
 
     Entry& entry(const juce::String& id);
+    void numbered(PitchUndoManager& history);
     const Entry* find(const juce::String& id) const;
     bool isLead(const juce::String& id) const;
     void giveLayer(const juce::String& id);
@@ -155,6 +193,9 @@ private:
     Canvas& canvas;
     juce::String active;
     std::map<juce::String, Entry> entries;
+    std::uint64_t serial = 0;              // the last step's, across every history
+    std::unique_ptr<PitchUndoManager> song; // the song's history
+    SongKey keyAtLastStep;                  // the song's key as the history last left it
     warp::WarpMap keyLaidOutFor;       // the canvas lead's warp map when the key last met it
     const Project* keyMet = nullptr;   // the canvas Project the key last met
 

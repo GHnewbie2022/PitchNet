@@ -650,17 +650,26 @@ MainComponent::MainComponent(bool enableAudioDevice)
       session.addTrack(SessionTrack::Kind::editable);
     leadTracks.reset(session.firstEditable()->id);
     undoManager = &leadTracks.historyOf(session.firstEditable()->id);
+    // A key edit is a step of the song's history (Cubase's order).
+    pianoRoll.onKeyEditCommitted = [this](const KeyState &, const KeyState &, const juce::String &name)
+    {
+      if (auto *edited = getProject())
+        edited->setKeyConfirmed(true);
+      leadTracks.recordSongKeyStep(name);
+    };
+    leadTracks.onSongKeyApplied = [this]()
+    {
+      refreshKeyDisplays();
+      parameterPanel.updateGlobalSliders();
+      pianoRoll.repaint();
+    };
+    leadTracks.songHistory().onHistoryChanged = [this]() { refreshUndoButtons(); };
+    wireDebugJournal(&leadTracks.songHistory());
   }
   commandManager = std::make_unique<juce::ApplicationCommandManager>();
   if (undoManager)
   {
-    undoManager->onHistoryChanged = [this]()
-    {
-      if (commandManager)
-        commandManager->commandStatusChanged();
-      toolbar.setUndoRedoEnabled(undoManager && undoManager->canUndo(),
-                                 undoManager && undoManager->canRedo());
-    };
+    undoManager->onHistoryChanged = [this]() { refreshUndoButtons(); };
     wireDebugJournal(undoManager);
   }
 
@@ -1082,8 +1091,7 @@ MainComponent::MainComponent(bool enableAudioDevice)
   {
     pianoRollView.showPitchCenterPopup();
   };
-  toolbar.setUndoRedoEnabled(undoManager && undoManager->canUndo(),
-                             undoManager && undoManager->canRedo());
+  toolbar.setUndoRedoEnabled(historyCanUndo(), historyCanRedo());
 
   // Removed onRender callback - Melodyne-style: edits automatically trigger
   // real-time processing
@@ -1531,22 +1539,57 @@ void MainComponent::useUndoManager(PitchUndoManager *manager)
     juce::Component::SafePointer<MainComponent> safeThis(this);
     undoManager->onHistoryChanged = [safeThis]()
     {
-      if (safeThis == nullptr)
-        return;
-
-      if (safeThis->commandManager)
-        safeThis->commandManager->commandStatusChanged();
-      safeThis->toolbar.setUndoRedoEnabled(
-          safeThis->undoManager && safeThis->undoManager->canUndo(),
-          safeThis->undoManager && safeThis->undoManager->canRedo());
+      if (safeThis != nullptr)
+        safeThis->refreshUndoButtons();
     };
     wireDebugJournal(undoManager);
   }
+  refreshUndoButtons();
+}
 
+bool MainComponent::historyCanUndo() const
+{
+  if (!isPluginMode())
+    return leadTracks.canUndo();
+  return undoManager != nullptr && undoManager->canUndo();
+}
+
+bool MainComponent::historyCanRedo() const
+{
+  if (!isPluginMode())
+    return leadTracks.canRedo();
+  return undoManager != nullptr && undoManager->canRedo();
+}
+
+void MainComponent::refreshUndoButtons()
+{
   if (commandManager)
     commandManager->commandStatusChanged();
-  toolbar.setUndoRedoEnabled(undoManager && undoManager->canUndo(),
-                             undoManager && undoManager->canRedo());
+  toolbar.setUndoRedoEnabled(historyCanUndo(), historyCanRedo());
+}
+
+void MainComponent::historyStep(bool back)
+{
+  if (pendingHistoryStep != 0)
+    return; // one is waiting for its lead already
+  const auto step = back ? leadTracks.undoTarget() : leadTracks.redoTarget();
+  if (step.history == nullptr)
+    return;
+  if (step.leadId.isNotEmpty() && step.leadId != leadTracks.activeId())
+  {
+    requestActivate(step.leadId);
+    if (leadTracks.activeId() != step.leadId)
+    {
+      if (pendingActivateId == step.leadId)
+        pendingHistoryStep = back ? 1 : 2; // once the render running is done
+      return;
+    }
+  }
+  LOG(juce::String("history: ") + (back ? "undo " + step.history->getUndoName()
+                                        : "redo " + step.history->getRedoName()) +
+      (step.leadId.isEmpty() ? " (song)" : ""));
+  afterHistoryChange(back ? step.history->undo() : step.history->redo());
+  refreshUndoButtons();
 }
 
 std::unique_ptr<Project>
@@ -3500,6 +3543,11 @@ void MainComponent::undo()
   // End any drawn curve first: its steps are in the history already.
   pianoRoll.cancelPitchShaperPreview();
 
+  if (!isPluginMode())
+  {
+    historyStep(true);
+    return;
+  }
   if (undoManager && undoManager->canUndo())
   {
     LOG("history: undo " + undoManager->getUndoName());
@@ -3512,6 +3560,11 @@ void MainComponent::redo()
   // End any drawn curve first: its steps are in the history already.
   pianoRoll.cancelPitchShaperPreview();
 
+  if (!isPluginMode())
+  {
+    historyStep(false);
+    return;
+  }
   if (undoManager && undoManager->canRedo())
   {
     LOG("history: redo " + undoManager->getRedoName());
@@ -4475,8 +4528,7 @@ void MainComponent::getCommandInfo(juce::CommandID commandID,
   case CommandIDs::undo:
     result.setInfo(TR("command.undo"), TR("command.undo.desp"), TR("menu.edit"), 0);
     result.addDefaultKeypress('z', primaryModifier);
-    result.setActive(isPluginMode() ||
-                     (undoManager != nullptr && undoManager->canUndo()));
+    result.setActive(isPluginMode() || historyCanUndo());
     break;
 
   case CommandIDs::redo:
@@ -4486,8 +4538,7 @@ void MainComponent::getCommandInfo(juce::CommandID commandID,
 #else
     result.addDefaultKeypress('y', primaryModifier);
 #endif
-    result.setActive(isPluginMode() ||
-                     (undoManager != nullptr && undoManager->canRedo()));
+    result.setActive(isPluginMode() || historyCanRedo());
     break;
 
   case CommandIDs::selectAll:

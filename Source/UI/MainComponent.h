@@ -548,6 +548,14 @@ private:
   void requestActivate(const juce::String &id);
   void activatePending();
   juce::String pendingActivateId;
+  // Undo and redo in the order of every history (LeadTracks): a step on
+  // another lead shows that lead first - after a running render, the step
+  // waiting here (one at most).
+  void historyStep(bool back);
+  int pendingHistoryStep = 0; // 1 undo, 2 redo, once the lead is shown
+  bool historyCanUndo() const;
+  bool historyCanRedo() const;
+  void refreshUndoButtons();
   // The canvas's project was replaced by one read from its track file, as
   // it is on disk (shown by showOpenedProject): what adoption is told.
   bool shownFromDisk = false;

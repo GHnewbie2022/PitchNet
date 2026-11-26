@@ -167,6 +167,12 @@ public:
   bool removeKeyChange(int changeIndex); // 0: the first change of key
   bool addKeyChangeAt(double seconds, int root);
   std::function<void()> onKeyChangesEdited; // also while a flag is dragged
+  // A key edit done (a flag let go, a key chosen; already applied). Given,
+  // the edit is the window's to keep as a step (the standalone keeps the
+  // song's key in the song's history); not given, it is kept in this
+  // piano roll's history as a KeyChangeAction (the plug-in).
+  std::function<void(const KeyState &before, const KeyState &after, const juce::String &name)>
+      onKeyEditCommitted;
   std::function<void()> onLockChanged;
 
   // A note locked: the wizard leaves it as it is (spec section 15). The

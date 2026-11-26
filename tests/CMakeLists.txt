@@ -129,6 +129,11 @@ target_link_libraries(ExportTests PRIVATE pitchnet_ui)
 target_compile_features(ExportTests PRIVATE cxx_std_17)
 add_test(NAME ExportTests COMMAND ExportTests)
 
+add_executable(GlobalUndoTests GlobalUndoTests.cpp)
+target_link_libraries(GlobalUndoTests PRIVATE pitchnet_ui)
+target_compile_features(GlobalUndoTests PRIVATE cxx_std_17)
+add_test(NAME GlobalUndoTests COMMAND GlobalUndoTests)
+
 add_executable(LeadTracksTests LeadTracksTests.cpp)
 target_link_libraries(LeadTracksTests PRIVATE pitchnet_ui)
 target_compile_features(LeadTracksTests PRIVATE cxx_std_17)
