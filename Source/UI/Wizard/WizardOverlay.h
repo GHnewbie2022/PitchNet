@@ -12,32 +12,36 @@
  * The wizard's window (spec section 15): an overlay in the main window, a
  * page for each step of wizard::Model.
  *
- *   files      the recording and its accompaniment, each with a button to
- *              choose it (or dropped on its row), and the tick that the two
- *              start at the same place;
+ *   files      how many leads (a new project: − and ＋), a recording for
+ *              each and the accompaniment, each with a button to choose it
+ *              (or dropped on its row) - more than kVoiceRowsShown leads
+ *              scroll - and the tick that they start at the same place;
  *   analysing  a line to wait by, while the accompaniment is read;
  *   keyCheck   KeyCheckPage;
  *   nextStep   tune by hand, or let the wizard tune (not on offer yet).
  *
  * It shows the model and says what was pressed; the window does the rest.
  */
-class WizardOverlay : public juce::Component, private juce::Timer
+class WizardOverlay : public juce::Component, private juce::Timer, private juce::ScrollBar::Listener
 {
 public:
+    /** Rows of leads shown at once; more scroll. */
+    static constexpr int kVoiceRowsShown = 6;
+
     explicit WizardOverlay(wizard::Model& modelToShow);
     ~WizardOverlay() override;
 
     /** After the model changed. */
     void refresh();
-    /** An open project's recording, named on the files page. */
-    void setVoiceName(const juce::String& name) { voiceName = name; repaint(); }
     /** A line under the files, when something went wrong. */
     void setMessage(const juce::String& text) { message = text; repaint(); }
 
     KeyCheckPage& keyPage() { return keyCheck; }
 
     // The files page.
-    std::function<void()> onChooseVoice, onChooseBacking, onStart, onCancel;
+    std::function<void(int)> onChooseVoice; // the lead's index
+    std::function<void(int)> onVoiceCount;  // − or ＋: the count asked for
+    std::function<void()> onChooseBacking, onStart, onCancel;
     std::function<void(bool)> onAligned;
     /** One of the session's reference tracks chosen as the accompaniment
      *  (its id), or none of them (an empty id). */
@@ -48,17 +52,27 @@ public:
     std::function<void()> onTick;
 
     /** A file dropped on the files page: true when it was taken (the row
-     *  under `position`, or the first one empty). */
+     *  under `position`, or the first lead with none, else the
+     *  accompaniment). */
     bool takeDroppedFile(const juce::File& file, juce::Point<int> position);
-    std::function<void(const juce::File&, bool forVoice)> onFileDropped;
+    /** The lead's index, or -1: the accompaniment. */
+    std::function<void(const juce::File&, int voiceIndex)> onFileDropped;
 
     void paint(juce::Graphics& g) override;
     void resized() override;
     bool keyPressed(const juce::KeyPress& key) override;
     void visibilityChanged() override;
+    void mouseWheelMove(const juce::MouseEvent& event, const juce::MouseWheelDetails& wheel) override;
 
     // For tests and screenshots.
-    juce::Button& chooseVoiceButton() { return chooseVoice; }
+    /** The "Choose…" of lead `index` (shown when its row is). */
+    juce::Button& chooseVoiceButton(int index = 0);
+    juce::Button& fewerVoicesButton() { return fewerVoices; }
+    juce::Button& moreVoicesButton() { return moreVoices; }
+    juce::ScrollBar& voiceScrollBar() { return voiceScroll; }
+    /** The first lead shown; scrolled to `first` (held to the leads). */
+    int firstVoiceShown() const { return firstVoice; }
+    void scrollVoicesTo(int first);
     juce::Button& chooseBackingButton() { return chooseBacking; }
     juce::Button& alignedSwitch() { return alignedToggle; }
     /** The list of the session's reference tracks, shown when the model offers them. */
@@ -68,20 +82,35 @@ public:
     juce::Button& manualCard() { return manual; }
     juce::Button& autoCard() { return automatic; }
     juce::Rectangle<int> cardBounds() const { return card; }
-    juce::Rectangle<int> rowBounds(bool ofTheVoice) const { return ofTheVoice ? voiceRow() : backingRow(); }
+    /** Lead `index`'s row (empty when it is scrolled away); the accompaniment's. */
+    juce::Rectangle<int> voiceRowBounds(int index) const { return voiceRow(index); }
+    juce::Rectangle<int> backingRowBounds() const { return backingRow(); }
+    juce::Rectangle<int> voicesBounds() const { return voicesArea(); }
 
 private:
     void timerCallback() override;
+    void scrollBarMoved(juce::ScrollBar*, double newRangeStart) override;
     void refreshLocalisedText();
     int cardHeight() const;
-    juce::Rectangle<int> voiceRow() const;
+    /** Leads listed: the new project's count, or the open one's leads. */
+    int voiceRows() const;
+    int voiceRowsShown() const { return std::min(voiceRows(), kVoiceRowsShown); }
+    bool asksCount() const { return !model.existingProject; }
+    juce::Rectangle<int> filesTop() const; // below the title and the hint
+    juce::Rectangle<int> countRow() const;
+    juce::Rectangle<int> voicesArea() const;
+    juce::Rectangle<int> voiceRow(int index) const;
     juce::Rectangle<int> backingRow() const;
 
     wizard::Model& model;
-    juce::String voiceName, message;
+    juce::String message;
     juce::Rectangle<int> card;
+    int firstVoice = 0;
 
-    wizardui::PillButton chooseVoice, chooseBacking, cancel, start{true};
+    juce::OwnedArray<wizardui::PillButton> chooseVoices; // kVoiceRowsShown: for the rows shown
+    wizardui::PillButton fewerVoices, moreVoices;
+    juce::ScrollBar voiceScroll{true};
+    wizardui::PillButton chooseBacking, cancel, start{true};
     StyledToggleButton alignedToggle;
     StyledComboBox referenceBox;
     juce::Rectangle<int> backingWell() const;

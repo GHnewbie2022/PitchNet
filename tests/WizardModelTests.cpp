@@ -75,7 +75,7 @@ void aNewProjectNeedsBothFilesAndTheTick()
     auto model = wizard::Model::fresh();
     CHECK(model.page == wizard::Page::files && !model.existingProject);
     CHECK(!model.canAnalyse());
-    model.setVoice(voiceFile);
+    model.setVoice(0, voiceFile);
     CHECK(!model.canAnalyse());
     model.aligned = true; // a tick with no accompaniment to tick for
     CHECK(!model.canAnalyse());
@@ -84,7 +84,40 @@ void aNewProjectNeedsBothFilesAndTheTick()
     model.aligned = true;
     CHECK(model.canAnalyse());
     CHECK(!model.nothingToAsk());
-    model.setVoice(juce::File{});
+    model.setVoice(0, juce::File{});
+    CHECK(!model.canAnalyse());
+}
+
+// 29b. Several leads (multi-lead plan, stage 8): the count kept the files
+// chosen as far as it goes; every lead needs its own file, none twice, none
+// the accompaniment's.
+void severalLeads()
+{
+    auto model = wizard::Model::fresh();
+    CHECK(model.voiceCount() == 1 && model.firstVoiceMissing() == 0);
+    const auto a = juce::File("/tmp/a.wav"), b = juce::File("/tmp/b.wav"), c = juce::File("/tmp/c.wav");
+    model.setVoiceCount(3);
+    model.setVoice(0, a);
+    model.setVoice(1, b);
+    model.setVoice(2, c);
+    model.setVoiceCount(2);
+    CHECK(model.voiceCount() == 2 && model.voices[0] == a && model.voices[1] == b);
+    model.setVoiceCount(0); // never fewer than 1
+    CHECK(model.voiceCount() == 1 && model.voices[0] == a);
+    model.setVoiceCount(3);
+    CHECK(model.voices[1] == juce::File{} && model.firstVoiceMissing() == 1);
+    model.setVoice(5, c); // no such lead
+    model.setVoice(1, b);
+    model.setBacking(backingFile);
+    model.aligned = true;
+    CHECK(!model.canAnalyse()); // lead 3 has none
+    model.setVoice(2, b);
+    CHECK(model.voicesClash() && !model.canAnalyse()); // b twice
+    model.setVoice(2, backingFile);
+    CHECK(model.voicesClash() && !model.canAnalyse()); // the accompaniment's
+    model.setVoice(2, c);
+    CHECK(!model.voicesClash() && model.firstVoiceMissing() < 0 && model.canAnalyse());
+    model.aligned = false;
     CHECK(!model.canAnalyse());
 }
 
@@ -453,6 +486,7 @@ int main()
     theModeNamesTheTonic();
     oneStretchInAnotherMode();
     aNewProjectNeedsBothFilesAndTheTick();
+    severalLeads();
     anOpenProjectIsAskedOnce();
     anotherAccompanimentIsAskedAgain();
     theReferenceTracksToChooseFrom();

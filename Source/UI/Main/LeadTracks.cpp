@@ -560,6 +560,14 @@ juce::String LeadTracks::addLeadAsStep(const juce::String& name)
     return id;
 }
 
+juce::String LeadTracks::addLead()
+{
+    const auto id = session.addTrack(SessionTrack::Kind::editable);
+    entry(id);
+    changed();
+    return id;
+}
+
 juce::int64 LeadTracks::estimatedBytes() const
 {
     const auto bytesOf = [](const Project& project)

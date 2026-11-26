@@ -149,6 +149,10 @@ public:
     /** A new lead (an empty one) as a step of the song's history. Its id. */
     juce::String addLeadAsStep(const juce::String& name);
 
+    /** A new lead that is no step: part of how the song begins (the
+     *  wizard's leads of a new project), as a session's leads opened are. */
+    juce::String addLead();
+
     /** What the leads hold, roughly, in bytes: each lead's buffers (on the
      *  canvas, put aside, or kept in the history after its removal) and the
      *  layer each lead put aside plays as. For the memory warning. */

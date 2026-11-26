@@ -89,6 +89,48 @@ std::vector<VocalNote> vocalNotes(const Project& project)
     return notes;
 }
 
+std::vector<VocalNote> vocalNotes(const std::vector<const Project*>& projects)
+{
+    if (projects.size() == 1 && projects.front() != nullptr)
+        return vocalNotes(*projects.front());
+    std::vector<VocalNote> all;
+    for (const auto* project : projects)
+    {
+        if (project == nullptr)
+            continue;
+        auto notes = vocalNotes(*project);
+        const double offset = vocalOffset(notes);
+        for (auto& note : notes)
+            if (!note.placed)
+                note.pitch -= offset;
+        all.insert(all.end(), notes.begin(), notes.end());
+    }
+    std::stable_sort(all.begin(), all.end(),
+                     [](const VocalNote& a, const VocalNote& b) { return a.startSeconds < b.startSeconds; });
+    return all;
+}
+
+Result find(const std::vector<const Project*>& projects, const Chroma* backing)
+{
+    if (projects.size() == 1 && projects.front() != nullptr)
+        return find(*projects.front(), backing);
+    auto result = find(vocalNotes(projects), backing);
+    double weight = 0.0, sum = 0.0;
+    for (const auto* project : projects)
+    {
+        if (project == nullptr)
+            continue;
+        const auto notes = vocalNotes(*project);
+        double sung = 0.0;
+        for (const auto& note : notes)
+            sung += note.weight;
+        weight += sung;
+        sum += sung * vocalOffset(notes);
+    }
+    result.vocalOffsetSemitones = weight > 0.0 ? sum / weight : 0.0;
+    return result;
+}
+
 double vocalOffset(const std::vector<VocalNote>& notes)
 {
     std::vector<double> offsets;

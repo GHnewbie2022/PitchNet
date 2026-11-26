@@ -4747,21 +4747,32 @@ int main(int argc, char **argv)
                 panel.getPreferredHeight(), writePng(panel, output) ? "ok" : "FAILED");
     return 0;
   }
-  // WarpRender - <out.png> --export-shot voice|tracks [rate]: the export
-  // dialog's content, without and with the row that asks which track.
+  // WarpRender - <out.png> --export-shot voice|tracks|leads [rate]: the
+  // export dialog's content, without and with the row that asks which
+  // track; `leads`: the standalone's with 2 leads, the reference tracks and
+  // the range row (locators set).
   if (argc >= 5 && juce::String::fromUTF8(argv[3]) == "--export-shot")
   {
     Localization::loadFromSettings();
     if (const char *language = std::getenv("PITCHNET_LANG"))
       Localization::getInstance().setLanguage(language);
     std::vector<ExportHelper::ExportReference> references;
-    if (juce::String::fromUTF8(argv[4]) == "tracks")
+    const juce::String kind = juce::String::fromUTF8(argv[4]);
+    if (kind == "tracks" || kind == "leads")
     {
       references.push_back({"a", juce::String::fromUTF8("晚餐歌_伴奏"), {}, -6.0f, true});
       references.push_back({"b", "Original singer (reference)", {}, -9.5f, true});
     }
     const int rate = argc >= 6 ? juce::String::fromUTF8(argv[5]).getIntValue() : 48000;
-    auto content = ExportHelper::makeExportSettingsContent(rate, references);
+    ExportHelper::ExportChoices choices;
+    choices.references = references;
+    if (kind == "leads")
+    {
+      choices.leads = {{"l1", "error - Lead vocal - Itsuki", true}, {"l2", "error - Lead vocal - rei", false}};
+      choices.offerRange = true;
+      choices.locatorsUsable = true;
+    }
+    auto content = ExportHelper::makeExportSettingsContent(rate, choices);
     if (auto *box = ExportHelper::exportTrackBox(*content))
       std::printf("tracks offered: %d\n", box->getNumItems());
     std::printf("export dialog %d x %d, shot %s\n", content->getWidth(), content->getHeight(),
@@ -4776,7 +4787,9 @@ int main(int argc, char **argv)
   // song's own answer, found by the calls the App makes; with "-" it is one
   // stretch, C before G. --at: the playhead; --add: a change of key added
   // there by hand; --mode <stretch> <mode number>: that stretch read in the
-  // mode (11: mixolydian).
+  // mode (11: mixolydian). --voices <n>: n leads (files-ready: n files
+  // chosen; files: n rows, none chosen; files-project: n leads named);
+  // --scroll <first>: the leads' list scrolled to that one.
   if (argc >= 5 && juce::String::fromUTF8(argv[3]) == "--wizard-shot")
   {
     Localization::loadFromSettings();
@@ -4787,6 +4800,7 @@ int main(int argc, char **argv)
     juce::StringArray recent;
     int width = 1280, height = 800;
     double at = 0.0, add = -1.0;
+    int voices = 1, scroll = 0;
     std::vector<std::pair<int, int>> modes;
     for (int i = 5; i < argc; ++i)
     {
@@ -4800,6 +4814,10 @@ int main(int argc, char **argv)
         at = next().getDoubleValue();
       else if (arg == "--add")
         add = next().getDoubleValue();
+      else if (arg == "--voices")
+        voices = std::max(1, next().getIntValue());
+      else if (arg == "--scroll")
+        scroll = next().getIntValue();
       else if (arg == "--mode")
       {
         // --mode <stretch, from 1> <mode, ScaleMode's number: 1 major, 2 minor, 11 mixolydian...>
@@ -4828,16 +4846,27 @@ int main(int argc, char **argv)
                                  .getChildFile(juce::String::fromUTF8("晚餐歌_LeadVocal 1.wav"));
     const juce::File backing = juce::File::getSpecialLocation(juce::File::tempDirectory)
                                    .getChildFile(juce::String::fromUTF8("晚餐歌_伴奏.wav"));
+    const auto voiceFile = [&](int index)
+    {
+      return index == 0 ? voice
+                        : voice.getSiblingFile(juce::String::fromUTF8("晚餐歌_LeadVocal ") + juce::String(index + 1) +
+                                               ".wav");
+    };
+    if (page == "files")
+      model.setVoiceCount(voices);
     if (page == "files-ready")
     {
-      model.setVoice(voice);
+      model.setVoiceCount(voices);
+      for (int i = 0; i < voices; ++i)
+        model.setVoice(i, voiceFile(i));
       model.setBacking(backing);
       model.aligned = true;
     }
     else if (page == "files-project")
     {
       model.existingProject = true;
-      overlay.setVoiceName(voice.getFileName());
+      for (int i = 0; i < voices; ++i)
+        model.existingVoiceNames.push_back(voiceFile(i).getFileName());
     }
     else if (page == "files-tracks")
     {
@@ -4850,7 +4879,7 @@ int main(int argc, char **argv)
       session.find(first)->aligned = true;
       session.setInstrumental(first);
       model = wizard::Model::forSession(session);
-      overlay.setVoiceName(voice.getFileName());
+      model.existingVoiceNames = {voice.getFileName()};
     }
     else if (page == "analysing")
       model.page = wizard::Page::analysing;
@@ -4936,9 +4965,78 @@ int main(int argc, char **argv)
     overlay.setSize(width, height);
     overlay.setVisible(true);
     overlay.refresh();
+    overlay.scrollVoicesTo(scroll);
     std::printf("wizard %s (%s): card %s, shot %s\n", page.toRawUTF8(),
                 Localization::getInstance().getLanguage().toRawUTF8(),
                 overlay.cardBounds().toString().toRawUTF8(), writePng(overlay, output) ? "ok" : "FAILED");
+    return 0;
+  }
+  // WarpRender <lead.pitchnet> <out.txt> --key-multi [<lead.pitchnet>...]
+  // [--backing <wav>]: the song's key from several leads with their
+  // accompaniment, by the calls the wizard makes (keyfinder::vocalNotes and
+  // find over all of them). Prints each lead's own offset and stretches
+  // (alone), then all of them together; the same lines go to <out.txt>.
+  if (argc >= 4 && juce::String::fromUTF8(argv[3]) == "--key-multi")
+  {
+    juce::File backingFile;
+    juce::Array<juce::File> files{input};
+    for (int i = 4; i < argc; ++i)
+    {
+      const juce::String arg = juce::String::fromUTF8(argv[i]);
+      if (arg == "--backing" && i + 1 < argc)
+        backingFile = juce::File::getCurrentWorkingDirectory().getChildFile(juce::String::fromUTF8(argv[++i]));
+      else
+        files.add(juce::File::getCurrentWorkingDirectory().getChildFile(arg));
+    }
+    std::vector<std::unique_ptr<Project>> projects;
+    for (const auto &file : files)
+    {
+      auto project = std::make_unique<Project>();
+      if (!ProjectSerializer::loadFromFile(*project, file))
+      {
+        std::fprintf(stderr, "cannot open %s\n", file.getFullPathName().toRawUTF8());
+        return 1;
+      }
+      projects.push_back(std::move(project));
+    }
+    keyfinder::Chroma chroma;
+    if (backingFile != juce::File{})
+    {
+      juce::AudioFormatManager formats;
+      formats.registerBasicFormats();
+      std::unique_ptr<juce::AudioFormatReader> reader(formats.createReaderFor(backingFile));
+      if (reader == nullptr)
+      {
+        std::fprintf(stderr, "cannot read %s\n", backingFile.getFullPathName().toRawUTF8());
+        return 1;
+      }
+      juce::AudioBuffer<float> audio(juce::jlimit(1, 2, static_cast<int>(reader->numChannels)),
+                                     static_cast<int>(reader->lengthInSamples));
+      reader->read(&audio, 0, audio.getNumSamples(), 0, true, true);
+      chroma = keyfinder::analyse(audio, reader->sampleRate);
+    }
+    static const char *names[12] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
+    juce::String out;
+    const auto describe = [&](const juce::String &label, const keyfinder::Result &result, int notes)
+    {
+      out << label << "\tnotes " << notes << "\toffset_cents " << juce::String(100.0 * result.vocalOffsetSemitones, 2)
+          << "\t" << (result.minor ? "minor" : "major") << "\n";
+      for (const auto &stretch : result.stretches)
+        out << "  " << juce::String(stretch.startSeconds, 2) << " - " << juce::String(stretch.endSeconds, 2) << "\t"
+            << names[stretch.key] << " (then " << names[stretch.second] << ", lead "
+            << juce::String(stretch.lead, 2) << ")\n";
+    };
+    const keyfinder::Chroma *backing = chroma.empty() ? nullptr : &chroma;
+    std::vector<const Project *> all;
+    for (size_t i = 0; i < projects.size(); ++i)
+    {
+      all.push_back(projects[i].get());
+      describe(files[static_cast<int>(i)].getFileName(), keyfinder::find(*projects[i], backing),
+               static_cast<int>(keyfinder::vocalNotes(*projects[i]).size()));
+    }
+    describe("together", keyfinder::find(all, backing), static_cast<int>(keyfinder::vocalNotes(all).size()));
+    output.replaceWithText(out);
+    std::printf("%s", out.toRawUTF8());
     return 0;
   }
   // WarpRender <voice.wav> <out.wav> --key-audition <backing.wav> <root 0-11>

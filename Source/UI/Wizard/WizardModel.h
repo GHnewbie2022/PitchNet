@@ -21,9 +21,10 @@
  * project when the user confirms. The overlay shows this and the window
  * acts on it; the tests drive it as they do.
  *
- * Entered two ways. Fresh (the welcome screen's guided mode): a recording
- * and its accompaniment are chosen, and the user ticks that the two start at
- * the same place - asked once a file, on the page the files are chosen on,
+ * Entered two ways. Fresh (the welcome screen's guided mode): how many
+ * leads the song has, a recording for each and the accompaniment are
+ * chosen (multi-lead plan, section 2.7), and the user ticks that they start
+ * at the same place - asked once a file, on the page the files are chosen on,
  * before anything is analysed (a length says nothing: 晚餐歌's two files are
  * 0.6 s apart in length and aligned). From a project that is open: the
  * recording is the project's; the accompaniment is the one it links, asked
@@ -95,8 +96,11 @@ public:
     /** No change of key nearer than this to another, or to either end. */
     static constexpr double kMinStretchSeconds = 1.0;
 
-    bool existingProject = false; // the voice is the open project's recording
-    juce::File voice;             // a new project's recording
+    bool existingProject = false; // the voices are the open project's leads
+    /** A new project's recordings, one a lead: as many as the song has. */
+    std::vector<juce::File> voices{juce::File{}};
+    /** The open project's leads (those with something in them), by name. */
+    std::vector<juce::String> existingVoiceNames;
     juce::File backing;           // the accompaniment; none: the voice alone
     bool aligned = false;         // the user's tick for these two files
     Page page = Page::files;
@@ -141,7 +145,42 @@ public:
         return model;
     }
 
-    void setVoice(const juce::File& file) { voice = file; }
+    int voiceCount() const { return static_cast<int>(voices.size()); }
+
+    /** The song has `count` leads (1 or more): those chosen stay, as far as
+     *  they go. */
+    void setVoiceCount(int count) { voices.resize(static_cast<size_t>(std::max(1, count))); }
+
+    void setVoice(int index, const juce::File& file)
+    {
+        if (index >= 0 && index < voiceCount())
+            voices[static_cast<size_t>(index)] = file;
+    }
+
+    /** Two leads given the same file, or one the accompaniment's. */
+    bool voicesClash() const
+    {
+        for (size_t i = 0; i < voices.size(); ++i)
+        {
+            if (voices[i] == juce::File{})
+                continue;
+            if (voices[i] == backing)
+                return true;
+            for (size_t j = i + 1; j < voices.size(); ++j)
+                if (voices[j] == voices[i])
+                    return true;
+        }
+        return false;
+    }
+
+    /** The first lead with no recording yet; -1 with every one chosen. */
+    int firstVoiceMissing() const
+    {
+        for (size_t i = 0; i < voices.size(); ++i)
+            if (voices[i] == juce::File{})
+                return static_cast<int>(i);
+        return -1;
+    }
 
     /** One of the session's reference tracks as the accompaniment: what was
      *  said of its alignment comes with it. */
@@ -185,13 +224,15 @@ public:
 
     bool hasBacking() const { return backing != juce::File{}; }
 
-    /** The files page may go on. A new project needs both files and the
-     *  tick; an open one needs the tick only if it has an accompaniment. */
+    /** The files page may go on. A new project needs every lead's
+     *  recording - none twice, none the accompaniment - the accompaniment
+     *  and the tick; an open one needs the tick only if it has an
+     *  accompaniment. */
     bool canAnalyse() const
     {
         if (existingProject)
             return !hasBacking() || aligned;
-        return voice != juce::File{} && hasBacking() && aligned;
+        return firstVoiceMissing() < 0 && !voicesClash() && hasBacking() && aligned;
     }
 
     /** An open project whose accompaniment was confirmed before: there is

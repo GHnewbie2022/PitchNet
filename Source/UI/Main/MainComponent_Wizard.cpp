@@ -4,11 +4,12 @@
 //
 //   welcome   free way: the screen goes. Guided way: the wizard, for a new
 //             project. A project opened instead: the screen goes.
-//   files     a new project's recording is loaded and analysed as any other
-//             (loadAudioFile), its accompaniment a reference track (SessionMixer)
-//             and marked aligned - the user's tick;
+//   files     a new project's recordings are loaded and analysed as any other
+//             (loadAudioFile), one lead each, in turn; its accompaniment a
+//             reference track (SessionMixer) and marked aligned - the user's
+//             tick;
 //   analysing the accompaniment is read again, off the message thread, for
-//             its pitch classes (keyfinder::analyse); with the project's
+//             its pitch classes (keyfinder::analyse); with every lead's
 //             notes they give the stretches and their two likeliest keys;
 //   keyCheck  a key pressed is chosen and heard: the transport plays the
 //             accompaniment from that stretch, the key's scale laid over it;
@@ -110,10 +111,15 @@ void MainComponent::showWizard(bool fromWelcome) {
   if (wizardOverlay == nullptr) {
     wizardOverlay = std::make_unique<WizardOverlay>(wizardModel);
     addChildComponent(*wizardOverlay);
-    wizardOverlay->onChooseVoice = [this] { wizardChooseFile(true); };
-    wizardOverlay->onChooseBacking = [this] { wizardChooseFile(false); };
-    wizardOverlay->onFileDropped = [this](const juce::File &file, bool forVoice) {
-      wizardTakeFile(file, forVoice);
+    wizardOverlay->onChooseVoice = [this](int index) { wizardChooseFile(index); };
+    wizardOverlay->onChooseBacking = [this] { wizardChooseFile(-1); };
+    wizardOverlay->onVoiceCount = [this](int count) {
+      wizardModel.setVoiceCount(count);
+      wizardOverlay->setMessage(wizardModel.voicesClash() ? TR("wizard.same_file") : juce::String());
+      wizardOverlay->refresh();
+    };
+    wizardOverlay->onFileDropped = [this](const juce::File &file, int index) {
+      wizardTakeFile(file, index);
     };
     wizardOverlay->onChooseReference = [this](const juce::String &id) {
       // One of the session's reference tracks, or (an empty id) none.
@@ -178,8 +184,8 @@ void MainComponent::showWizard(bool fromWelcome) {
     keys.onConfirm = [this] { wizardConfirm(); };
   }
 
-  wizardOverlay->setVoiceName(existing ? project->getFilePath().getFileName()
-                                       : juce::String());
+  if (existing)
+    wizardNameVoices();
   // Confirmed before, and the engine has it: nothing to ask.
   const auto *linked = session.instrumental();
   if (wizardModel.nothingToAsk() && linked != nullptr && linked->file == wizardModel.backing &&
@@ -215,19 +221,46 @@ void MainComponent::closeWizard(bool cancelled) {
     grabKeyboardFocus();
 }
 
-void MainComponent::wizardChooseFile(bool forVoice) {
+// The open project's leads with something in them, by name, for the files page.
+void MainComponent::wizardNameVoices() {
+  wizardModel.existingVoiceNames.clear();
+  for (const auto &[id, project] : leadTracks.projectsWithContent()) {
+    const auto *track = session.find(id);
+    wizardModel.existingVoiceNames.push_back(
+        track != nullptr && track->name.isNotEmpty() ? track->name : project->getFilePath().getFileName());
+  }
+}
+
+std::vector<const Project *> MainComponent::wizardLeadProjects() const {
+  std::vector<const Project *> projects;
+  for (const auto &[id, project] : leadTracks.projectsWithContent())
+    projects.push_back(project);
+  if (projects.empty() && getProject() != nullptr)
+    projects.push_back(getProject());
+  return projects;
+}
+
+void MainComponent::wizardChooseFile(int voiceIndex) {
   if (fileChooser != nullptr)
     return;
+  const bool forVoice = voiceIndex >= 0;
   // UI tests only: the files are named, so the choice runs without the
   // system's Open panel (which cannot be driven in the background).
-  // Everything after the choice is the same.
+  // Everything after the choice is the same. The leads' file: a line each.
   if (const char *named = std::getenv(forVoice ? "PITCHNET_WIZARD_VOICE_FILE"
                                                : "PITCHNET_WIZARD_BACKING_FILE")) {
-    wizardTakeFile(juce::File(juce::String::fromUTF8(named)), forVoice);
+    auto lines = juce::StringArray::fromLines(juce::String::fromUTF8(named));
+    lines.removeEmptyStrings();
+    const int line = forVoice ? voiceIndex : 0;
+    if (line < lines.size())
+      wizardTakeFile(juce::File(lines[line].trim()), voiceIndex);
     return;
   }
-  // Beside the other file, most likely.
-  juce::File start = forVoice ? wizardModel.backing : wizardModel.voice;
+  // Beside another file, most likely.
+  juce::File start = forVoice ? wizardModel.backing : wizardModel.voices.front();
+  for (const auto &voice : wizardModel.voices)
+    if (start == juce::File{})
+      start = voice;
   if (start == juce::File{} && getProject() != nullptr)
     start = getProject()->getFilePath();
   fileChooser = std::make_unique<juce::FileChooser>(
@@ -237,24 +270,25 @@ void MainComponent::wizardChooseFile(bool forVoice) {
   juce::Component::SafePointer<MainComponent> safeThis(this);
   fileChooser->launchAsync(
       juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
-      [safeThis, forVoice](const juce::FileChooser &chooser) {
+      [safeThis, voiceIndex](const juce::FileChooser &chooser) {
         if (safeThis == nullptr)
           return;
         const auto selected = chooser.getResult();
         safeThis->fileChooser.reset();
-        safeThis->wizardTakeFile(selected, forVoice);
+        safeThis->wizardTakeFile(selected, voiceIndex);
       });
 }
 
-void MainComponent::wizardTakeFile(const juce::File &file, bool forVoice) {
+void MainComponent::wizardTakeFile(const juce::File &file, int voiceIndex) {
   if (!file.existsAsFile() || wizardOverlay == nullptr ||
       wizardModel.page != wizard::Page::files)
     return;
-  if (forVoice && !wizardModel.existingProject)
-    wizardModel.setVoice(file);
+  if (voiceIndex >= 0 && !wizardModel.existingProject)
+    wizardModel.setVoice(voiceIndex, file);
   else
     wizardModel.setBacking(file);
-  wizardOverlay->setMessage({});
+  // A file twice, or a lead's the accompaniment's: said at once (Start stays off).
+  wizardOverlay->setMessage(wizardModel.voicesClash() ? TR("wizard.same_file") : juce::String());
   wizardOverlay->refresh();
 }
 
@@ -268,29 +302,99 @@ void MainComponent::wizardStart() {
     wizardLinkBacking();
     return;
   }
-  if (wizardModel.voice == wizardModel.backing) {
+  if (wizardModel.voicesClash()) {
     showWizardPage(wizard::Page::files, TR("wizard.same_file"));
     return;
   }
-  // The recording is loaded and analysed as one opened from the menu; the
-  // wizard waits behind the progress, and goes on when the project shows.
+  // The first recording is loaded and analysed as one opened from the menu;
+  // the wizard waits behind the progress, and goes on when the project shows.
   wizardOverlay->setVisible(false);
   const int generation = ++wizardGeneration;
   afterAudioLoaded = [this, generation](bool shown) {
     if (generation != wizardGeneration)
       return;
+    analysisProgressPopup.setTitle({});
     if (!shown || !hasAnalyzedProject()) {
       showWizardPage(wizard::Page::files, TR("wizard.voice_failed"));
       return;
     }
-    wizardModel.existingProject = true;
-    wizardOverlay->setVoiceName(wizardModel.voice.getFileName());
-    wizardLinkBacking();
+    // The other leads: in place at once (seen in the list), then each
+    // recording into its own, in turn.
+    wizardVoiceIds = {leadTracks.activeId()};
+    if (auto *first = session.find(leadTracks.activeId()))
+      first->name = wizardModel.voices.front().getFileNameWithoutExtension();
+    for (size_t i = 1; i < wizardModel.voices.size(); ++i) {
+      // Part of how the new project begins: no step to undo.
+      const auto id = leadTracks.addLead();
+      if (auto *track = session.find(id))
+        track->name = wizardModel.voices[i].getFileNameWithoutExtension();
+      wizardVoiceIds.push_back(id);
+    }
+    refreshMixerPanel();
+    wizardLoadVoice(1, generation);
   };
   // A new project: a session of its own, whatever was open.
   sessionAdoption = SessionAdoption::fromProject;
   pendingSession.reset();
-  loadAudioFile(wizardModel.voice);
+  loadAudioFile(wizardModel.voices.front());
+  if (wizardModel.voiceCount() > 1)
+    analysisProgressPopup.setTitle(TR("wizard.analysing_voice_n")
+                                       .replace("{n}", "1")
+                                       .replace("{total}", juce::String(wizardModel.voiceCount())));
+}
+
+// Lead `index` of a new project (1 on: the first was the project's own) is
+// analysed into its own lead; after the last, back to the first and on to
+// the accompaniment. One that fails or is cancelled stops it: the files
+// page again, for the leads analysed so far, those not reached taken away.
+void MainComponent::wizardLoadVoice(size_t index, int generation) {
+  if (generation != wizardGeneration)
+    return;
+  if (index >= wizardVoiceIds.size() || index >= wizardModel.voices.size()) {
+    if (!wizardVoiceIds.empty() && wizardVoiceIds.front() != leadTracks.activeId())
+      leadTracks.activate(wizardVoiceIds.front());
+    wizardModel.existingProject = true;
+    wizardNameVoices();
+    refreshMixerPanel();
+    wizardLinkBacking();
+    return;
+  }
+  const auto id = wizardVoiceIds[index];
+  if (id != leadTracks.activeId())
+    leadTracks.activate(id);
+  const int shownBefore = shownProjects;
+  afterAudioLoaded = [this, generation, index, id, shownBefore](bool shown) {
+    if (generation != wizardGeneration)
+      return;
+    analysisProgressPopup.setTitle({});
+    const auto *project = getProject();
+    if (!shown || shownProjects == shownBefore || project == nullptr || !sessionsave::hasContent(*project)) {
+      // Stopped here: the leads not analysed go, the first is shown.
+      for (size_t i = index; i < wizardVoiceIds.size(); ++i)
+        if (const auto *lead = session.find(wizardVoiceIds[i]);
+            lead != nullptr && session.editableCount() > 1 && leadTracks.projectOf(lead->id) == nullptr)
+          leadTracks.remove(wizardVoiceIds[i]);
+      if (!wizardVoiceIds.empty() && session.find(wizardVoiceIds.front()) != nullptr &&
+          wizardVoiceIds.front() != leadTracks.activeId())
+        leadTracks.activate(wizardVoiceIds.front());
+      sessionAdoption = SessionAdoption::fromProject;
+      wizardModel.existingProject = true;
+      wizardNameVoices();
+      refreshMixerPanel();
+      showWizardPage(wizard::Page::files,
+                     TR("wizard.voice_failed_n").replace("{n}", juce::String(static_cast<int>(index) + 1)));
+      return;
+    }
+    sessionAdoption = SessionAdoption::fromProject;
+    wizardLoadVoice(index + 1, generation);
+  };
+  sessionAdoption = SessionAdoption::keep;
+  LOG("wizard: lead " + juce::String(static_cast<int>(index) + 1) + " " +
+      wizardModel.voices[index].getFullPathName());
+  loadAudioFile(wizardModel.voices[index]);
+  analysisProgressPopup.setTitle(TR("wizard.analysing_voice_n")
+                                     .replace("{n}", juce::String(static_cast<int>(index) + 1))
+                                     .replace("{total}", juce::String(wizardModel.voiceCount())));
 }
 
 void MainComponent::wizardLinkBacking() {
@@ -391,8 +495,11 @@ void MainComponent::wizardShowKeys(const keyfinder::Chroma &chroma) {
     closeWizard(false);
     return;
   }
-  const auto notes = keyfinder::vocalNotes(*project);
-  const auto found = keyfinder::find(notes, chroma.empty() ? nullptr : &chroma);
+  // Every lead's notes: the song's key is what all of them sing (each
+  // singer's own offset taken out; keyfinder::vocalNotes). One lead: as before.
+  const auto leads = isPluginMode() ? std::vector<const Project *>{project} : wizardLeadProjects();
+  const auto notes = keyfinder::vocalNotes(leads);
+  const auto found = keyfinder::find(leads, chroma.empty() ? nullptr : &chroma);
   if (found.stretches.empty()) {
     showWizardPage(wizard::Page::files, TR("wizard.nothing_found"));
     return;
@@ -520,7 +627,8 @@ void MainComponent::wizardAudition(int stretch, int root) {
   double start = now;
   if (!carryOn && !(now >= span.startSeconds && now + kAuditionSeconds <= span.endSeconds)) {
     start = span.startSeconds;
-    for (const auto &note : keyfinder::vocalNotes(*project))
+    const auto leads = isPluginMode() ? std::vector<const Project *>{project} : wizardLeadProjects();
+    for (const auto &note : keyfinder::vocalNotes(leads))
       if (note.startSeconds >= span.startSeconds && note.startSeconds < span.endSeconds) {
         start = std::max(span.startSeconds, note.startSeconds - kAuditionBeforeVoice);
         break;
@@ -632,4 +740,43 @@ void MainComponent::refreshToolbarKey() {
                           changes[static_cast<size_t>(stretch - 1)].mode);
   else
     toolbar.setKeyStretch(0, 0);
+}
+
+// ---------------------------------------------------------------------------
+// UI tests only (PITCHNET_WIZARD_SCRIPT)
+
+void MainComponent::runWizardScript() {
+  static const auto path = juce::SystemStats::getEnvironmentVariable("PITCHNET_WIZARD_SCRIPT", {});
+  if (path.isEmpty() || isPluginMode())
+    return;
+  const juce::File script(path);
+  auto lines = juce::StringArray::fromLines(script.loadFileAsString());
+  lines.trim();
+  lines.removeEmptyStrings();
+  if (lines.isEmpty() || wizardOverlay == nullptr || !wizardOverlay->isVisible() || isLoadingAudio.load() ||
+      fileChooser != nullptr || juce::ModalComponentManager::getInstance()->getNumModalComponents() > 0)
+    return;
+  const auto line = lines[0];
+  lines.remove(0);
+  script.replaceWithText(lines.joinIntoString("\n"));
+  const auto word = line.upToFirstOccurrenceOf(" ", false, false);
+  const int number = line.fromFirstOccurrenceOf(" ", false, false).getIntValue();
+  LOG("wizard script: " + line);
+  auto &overlay = *wizardOverlay;
+  if (word == "count" && overlay.onVoiceCount)
+    overlay.onVoiceCount(number);
+  else if (word == "choose" && overlay.onChooseVoice)
+    overlay.onChooseVoice(number - 1);
+  else if (word == "backing" && overlay.onChooseBacking)
+    overlay.onChooseBacking();
+  else if (word == "aligned" && overlay.onAligned)
+    overlay.onAligned(true);
+  else if (word == "start" && overlay.onStart)
+    overlay.onStart();
+  else if (word == "confirm" && overlay.keyPage().onConfirm)
+    overlay.keyPage().onConfirm();
+  else if (word == "manual" && overlay.onManual)
+    overlay.onManual();
+  else if (word == "cancel" && overlay.onCancel)
+    overlay.onCancel();
 }

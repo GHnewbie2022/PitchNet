@@ -286,6 +286,11 @@ void aLeadAdded()
     CHECK(rig.session.find(c) == nullptr && rig.session.editableCount() == leads);
     rig.leads.songHistory().redo();
     CHECK(rig.session.find(c) != nullptr && rig.session.editableCount() == leads + 1);
+    // One the wizard adds as the new project begins: no step, undo leaves it.
+    rig.leads.songHistory().clear();
+    const auto d = rig.leads.addLead();
+    CHECK(rig.session.find(d) != nullptr && rig.leads.status(d) == LeadTracks::Status::empty);
+    CHECK(!rig.leads.songHistory().canUndo() && rig.leads.undoTarget().history != &rig.leads.songHistory());
 }
 } // namespace
 

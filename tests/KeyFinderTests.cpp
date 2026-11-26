@@ -307,6 +307,61 @@ void whichNotesOfAProjectCount()
     CHECK(std::abs(notes[1].startSeconds - 40.0 * HOP_SIZE / SAMPLE_RATE) < 1.0e-9);
     CHECK(notes[0].weight == 30.0);
 }
+
+// Several leads (multi-lead plan, section 2.7): one singer 30 cents sharp,
+// the other 25 flat, the same seven notes. One median of all of them would
+// leave both a quarter of a semitone off; each singer's own taken out, both
+// are on the scale. One project is as it was, bit for bit.
+void severalSingers()
+{
+    static const float scale[7] = {60.0f, 62.0f, 64.0f, 65.0f, 67.0f, 69.0f, 71.0f};
+    Project a, b;
+    for (int i = 0; i < 7; ++i)
+    {
+        a.addNote(Note(i * 40, i * 40 + 30, scale[i] + 0.30f));
+        b.addNote(Note(i * 40 + 20, i * 40 + 50, scale[i] - 0.25f));
+    }
+    b.addNote(Note(0, 30, 64.0f - 0.25f)); // starts with a's first: after it
+    a.addNote(Note(300, 330, 61.0f));
+    a.getNotes().back().setMidiNote(62.0f); // put by hand: kept where it was put
+
+    const auto alone = keyfinder::vocalNotes(a);
+    const auto one = keyfinder::vocalNotes(std::vector<const Project*>{&a});
+    CHECK(one.size() == alone.size());
+    for (size_t i = 0; i < one.size(); ++i)
+        CHECK(one[i].startSeconds == alone[i].startSeconds && one[i].pitch == alone[i].pitch &&
+              one[i].weight == alone[i].weight && one[i].placed == alone[i].placed);
+    const auto oneFound = keyfinder::find(std::vector<const Project*>{&a}, nullptr);
+    CHECK(oneFound.vocalOffsetSemitones == keyfinder::find(a, nullptr).vocalOffsetSemitones);
+
+    const std::vector<const Project*> both{&a, &b};
+    const auto notes = keyfinder::vocalNotes(both);
+    CHECK(notes.size() == alone.size() + keyfinder::vocalNotes(b).size());
+    for (size_t i = 1; i < notes.size(); ++i)
+        CHECK(notes[i - 1].startSeconds <= notes[i].startSeconds);
+    CHECK(notes[0].startSeconds == 0.0 && notes[1].startSeconds == 0.0);
+    CHECK(std::abs(notes[0].pitch - 60.0) < 1.0e-4 && std::abs(notes[1].pitch - 64.0) < 1.0e-4); // a's, then b's
+    for (const auto& note : notes)
+        CHECK(std::abs(note.pitch - std::round(note.pitch)) < 1.0e-4);
+    CHECK(std::abs(notes.back().pitch - 62.0) < 1.0e-5 && notes.back().placed);
+    std::array<double, 12> fit{};
+    CHECK(keyfinder::vocalFit(notes, keyfinder::vocalOffset(notes), fit));
+    CHECK(fit[0] < 1.0e-4);
+    // One median of all of them, as it would be without: both off.
+    auto pooled = keyfinder::vocalNotes(a);
+    const auto ofB = keyfinder::vocalNotes(b);
+    pooled.insert(pooled.end(), ofB.begin(), ofB.end());
+    CHECK(keyfinder::vocalFit(pooled, keyfinder::vocalOffset(pooled), fit));
+    CHECK(fit[0] > 0.2);
+
+    // The offset a scale is tuned by: theirs, by the length each sings.
+    const auto found = keyfinder::find(both, nullptr);
+    CHECK(found.stretches.size() == 1 && found.stretches.front().key == 0);
+    const double wa = 7 * 30 + 30, wb = 8 * 30; // a's placed note sings too
+    const double expected = (wa * keyfinder::vocalOffset(alone) + wb * keyfinder::vocalOffset(ofB)) / (wa + wb);
+    CHECK(std::abs(found.vocalOffsetSemitones - expected) < 1.0e-9);
+    CHECK(std::abs(keyfinder::vocalOffset(alone) - 0.30) < 1.0e-4 && std::abs(keyfinder::vocalOffset(ofB) + 0.25) < 1.0e-4);
+}
 } // namespace
 
 int main()
@@ -322,6 +377,7 @@ int main()
     twoWindowsLeaningToANeighbourAreNotAChange();
     theScaleThatIsHeard();
     whichNotesOfAProjectCount();
+    severalSingers();
     std::printf("KeyFinderTests: all passed\n");
     return 0;
 }

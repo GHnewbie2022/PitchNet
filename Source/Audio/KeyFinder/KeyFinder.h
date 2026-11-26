@@ -65,6 +65,16 @@ struct VocalNote
 /** The project's notes as evidence: sounding ones of kMinNoteFrames or more. */
 std::vector<VocalNote> vocalNotes(const Project& project);
 
+/**
+ * Several leads' notes as the evidence of one song (multi-lead plan, section
+ * 2.7). One project: vocalNotes(project), as it was. Two or more: each
+ * singer's own offset (vocalOffset of their notes) is taken out of their
+ * notes not placed by hand - one sings 18 cents sharp, another not, and one
+ * median of them all would have one of them a part of a semitone off - and
+ * the notes of all of them follow in the order they start (a stable sort).
+ */
+std::vector<VocalNote> vocalNotes(const std::vector<const Project*>& projects);
+
 /** The singer's overall offset from the semitones, in semitones (-0.5 .. 0.5):
  *  the median over the notes not placed by hand. 0 without any. */
 double vocalOffset(const std::vector<VocalNote>& notes);
@@ -119,4 +129,10 @@ inline Result find(const Project& project, const Chroma* backing)
 {
     return find(vocalNotes(project), backing);
 }
+
+/** The key of several leads (vocalNotes above): one project, find(project);
+ *  two or more, their notes as one, and the result's vocal offset the
+ *  singers' own offsets weighted by the length each sings - what a scale is
+ *  tuned by with no accompaniment. */
+Result find(const std::vector<const Project*>& projects, const Chroma* backing);
 } // namespace keyfinder

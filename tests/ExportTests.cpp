@@ -340,12 +340,183 @@ void theDialogsList()
 
     // With no reference tracks the dialog does not ask: an export is the voice.
     content = ExportHelper::makeExportSettingsContent(
-        48000, {}, [&](std::optional<ExportSettings> settings) { answered = settings; });
+        48000, std::vector<ExportReference>{}, [&](std::optional<ExportSettings> settings) { answered = settings; });
     CHECK(ExportHelper::exportTrackBox(*content) == nullptr);
     answered.reset();
     ExportHelper::exportConfirmButton(*content)->triggerClick();
     juce::MessageManager::getInstance()->runDispatchLoopUntil(50);
     CHECK(answered.has_value() && answered->track == ExportTrack::voice);
+}
+
+// 7. Several leads (multi-lead plan, section 2.8): one lead given the new
+// way is the export it was; a lead asked for is that lead, no fader; the
+// whole is every lead heard at its fader with the reference tracks; between
+// the locators each track is cut there, silence where it has none. The
+// name offered and the dialog's list.
+void severalLeads()
+{
+    Song song;
+    using ExportHelper::ExportVoice;
+    const auto leadB = tone(2, 52800, 330.0, 0.4, 48000); // 1.1 s at 48 kHz
+    const auto voicesOf = [&](float gainA, bool heardA, float gainB, bool heardB, bool activeB)
+    {
+        std::vector<ExportVoice> voices(2);
+        voices[0] = {"a", "Lead A", &song.voice, song.voiceRate, gainA, heardA, !activeB};
+        voices[1] = {"b", "Lead B", &leadB, 48000, gainB, heardB, activeB};
+        return voices;
+    };
+
+    // One lead: as the old call, sample for sample.
+    for (const auto track : {ExportTrack::voice, ExportTrack::mix})
+    {
+        const auto settings = asking(track, {}, 48000, 2);
+        const auto before = ExportHelper::buildExportAudio(settings, song.voice, song.voiceRate, -3.0f, true,
+                                                           song.references);
+        const auto after = ExportHelper::buildExportAudio(
+            settings, std::vector<ExportVoice>{{"a", "A", &song.voice, song.voiceRate, -3.0f, true, true}},
+            song.references);
+        CHECK(before.error.isEmpty() && after.error.isEmpty() && same(before.audio, after.audio));
+    }
+
+    // Lead B asked for: B, at the rate and channels asked, no fader.
+    auto settings = asking(ExportTrack::voice, "b", 44100, 1);
+    auto built = ExportHelper::buildExportAudio(settings, voicesOf(0.0f, true, -9.0f, true, false), {});
+    const auto wantedB =
+        ExportHelper::resampleAudio(ExportHelper::convertChannels(leadB, 1), 48000, 44100);
+    CHECK(built.error.isEmpty() && same(built.audio, wantedB));
+    // None named: the one being edited.
+    settings.trackId.clear();
+    built = ExportHelper::buildExportAudio(settings, voicesOf(0.0f, true, -9.0f, true, true), {});
+    CHECK(same(built.audio, wantedB));
+    settings.trackId = "gone";
+    CHECK(ExportHelper::buildExportAudio(settings, voicesOf(0.0f, true, 0.0f, true, false), {}).error.isNotEmpty());
+
+    // The whole: both leads and the reference tracks, each at its fader -
+    // as the mix of those tracks; a lead muted is not in it.
+    {
+        // A reference track alone needs no lead.
+        const auto none = std::vector<ExportVoice>{};
+        auto alone = asking(ExportTrack::reference, "band", 48000, 2);
+        CHECK(ExportHelper::buildExportAudio(alone, none, song.references).error.isEmpty());
+    }
+    const auto mixOf = [&](std::vector<const juce::AudioBuffer<float>*> leads, std::vector<int> rates,
+                           std::vector<float> gains)
+    {
+        auto withLeads = asking(ExportTrack::mix, {}, 48000, 2);
+        std::vector<ExportVoice> voices;
+        for (size_t i = 0; i < leads.size(); ++i)
+            voices.push_back({"v" + juce::String(static_cast<int>(i)), {}, leads[i], rates[i], gains[i], true, i == 0});
+        return ExportHelper::buildExportAudio(withLeads, voices, {}).audio;
+    };
+    auto whole = asking(ExportTrack::mix, {}, 48000, 2);
+    built = ExportHelper::buildExportAudio(whole, voicesOf(-3.0f, true, -6.0f, true, false), {});
+    CHECK(built.error.isEmpty() && same(built.audio, mixOf({&song.voice, &leadB}, {44100, 48000}, {-3.0f, -6.0f})));
+    CHECK(!same(built.audio, mixOf({&song.voice}, {44100}, {-3.0f}), 1.0e-3f)); // B is in it
+    built = ExportHelper::buildExportAudio(whole, voicesOf(-3.0f, true, -6.0f, false, false), {});
+    CHECK(same(built.audio, mixOf({&song.voice}, {44100}, {-3.0f})));
+    built = ExportHelper::buildExportAudio(whole, voicesOf(-3.0f, false, -6.0f, true, false), {});
+    CHECK(same(built.audio, mixOf({&leadB}, {48000}, {-6.0f})));
+    // With the reference tracks: louder than the leads alone, and the same as
+    // the leads and tracks added by the old call's rule for one voice.
+    built = ExportHelper::buildExportAudio(whole, voicesOf(-3.0f, true, -6.0f, false, false), song.references);
+    const auto oldWay = ExportHelper::buildExportAudio(whole, song.voice, song.voiceRate, -3.0f, true, song.references);
+    CHECK(same(built.audio, oldWay.audio));
+
+    // Between the locators: 0.25 s to 1.25 s.
+    auto ranged = asking(ExportTrack::voice, "a", 44100, 1);
+    ranged.range = ExportHelper::ExportRange::locators;
+    built = ExportHelper::buildExportAudio(ranged, voicesOf(0.0f, true, 0.0f, true, false), {}, 0.25, 1.25);
+    CHECK(built.audio.getNumSamples() == 44100);
+    bool matches = true, silentAfter = true;
+    for (int i = 0; i < 44100; ++i)
+    {
+        const int at = i + 11025;
+        if (at < song.voice.getNumSamples())
+            matches = matches && built.audio.getSample(0, i) == song.voice.getSample(0, at);
+        else
+            silentAfter = silentAfter && built.audio.getSample(0, i) == 0.0f;
+    }
+    CHECK(matches && silentAfter);
+    // Before the start of a track: silence there too.
+    const auto early = ExportHelper::cutRange(song.voice, 44100, -0.5, 0.5);
+    CHECK(early.getNumSamples() == 44100 && early.getSample(0, 1000) == 0.0f &&
+          early.getSample(0, 22050 + 100) == song.voice.getSample(0, 100));
+    // The whole between the locators: as long as the range at the rate asked.
+    auto wholeRanged = whole;
+    wholeRanged.range = ExportHelper::ExportRange::locators;
+    built = ExportHelper::buildExportAudio(wholeRanged, voicesOf(0.0f, true, 0.0f, true, false), song.references,
+                                           0.25, 1.25);
+    CHECK(built.error.isEmpty() && built.audio.getNumSamples() == 48000);
+    // The whole project: as with no range at all.
+    auto wholeAgain = asking(ExportTrack::voice, "a", 44100, 1);
+    CHECK(same(ExportHelper::buildExportAudio(wholeAgain, voicesOf(0.0f, true, 0.0f, true, false), {}, 0.25, 1.25).audio,
+               ExportHelper::buildExportAudio(wholeAgain, song.voice, song.voiceRate, 0.0f, true, {}).audio));
+    // Locators not set (right not after left): the whole.
+    built = ExportHelper::buildExportAudio(ranged, voicesOf(0.0f, true, 0.0f, true, false), {}, 1.0, 1.0);
+    CHECK(built.audio.getNumSamples() == song.voice.getNumSamples());
+
+    // The name offered: another lead's beside the project's, by its name.
+    const auto file = scratch().getChildFile("Song v3.pitchnet");
+    const std::vector<ExportHelper::ExportLead> leads{{"a", "Lead A", true}, {"b", "Lead B/2", false}};
+    auto named = asking(ExportTrack::voice, "b");
+    const auto offered = ExportHelper::exportFileFor(file, named, {}, leads);
+    CHECK(offered.getFileName().startsWith("Song v3_Lead B") && offered.hasFileExtension("wav") &&
+          !offered.getFileNameWithoutExtension().containsAnyOf("/:"));
+    named.trackId = "a";
+    CHECK(ExportHelper::exportFileFor(file, named, {}, leads) == file.withFileExtension("wav"));
+    named.trackId.clear();
+    CHECK(ExportHelper::exportFileFor(file, named, {}, leads) == file.withFileExtension("wav"));
+
+    // The dialog: each lead by its name (the one being edited chosen), the
+    // reference tracks, the whole; the range, its second item off until the
+    // locators are set.
+    ExportHelper::ExportChoices choices;
+    choices.leads = {{"a", "Lead A", false}, {"b", "Lead B", true}};
+    choices.references = song.references;
+    choices.offerRange = true;
+    std::optional<ExportSettings> answered;
+    auto content = ExportHelper::makeExportSettingsContent(
+        48000, choices, [&](std::optional<ExportSettings> s) { answered = s; });
+    auto* box = ExportHelper::exportTrackBox(*content);
+    auto* range = ExportHelper::exportRangeBox(*content);
+    CHECK(box != nullptr && range != nullptr);
+    CHECK(box->getNumItems() == 5 && box->getSelectedId() == 2);
+    CHECK(box->getItemText(0) == "Lead A" && box->getItemText(1) == "Lead B" && box->getItemText(2) == "Band" &&
+          box->getItemText(4) == TR("export.track_mix"));
+    CHECK(range->getNumItems() == 2 && range->getSelectedId() == 1 && !range->isItemEnabled(2));
+    const auto press = [&](juce::Component& dialog, int item)
+    {
+        answered.reset();
+        ExportHelper::exportTrackBox(dialog)->setSelectedId(item, juce::sendNotificationSync);
+        ExportHelper::exportConfirmButton(dialog)->triggerClick();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil(50);
+        return answered.value_or(ExportSettings{});
+    };
+    auto chosen = press(*content, 1);
+    CHECK(chosen.track == ExportTrack::voice && chosen.trackId == "a" &&
+          chosen.range == ExportHelper::ExportRange::whole);
+    chosen = press(*content, 3);
+    CHECK(chosen.track == ExportTrack::reference && chosen.trackId == "band");
+    chosen = press(*content, 5);
+    CHECK(chosen.track == ExportTrack::mix);
+    choices.locatorsUsable = true;
+    content = ExportHelper::makeExportSettingsContent(48000, choices,
+                                                      [&](std::optional<ExportSettings> s) { answered = s; });
+    range = ExportHelper::exportRangeBox(*content);
+    CHECK(range->isItemEnabled(2));
+    range->setSelectedId(2, juce::sendNotificationSync);
+    chosen = press(*content, 2);
+    CHECK(chosen.track == ExportTrack::voice && chosen.trackId == "b" &&
+          chosen.range == ExportHelper::ExportRange::locators);
+    // One lead and no reference tracks: no list, the range still asked.
+    ExportHelper::ExportChoices one;
+    one.leads = {{"a", "Lead A", true}};
+    one.offerRange = true;
+    content = ExportHelper::makeExportSettingsContent(48000, one);
+    CHECK(ExportHelper::exportTrackBox(*content) == nullptr && ExportHelper::exportRangeBox(*content) != nullptr);
+    // The plug-in's (no choices): as it was, no range.
+    content = ExportHelper::makeExportSettingsContent(48000, std::vector<ExportReference>{});
+    CHECK(ExportHelper::exportRangeBox(*content) == nullptr && ExportHelper::exportTrackBox(*content) == nullptr);
 }
 } // namespace
 
@@ -359,6 +530,7 @@ int main()
     theWholeIsWhatIsPlayed();
     theNameOffered();
     theDialogsList();
+    severalLeads();
     scratch().deleteRecursively();
     std::printf("ExportTests: all passed\n");
     return 0;

@@ -824,8 +824,9 @@ MainComponent::MainComponent(bool enableAudioDevice)
     workspace.setLeftPanelContent("mixer", TR("panel.tracks"), &mixerPanel);
     toolbar.setLeftPanelAvailable(true);
     // The panel's rows are the session's tracks; it begins with the one that
-    // is tuned, selected.
-    selectedTrackId = session.addTrack(SessionTrack::Kind::editable);
+    // is tuned, selected (the lead LeadTracks began with: one, not a second).
+    selectedTrackId = session.firstEditable() != nullptr ? session.firstEditable()->id
+                                                         : session.addTrack(SessionTrack::Kind::editable);
     savedSessionSnapshot = sessionSnapshot();
     connectMixerPanel();
   }
@@ -1971,6 +1972,7 @@ void MainComponent::timerCallback()
   {
     leadScriptTicks = 0;
     runLeadScript();
+    runWizardScript();
     // The A4 reference, tempo, time signature and grid are the song's: the
     // panel and the ruler set them on the lead on the canvas.
     if (!isPluginMode())
@@ -2502,9 +2504,33 @@ void MainComponent::exportFile()
     }
     return references;
   };
+  // The leads with something in them (the standalone), in the list's order.
+  const auto exportLeads = [safeThis]() {
+    std::vector<ExportHelper::ExportLead> leads;
+    if (safeThis == nullptr || safeThis->isPluginMode())
+      return leads;
+    for (const auto &[id, project] : safeThis->leadTracks.projectsWithContent())
+    {
+      const auto *track = safeThis->session.find(id);
+      leads.push_back({id,
+                       track != nullptr && track->name.isNotEmpty() ? track->name
+                                                                    : project->getFilePath().getFileNameWithoutExtension(),
+                       id == safeThis->leadTracks.activeId()});
+    }
+    return leads;
+  };
+  ExportHelper::ExportChoices choices;
+  choices.references = exportReferences();
+  choices.leads = exportLeads();
+  if (!isPluginMode())
+  {
+    const auto &locators = session.getLocators();
+    choices.offerRange = true;
+    choices.locatorsUsable = locators.set && locators.right > locators.left;
+  }
   ExportHelper::showExportSettingsDialogAsync(
       this, inputSampleRate, settingsManager->getExportSettings(),
-      [safeThis, exportReferences](std::optional<ExportHelper::ExportSettings> exportSettings)
+      [safeThis, exportReferences, exportLeads](std::optional<ExportHelper::ExportSettings> exportSettings)
       {
         if (safeThis == nullptr || !exportSettings.has_value())
           return;
@@ -2526,30 +2552,52 @@ void MainComponent::exportFile()
           if (file.getFileExtension().isEmpty())
             file = file.withFileExtension(extension);
 
-          // The recording at its own rate with the edits in (spec Q5), so
-          // exporting at the recording's rate converts nothing unedited.
-          // (Not needed for a reference track alone.)
-          juce::AudioBuffer<float> sourceBuffer;
-          int sourceRate = 0;
-          if (exportSettings->track != ExportHelper::ExportTrack::reference)
-          {
-            auto playback = sourceaudio::build(activeProject->getAudioData());
-            sourceBuffer = std::move(playback.audio);
-            sourceRate = playback.sampleRate;
-          }
+          // Each lead asked for: its recording at its own rate with the
+          // edits in (spec Q5), so exporting at the recording's rate
+          // converts nothing unedited - the one asked for alone, or every
+          // lead for the whole (none for a reference track alone).
+          std::vector<std::unique_ptr<juce::AudioBuffer<float>>> voiceBuffers;
+          std::vector<ExportHelper::ExportVoice> voices;
+          const auto addVoice = [&](const juce::String &id, const Project &project, bool active) {
+            ExportHelper::ExportVoice voice;
+            voice.id = id;
+            voice.active = active;
+            const auto *track = safeThis->isPluginMode() || id.isEmpty() ? nullptr : safeThis->session.find(id);
+            voice.gainDb = track != nullptr ? track->gainDb : 0.0f;
+            voice.heard = track == nullptr || safeThis->session.isAudible(*track);
+            const bool wanted =
+                exportSettings->track == ExportHelper::ExportTrack::mix ||
+                (exportSettings->track == ExportHelper::ExportTrack::voice &&
+                 (exportSettings->trackId.isEmpty() ? active : exportSettings->trackId == id));
+            if (wanted)
+            {
+              auto playback = sourceaudio::build(project.getAudioData());
+              voiceBuffers.push_back(std::make_unique<juce::AudioBuffer<float>>(std::move(playback.audio)));
+              voice.audio = voiceBuffers.back().get();
+              voice.rate = playback.sampleRate;
+            }
+            voices.push_back(std::move(voice));
+          };
+          const auto leads = safeThis->isPluginMode()
+                                 ? std::vector<std::pair<juce::String, const Project *>>{}
+                                 : safeThis->leadTracks.projectsWithContent();
+          if (leads.empty())
+            addVoice(safeThis->isPluginMode() ? juce::String() : safeThis->leadTracks.activeId(), *activeProject, true);
+          for (const auto &[id, project] : leads)
+            addVoice(id, *project, id == safeThis->leadTracks.activeId());
           // The reference tracks and every fader, mute and solo, as they are
           // now: for one track alone or the whole.
           const auto references = exportReferences();
-          const auto *voiceTrack = safeThis->isPluginMode() ? nullptr : safeThis->session.find(safeThis->leadTracks.activeId());
-          const float voiceDb = voiceTrack != nullptr ? voiceTrack->gainDb : 0.0f;
-          const bool voiceHeard = voiceTrack == nullptr || safeThis->session.isAudible(*voiceTrack);
+          const auto &locators = safeThis->session.getLocators();
+          const double rangeStart = safeThis->isPluginMode() ? 0.0 : locators.left;
+          const double rangeEnd = safeThis->isPluginMode() ? 0.0 : locators.right;
 
           safeThis->toolbar.showProgress(TR("progress.exporting_audio"));
           safeThis->toolbar.setProgress(-1.0f);
           safeThis->toolbar.setEnabled(false);
 
           std::thread([safeThis, settings = *exportSettings, file = std::move(file),
-                       sourceBuffer = std::move(sourceBuffer), sourceRate, references, voiceDb, voiceHeard]() mutable
+                       voiceBuffers = std::move(voiceBuffers), voices, references, rangeStart, rangeEnd]() mutable
                       {
             juce::String error;
             bool success = false;
@@ -2558,8 +2606,7 @@ void MainComponent::exportFile()
             do {
               // The track asked for, at the channels and rate asked for
               // (ExportHelper::buildExportAudio).
-              auto built = ExportHelper::buildExportAudio(settings, sourceBuffer, sourceRate,
-                                                          voiceDb, voiceHeard, references);
+              auto built = ExportHelper::buildExportAudio(settings, voices, references, rangeStart, rangeEnd);
               if (built.error.isNotEmpty())
               {
                 error = built.error;
@@ -2652,7 +2699,7 @@ void MainComponent::exportFile()
             // and filename consistently across native platform backends.
             // A reference track and the whole go under their own names, not
             // offered over the voice's export.
-            defaultFile = ExportHelper::exportFileFor(defaultFile, *exportSettings, exportReferences());
+            defaultFile = ExportHelper::exportFileFor(defaultFile, *exportSettings, exportReferences(), exportLeads());
           }
         }
 
@@ -2675,7 +2722,7 @@ void MainComponent::exportFile()
                 return;
               performExport(file); });
       },
-      exportReferences());
+      choices);
 }
 
 void MainComponent::exportMidiFile()

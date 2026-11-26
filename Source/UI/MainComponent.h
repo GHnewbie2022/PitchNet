@@ -598,6 +598,13 @@ private:
   // (1 is the first) is clicked in the list, by the road a click takes; the
   // file is emptied once read. A covered window's rows cannot be clicked.
   void runLeadScript();
+  // Test switch PITCHNET_WIZARD_SCRIPT=<file>: the wizard's buttons pressed
+  // by name, a line at a time, through the callbacks the buttons call - a
+  // covered window's overlay (drawn 1.3 times its size) cannot be clicked.
+  // Lines: "count N", "choose N" (lead N's Choose…), "backing", "aligned",
+  // "start", "confirm", "manual", "cancel". A line waits while the wizard
+  // is not showing or something loads; the file keeps what is left.
+  void runWizardScript();
   int leadScriptTicks = 0;
   void adoptSessionForShownProject();
   void resetSessionForNewLoad();
@@ -645,9 +652,12 @@ private:
   void dismissStartScreens(); // a file is being opened by another road
   void closeWizard(bool cancelled);
   void showWizardPage(wizard::Page page, const juce::String &message = {});
-  void wizardChooseFile(bool forVoice);
-  void wizardTakeFile(const juce::File &file, bool forVoice);
+  void wizardChooseFile(int voiceIndex); // -1: the accompaniment
+  void wizardTakeFile(const juce::File &file, int voiceIndex);
   void wizardStart();
+  void wizardLoadVoice(size_t index, int generation);
+  void wizardNameVoices();
+  std::vector<const Project *> wizardLeadProjects() const;
   void wizardLinkBacking();
   void wizardAnalyse();
   void wizardShowKeys(const keyfinder::Chroma &chroma);
@@ -674,6 +684,7 @@ private:
   double wizardAroundMidi = 64.0;    // the voice's average pitch: the scale's octave
   bool wizardSounding = false;
   int wizardGeneration = 0; // an answer for a wizard that was closed is dropped
+  std::vector<juce::String> wizardVoiceIds; // a new project's leads, one a recording
   // Once, when loadAudioFile has shown its project (true) or given up.
   std::function<void(bool)> afterAudioLoaded;
 

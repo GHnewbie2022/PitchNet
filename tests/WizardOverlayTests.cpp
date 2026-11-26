@@ -98,13 +98,13 @@ void theFilesOfANewProject()
     int started = 0, cancelled = 0, voiceAsked = 0, backingAsked = 0;
     overlay.onStart = [&] { ++started; };
     overlay.onCancel = [&] { ++cancelled; };
-    overlay.onChooseVoice = [&] { ++voiceAsked; };
+    overlay.onChooseVoice = [&](int index) { voiceAsked += index == 0 ? 1 : 100; };
     overlay.onChooseBacking = [&] { ++backingAsked; };
     // As the window does.
-    overlay.onFileDropped = [&](const juce::File& file, bool forVoice)
+    overlay.onFileDropped = [&](const juce::File& file, int voice)
     {
-        if (forVoice)
-            model.setVoice(file);
+        if (voice >= 0)
+            model.setVoice(voice, file);
         else
             model.setBacking(file);
         overlay.refresh();
@@ -128,11 +128,11 @@ void theFilesOfANewProject()
     // voice's row is the first one empty.
     const auto voice = tempFile("voice.wav"), backing = tempFile("backing.wav"),
                other = tempFile("other.wav");
-    CHECK(overlay.takeDroppedFile(backing, overlay.rowBounds(false).getCentre()));
-    CHECK(model.backing == backing && model.voice == juce::File{});
+    CHECK(overlay.takeDroppedFile(backing, overlay.backingRowBounds().getCentre()));
+    CHECK(model.backing == backing && model.voices[0] == juce::File{});
     // Dropped beside the rows: the first one empty.
     CHECK(overlay.takeDroppedFile(voice, overlay.cardBounds().getBottomLeft().translated(8, -8)));
-    CHECK(model.voice == voice);
+    CHECK(model.voices[0] == voice);
     CHECK(!overlay.startButton().isEnabled()); // the tick is missing
     CHECK(overlay.alignedSwitch().isEnabled());
 
@@ -144,7 +144,7 @@ void theFilesOfANewProject()
     CHECK(started == 1);
 
     // Another accompaniment has not been said to be aligned.
-    CHECK(overlay.takeDroppedFile(other, overlay.rowBounds(false).getCentre()));
+    CHECK(overlay.takeDroppedFile(other, overlay.backingRowBounds().getCentre()));
     CHECK(model.backing == other && !model.aligned);
     CHECK(!overlay.startButton().isEnabled() && !overlay.alignedSwitch().getToggleState());
 
@@ -165,6 +165,107 @@ void theFilesOfANewProject()
     CHECK(overlay.keyPressed(juce::KeyPress(juce::KeyPress::escapeKey)) && cancelled == 2); // it waits
 }
 
+// Several leads (multi-lead plan, stage 8): − and ＋ ask for a count; a row
+// each; more than kVoiceRowsShown scroll and the card grows no more; a file
+// dropped on a lead's row is that lead's; an open project's leads are named.
+void severalLeadsOnTheFilesPage()
+{
+    auto model = wizard::Model::fresh();
+    WizardOverlay overlay(model);
+    overlay.setSize(1280, 800);
+    overlay.setVisible(true);
+    std::vector<int> asked, chosen;
+    // As the window wires it.
+    overlay.onVoiceCount = [&](int count)
+    {
+        asked.push_back(count);
+        model.setVoiceCount(count);
+        overlay.refresh();
+    };
+    overlay.onChooseVoice = [&](int index) { chosen.push_back(index); };
+    int dropped = -2;
+    overlay.onFileDropped = [&](const juce::File& file, int voice)
+    {
+        dropped = voice;
+        if (voice >= 0)
+            model.setVoice(voice, file);
+        else
+            model.setBacking(file);
+        overlay.refresh();
+    };
+    overlay.refresh();
+    const int oneHigh = overlay.cardBounds().getHeight();
+    CHECK(overlay.fewerVoicesButton().isVisible() && !overlay.fewerVoicesButton().isEnabled());
+    CHECK(overlay.voiceRowBounds(1).isEmpty());
+    overlay.moreVoicesButton().triggerClick();
+    pump();
+    CHECK(asked.size() == 1 && asked[0] == 2 && model.voiceCount() == 2);
+    CHECK(!overlay.voiceRowBounds(1).isEmpty() && overlay.voiceRowBounds(1).getY() > overlay.voiceRowBounds(0).getY());
+    CHECK(overlay.backingRowBounds().getY() >= overlay.voiceRowBounds(1).getBottom());
+    CHECK(overlay.cardBounds().getHeight() > oneHigh && overlay.fewerVoicesButton().isEnabled());
+    CHECK(overlay.chooseVoiceButton(1).isVisible());
+    overlay.chooseVoiceButton(1).triggerClick();
+    pump();
+    CHECK(chosen.size() == 1 && chosen[0] == 1);
+    // Dropped on lead 2's row: lead 2's, though lead 1 has none.
+    CHECK(overlay.takeDroppedFile(tempFile("second.wav"), overlay.voiceRowBounds(1).getCentre()));
+    CHECK(dropped == 1 && model.voices[1] == tempFile("second.wav") && model.voices[0] == juce::File{});
+    // Beside the rows: the first lead with none.
+    CHECK(overlay.takeDroppedFile(tempFile("first.wav"), overlay.cardBounds().getBottomLeft().translated(8, -8)));
+    CHECK(dropped == 0 && model.voices[0] == tempFile("first.wav"));
+    // Every lead has one: beside the rows is the accompaniment.
+    CHECK(overlay.takeDroppedFile(tempFile("band.wav"), overlay.cardBounds().getBottomLeft().translated(8, -8)));
+    CHECK(dropped == -1 && model.backing == tempFile("band.wav"));
+    overlay.fewerVoicesButton().triggerClick();
+    pump();
+    CHECK(asked.back() == 1 && model.voiceCount() == 1 && overlay.cardBounds().getHeight() == oneHigh);
+
+    // 6 rows, then 8: the card as high as for 6, a scroll bar, the last two
+    // scrolled to.
+    model.setVoiceCount(WizardOverlay::kVoiceRowsShown);
+    overlay.refresh();
+    const int sixHigh = overlay.cardBounds().getHeight();
+    CHECK(!overlay.voiceScrollBar().isVisible());
+    model.setVoiceCount(8);
+    overlay.refresh();
+    CHECK(overlay.cardBounds().getHeight() == sixHigh && overlay.voiceScrollBar().isVisible());
+    CHECK(sixHigh <= 528); // the window's largest wizard card (kWizardCardSize)
+    CHECK(overlay.voiceRowBounds(7).isEmpty() && !overlay.voiceRowBounds(5).isEmpty());
+    overlay.scrollVoicesTo(10); // held to the leads
+    CHECK(overlay.firstVoiceShown() == 2);
+    CHECK(!overlay.voiceRowBounds(7).isEmpty() && overlay.voiceRowBounds(1).isEmpty());
+    CHECK(overlay.voiceRowBounds(2).getY() == overlay.voicesBounds().getY());
+    overlay.chooseVoiceButton(7).triggerClick();
+    pump();
+    CHECK(chosen.back() == 7);
+    CHECK(overlay.takeDroppedFile(tempFile("eighth.wav"), overlay.voiceRowBounds(7).getCentre()));
+    CHECK(dropped == 7 && model.voices[7] == tempFile("eighth.wav"));
+    // The wheel over the list scrolls it.
+    const auto at = overlay.voiceRowBounds(4).getCentre().toFloat();
+    const juce::MouseEvent wheel(juce::Desktop::getInstance().getMainMouseSource(), at, {}, 1.0f, 0.0f, 0.0f, 0.0f,
+                                 0.0f, &overlay, &overlay, juce::Time::getCurrentTime(), at,
+                                 juce::Time::getCurrentTime(), 1, false);
+    juce::MouseWheelDetails up{};
+    up.deltaY = 0.5f;
+    overlay.mouseWheelMove(wheel, up);
+    CHECK(overlay.firstVoiceShown() == 1);
+    // Fewer again: scrolled back within them.
+    model.setVoiceCount(3);
+    overlay.refresh();
+    CHECK(overlay.firstVoiceShown() == 0 && !overlay.voiceScrollBar().isVisible());
+
+    // An open project: its leads by name, no count, no "Choose…".
+    wizard::Model open;
+    open.existingProject = true;
+    open.existingVoiceNames = {"Lead A", "Lead B"};
+    WizardOverlay shown(open);
+    shown.setSize(1280, 800);
+    shown.setVisible(true);
+    shown.refresh();
+    CHECK(!shown.fewerVoicesButton().isVisible() && !shown.moreVoicesButton().isVisible());
+    CHECK(!shown.voiceRowBounds(1).isEmpty() && !shown.chooseVoiceButton(1).isVisible());
+}
+
 // An open project: its recording is the voice, an accompaniment is optional.
 void theFilesOfAnOpenProject()
 {
@@ -173,16 +274,16 @@ void theFilesOfAnOpenProject()
     WizardOverlay overlay(model);
     overlay.setSize(1280, 800);
     overlay.setVisible(true);
-    overlay.onFileDropped = [&](const juce::File& file, bool forVoice)
+    overlay.onFileDropped = [&](const juce::File& file, int voice)
     {
-        CHECK(!forVoice); // there is no voice to choose
+        CHECK(voice < 0); // there is no voice to choose
         model.setBacking(file);
         overlay.refresh();
     };
     overlay.refresh();
     CHECK(!overlay.chooseVoiceButton().isVisible());
     CHECK(overlay.startButton().isEnabled()); // by the voice alone
-    CHECK(overlay.takeDroppedFile(tempFile("backing.wav"), overlay.rowBounds(true).getCentre()));
+    CHECK(overlay.takeDroppedFile(tempFile("backing.wav"), overlay.voiceRowBounds(0).getCentre()));
     CHECK(model.hasBacking() && !overlay.startButton().isEnabled()); // now the tick is asked
 }
 
@@ -225,7 +326,7 @@ void theReferenceTracksOnTheFilesPage()
             model.chooseReference(id);
         overlay.refresh();
     };
-    overlay.onFileDropped = [&](const juce::File& file, bool)
+    overlay.onFileDropped = [&](const juce::File& file, int)
     {
         model.setBacking(file);
         overlay.refresh();
@@ -237,7 +338,7 @@ void theReferenceTracksOnTheFilesPage()
     CHECK(list.getItemText(0) == "band" && list.getItemText(1) == "Demo" && list.getItemText(2) == TR("wizard.no_backing"));
     CHECK(list.getSelectedId() == 1 && overlay.alignedSwitch().getToggleState() && overlay.startButton().isEnabled());
     // Where the file's name was, beside "Choose…".
-    CHECK(overlay.rowBounds(false).contains(list.getBounds()) &&
+    CHECK(overlay.backingRowBounds().contains(list.getBounds()) &&
           list.getRight() < overlay.chooseBackingButton().getX());
     CHECK(said.empty()); // showing it says nothing
 
@@ -254,13 +355,13 @@ void theReferenceTracksOnTheFilesPage()
     CHECK(said.size() == 3 && said[2] == band && overlay.startButton().isEnabled());
 
     // A file of the user's own (dropped, or from "Choose…"): listed last, selected; the tracks stay to go back to.
-    CHECK(overlay.takeDroppedFile(tempFile("another.wav"), overlay.rowBounds(false).getCentre()));
+    CHECK(overlay.takeDroppedFile(tempFile("another.wav"), overlay.backingRowBounds().getCentre()));
     CHECK(list.getNumItems() == 4 && list.getSelectedId() == 4 && list.getItemText(3) == "another.wav");
     CHECK(model.backingTrackId.isEmpty() && !overlay.startButton().isEnabled());
     list.setSelectedId(2, juce::sendNotificationSync);
     CHECK(list.getNumItems() == 3 && model.backingTrackId == demo);
     // A file that one of the tracks already is, is that track.
-    CHECK(overlay.takeDroppedFile(tempFile("band.wav"), overlay.rowBounds(false).getCentre()));
+    CHECK(overlay.takeDroppedFile(tempFile("band.wav"), overlay.backingRowBounds().getCentre()));
     CHECK(list.getNumItems() == 3 && list.getSelectedId() == 1 && model.backingTrackId == band);
 
     // Off the files page the list is gone.
@@ -460,6 +561,7 @@ int main()
     juce::ScopedJuceInitialiser_GUI juce;
     theWelcomeScreen();
     theFilesOfANewProject();
+    severalLeadsOnTheFilesPage();
     theFilesOfAnOpenProject();
     theReferenceTracksOnTheFilesPage();
     theKeyCheck();

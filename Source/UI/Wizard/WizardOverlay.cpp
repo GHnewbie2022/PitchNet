@@ -15,16 +15,38 @@ constexpr int kRowLabelWidth = 124; // "Accompaniment"
 constexpr int kChooseWidth = 92;
 constexpr int kCardsHeight = 104;
 constexpr int kWaitHeight = 90;
+constexpr int kCountWidth = 44;      // the number between − and ＋
+constexpr int kStepWidth = 34;       // − and ＋
+constexpr int kScrollWidth = 8;
 } // namespace
 
 WizardOverlay::WizardOverlay(wizard::Model& modelToShow) : model(modelToShow)
 {
     setWantsKeyboardFocus(true);
-    chooseVoice.onClick = [this]
+    for (int row = 0; row < kVoiceRowsShown; ++row)
     {
-        if (onChooseVoice)
-            onChooseVoice();
+        auto* button = chooseVoices.add(new wizardui::PillButton());
+        button->onClick = [this, row]
+        {
+            if (onChooseVoice)
+                onChooseVoice(firstVoice + row);
+        };
+        addChildComponent(button);
+    }
+    fewerVoices.setButtonText(juce::String::fromUTF8("\u2212"));
+    moreVoices.setButtonText("+");
+    fewerVoices.onClick = [this]
+    {
+        if (onVoiceCount && model.voiceCount() > 1)
+            onVoiceCount(model.voiceCount() - 1);
     };
+    moreVoices.onClick = [this]
+    {
+        if (onVoiceCount)
+            onVoiceCount(model.voiceCount() + 1);
+    };
+    voiceScroll.setAutoHide(false);
+    voiceScroll.addListener(this);
     chooseBacking.onClick = [this]
     {
         if (onChooseBacking)
@@ -66,9 +88,9 @@ WizardOverlay::WizardOverlay(wizard::Model& modelToShow) : model(modelToShow)
     };
     automatic.setEnabled(false); // the rules are not written yet
     keyCheck.setModel(&model);
-    for (auto* child : std::initializer_list<juce::Component*>{&chooseVoice, &chooseBacking, &cancel, &start,
-                                                               &alignedToggle, &referenceBox, &keyCheck, &manual,
-                                                               &automatic})
+    for (auto* child : std::initializer_list<juce::Component*>{&fewerVoices, &moreVoices, &voiceScroll,
+                                                               &chooseBacking, &cancel, &start, &alignedToggle,
+                                                               &referenceBox, &keyCheck, &manual, &automatic})
         addChildComponent(child);
     refreshLocalisedText();
 }
@@ -77,7 +99,8 @@ WizardOverlay::~WizardOverlay() { stopTimer(); }
 
 void WizardOverlay::refreshLocalisedText()
 {
-    chooseVoice.setButtonText(TR("wizard.choose"));
+    for (auto* button : chooseVoices)
+        button->setButtonText(TR("wizard.choose"));
     chooseBacking.setButtonText(TR("wizard.choose"));
     cancel.setButtonText(TR("dialog.cancel"));
     start.setButtonText(TR("wizard.start"));
@@ -92,8 +115,9 @@ int WizardOverlay::cardHeight() const
     switch (model.page)
     {
     case wizard::Page::files:
-        return kPad + kTitleHeight + kHintHeight + kGap + kRowHeight * 2 + kGap + kTickHeight +
-               kMessageHeight + kGap + kFooterHeight + kPad;
+        return kPad + kTitleHeight + kHintHeight + kGap + (asksCount() ? kRowHeight : 0) +
+               kRowHeight * (voiceRowsShown() + 1) + kGap + kTickHeight + kMessageHeight + kGap + kFooterHeight +
+               kPad;
     case wizard::Page::analysing:
         return kPad + kWaitHeight + kPad;
     case wizard::Page::keyCheck:
@@ -104,16 +128,77 @@ int WizardOverlay::cardHeight() const
     return 200;
 }
 
-juce::Rectangle<int> WizardOverlay::voiceRow() const
+int WizardOverlay::voiceRows() const
+{
+    return model.existingProject ? std::max(1, static_cast<int>(model.existingVoiceNames.size()))
+                                 : model.voiceCount();
+}
+
+juce::Rectangle<int> WizardOverlay::filesTop() const
 {
     auto area = card.reduced(kPad);
     area.removeFromTop(kTitleHeight + kHintHeight + kGap);
-    return area.removeFromTop(kRowHeight);
+    return area;
+}
+
+juce::Rectangle<int> WizardOverlay::countRow() const
+{
+    return asksCount() ? filesTop().removeFromTop(kRowHeight) : juce::Rectangle<int>();
+}
+
+juce::Rectangle<int> WizardOverlay::voicesArea() const
+{
+    auto area = filesTop();
+    if (asksCount())
+        area.removeFromTop(kRowHeight);
+    return area.removeFromTop(kRowHeight * voiceRowsShown());
+}
+
+juce::Rectangle<int> WizardOverlay::voiceRow(int index) const
+{
+    const int row = index - firstVoice;
+    if (index < 0 || index >= voiceRows() || row < 0 || row >= voiceRowsShown())
+        return {};
+    auto area = voicesArea();
+    if (voiceRows() > kVoiceRowsShown)
+        area.removeFromRight(kScrollWidth + 4);
+    return area.withHeight(kRowHeight).translated(0, row * kRowHeight);
 }
 
 juce::Rectangle<int> WizardOverlay::backingRow() const
 {
-    return voiceRow().translated(0, kRowHeight);
+    const auto voices = voicesArea();
+    return voices.withY(voices.getBottom()).withHeight(kRowHeight);
+}
+
+juce::Button& WizardOverlay::chooseVoiceButton(int index)
+{
+    return *chooseVoices[juce::jlimit(0, kVoiceRowsShown - 1, index - firstVoice)];
+}
+
+void WizardOverlay::scrollVoicesTo(int first)
+{
+    first = juce::jlimit(0, std::max(0, voiceRows() - kVoiceRowsShown), first);
+    if (first == firstVoice)
+        return;
+    firstVoice = first;
+    refresh();
+}
+
+void WizardOverlay::scrollBarMoved(juce::ScrollBar*, double newRangeStart)
+{
+    scrollVoicesTo(static_cast<int>(std::lround(newRangeStart)));
+}
+
+void WizardOverlay::mouseWheelMove(const juce::MouseEvent& event, const juce::MouseWheelDetails& wheel)
+{
+    if (model.page == wizard::Page::files && voiceRows() > kVoiceRowsShown &&
+        voicesArea().contains(event.getPosition()) && wheel.deltaY != 0.0f)
+    {
+        scrollVoicesTo(firstVoice + (wheel.deltaY < 0.0f ? 1 : -1));
+        return;
+    }
+    juce::Component::mouseWheelMove(event, wheel);
 }
 
 // Where the accompaniment is named: between its label and "Choose…".
@@ -129,8 +214,20 @@ void WizardOverlay::refresh()
 {
     const auto page = model.page;
     const bool files = page == wizard::Page::files;
-    // An open project's recording is the project's: nothing to choose.
-    chooseVoice.setVisible(files && !model.existingProject);
+    // An open project's leads are the project's: nothing to choose.
+    firstVoice = juce::jlimit(0, std::max(0, voiceRows() - kVoiceRowsShown), firstVoice);
+    for (int row = 0; row < kVoiceRowsShown; ++row)
+        chooseVoices[row]->setVisible(files && !model.existingProject && row < voiceRowsShown());
+    fewerVoices.setVisible(files && asksCount());
+    moreVoices.setVisible(files && asksCount());
+    fewerVoices.setEnabled(model.voiceCount() > 1);
+    const bool scrolls = files && voiceRows() > kVoiceRowsShown;
+    voiceScroll.setVisible(scrolls);
+    if (scrolls)
+    {
+        voiceScroll.setRangeLimits(0.0, voiceRows(), juce::dontSendNotification);
+        voiceScroll.setCurrentRange(firstVoice, kVoiceRowsShown, juce::dontSendNotification);
+    }
     chooseBacking.setVisible(files);
     alignedToggle.setVisible(files);
     alignedToggle.setEnabled(model.hasBacking());
@@ -195,10 +292,20 @@ void WizardOverlay::resized()
     {
     case wizard::Page::files:
     {
-        chooseVoice.setBounds(voiceRow().removeFromRight(kChooseWidth).reduced(0, 4));
+        for (int row = 0; row < kVoiceRowsShown; ++row)
+            chooseVoices[row]->setBounds(voiceRow(firstVoice + row).removeFromRight(kChooseWidth).reduced(0, 4));
+        if (asksCount())
+        {
+            auto count = countRow();
+            count.removeFromLeft(kRowLabelWidth);
+            fewerVoices.setBounds(count.removeFromLeft(kStepWidth).reduced(0, 4));
+            count.removeFromLeft(kCountWidth);
+            moreVoices.setBounds(count.removeFromLeft(kStepWidth).reduced(0, 4));
+        }
+        voiceScroll.setBounds(voicesArea().removeFromRight(kScrollWidth));
         chooseBacking.setBounds(backingRow().removeFromRight(kChooseWidth).reduced(0, 4));
         referenceBox.setBounds(backingWell());
-        area.removeFromTop(kTitleHeight + kHintHeight + kGap + kRowHeight * 2 + kGap);
+        area.setTop(backingRow().getBottom() + kGap);
         alignedToggle.setBounds(area.removeFromTop(kTickHeight).removeFromLeft(40));
         auto footer = card.reduced(kPad).removeFromBottom(kFooterHeight);
         start.setBounds(footer.removeFromRight(130));
@@ -261,13 +368,36 @@ void WizardOverlay::paint(juce::Graphics& g)
             g.setFont(AppFont::getFont(13.0f));
             g.drawText(name.isEmpty() ? empty : name, well.reduced(10, 0), juce::Justification::centredLeft, true);
         };
-        row(voiceRow(), TR("wizard.voice"),
-            model.existingProject ? voiceName : model.voice.getFileName(), TR("wizard.drop_here"),
-            !model.existingProject);
+        if (asksCount())
+        {
+            auto count = countRow();
+            g.setColour(wizardui::kText);
+            g.setFont(AppFont::getFont(14.0f));
+            g.drawFittedText(TR("wizard.voice_count"), count.removeFromLeft(kRowLabelWidth).withTrimmedRight(8),
+                             juce::Justification::centredLeft, 1, 0.8f);
+            count.removeFromLeft(kStepWidth);
+            g.setFont(AppFont::getBoldFont(15.0f));
+            g.drawText(juce::String(model.voiceCount()), count.removeFromLeft(kCountWidth),
+                       juce::Justification::centred, false);
+        }
+        const int leads = voiceRows();
+        for (int index = firstVoice; index < firstVoice + voiceRowsShown(); ++index)
+        {
+            const auto label = leads == 1 ? TR("wizard.voice")
+                                          : TR("wizard.voice_n").replace("{n}", juce::String(index + 1));
+            juce::String name;
+            if (model.existingProject)
+                name = index < static_cast<int>(model.existingVoiceNames.size())
+                           ? model.existingVoiceNames[static_cast<size_t>(index)]
+                           : juce::String();
+            else
+                name = model.voices[static_cast<size_t>(index)].getFileName();
+            row(voiceRow(index), label, name, TR("wizard.drop_here"), !model.existingProject);
+        }
         row(backingRow(), TR("wizard.backing"), model.backing.getFileName(),
             model.existingProject ? TR("wizard.no_backing") : TR("wizard.drop_here"), true,
             model.offersReferences);
-        area.removeFromTop(kGap + kRowHeight * 2 + kGap);
+        area.setTop(backingRow().getBottom() + kGap);
         auto tick = area.removeFromTop(kTickHeight);
         tick.removeFromLeft(44);
         g.setColour(model.hasBacking() ? wizardui::kText : APP_COLOR_TEXT_MUTED);
@@ -317,16 +447,14 @@ bool WizardOverlay::takeDroppedFile(const juce::File& file, juce::Point<int> pos
 {
     if (model.page != wizard::Page::files || !onFileDropped)
         return false;
-    bool forVoice = false;
-    if (!model.existingProject)
+    int voice = -1; // the accompaniment
+    if (!model.existingProject && !backingRow().contains(position))
     {
-        if (voiceRow().contains(position))
-            forVoice = true;
-        else if (backingRow().contains(position))
-            forVoice = false;
-        else
-            forVoice = model.voice == juce::File{}; // the first row that is empty
+        voice = model.firstVoiceMissing(); // the first lead with none
+        for (int index = firstVoice; index < firstVoice + voiceRowsShown(); ++index)
+            if (voiceRow(index).contains(position))
+                voice = index;
     }
-    onFileDropped(file, forVoice);
+    onFileDropped(file, voice);
     return true;
 }
