@@ -244,6 +244,9 @@ void SettingsManager::loadConfig()
           uiBrightnessPercent = juce::jlimit(
               75.0, 200.0,
               static_cast<double>(configObj->getProperty("uiBrightnessPercent")));
+        if (configObj->hasProperty("uiScalePercent"))
+          uiScalePercent = uiscale::snapped(
+              static_cast<double>(configObj->getProperty("uiScalePercent")));
         if (configObj->hasProperty("showBreathsAndSibilance"))
           showBreathsAndSibilance =
               static_cast<bool>(configObj->getProperty("showBreathsAndSibilance"));
@@ -317,6 +320,7 @@ void SettingsManager::saveConfig()
   config->setProperty("audioDeviceState", audioDeviceState);
   config->setProperty("skippedUpdateVersion", skippedUpdateVersion);
   config->setProperty("uiBrightnessPercent", uiBrightnessPercent);
+  config->setProperty("uiScalePercent", uiScalePercent);
   config->setProperty("showBreathsAndSibilance", showBreathsAndSibilance);
   config->setProperty("liveAuditionEnabled", liveAuditionEnabled);
   config->setProperty("followPlayback", followPlayback);

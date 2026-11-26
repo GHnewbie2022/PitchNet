@@ -35,6 +35,10 @@ public:
     // pushes the main view, mirroring the right-hand panel container.
     void setLeftPanelContent(const juce::String& id, const juce::String& title,
                              juce::Component* content);
+    /** The left panel's width (the plug-in's default is two thirds of the
+     *  right panel's, plus 15px). Before its content is set. */
+    void setLeftPanelWidth(int width);
+    int getLeftPanelWidth() const { return leftPanelWidth; }
     void showLeftPanel(bool show);
     /** Re-measure the left panel's content after its natural height changed. */
     void refreshLeftPanelContentHeight();

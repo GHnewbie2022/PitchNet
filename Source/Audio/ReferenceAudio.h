@@ -1,0 +1,102 @@
+#pragma once
+
+#include "../JuceHeader.h"
+
+#include <deque>
+#include <functional>
+#include <map>
+#include <memory>
+#include <vector>
+
+/**
+ * A reference track's audio, read for playback (spec section 15, the track
+ * list): the whole file, brought to the rate the device runs at, so the
+ * playback engine plays it sample for sample (AudioEngine::setLayer).
+ *
+ * A song is some 100 MB to read and a second or two to convert: neither is
+ * for the message thread. read() is what a thread calls;
+ * ReferenceAudioLoader is the thread - one, taking one file at a time.
+ */
+namespace referenceaudio
+{
+struct Loaded
+{
+    juce::AudioBuffer<float> audio; // one or two channels, at `rate`
+    int rate = 0;                   // the rate asked for (the file's own when none was)
+    // The file as it reads, whatever it was brought to.
+    int fileRate = 0;
+    int fileChannels = 0;
+    juce::int64 fileSamples = 0;
+
+    bool ok() const { return audio.getNumSamples() > 0 && rate > 0; }
+};
+
+/** `audio` at `toRate` (r8brain); as it is when the rates agree. */
+juce::AudioBuffer<float> toRate(const juce::AudioBuffer<float>& audio, int fromRate, int toRate);
+
+/**
+ * The file's first two channels, whole, at `targetRate` (0 or under: at the
+ * file's own). Not ok() for a file that is not there or is no audio. Not for
+ * the message thread on a long file.
+ */
+Loaded read(const juce::File& file, int targetRate);
+} // namespace referenceaudio
+
+/**
+ * Reads files one after another on a thread of its own and hands each back
+ * on the message thread.
+ *
+ * A request is made under a key (a track's id). Another under the same key
+ * takes the first one's place - what the first read, if it was already
+ * reading, is dropped - and cancel() drops a key's request altogether. So
+ * whoever asks hears only of the last thing asked for under each key.
+ *
+ * All of it is for the message thread except the reading itself.
+ */
+class ReferenceAudioLoader : private juce::Thread, private juce::AsyncUpdater
+{
+public:
+    using Done = std::function<void(std::shared_ptr<referenceaudio::Loaded>)>;
+
+    ReferenceAudioLoader();
+    ~ReferenceAudioLoader() override;
+
+    void request(const juce::String& key, const juce::File& file, int targetRate, Done done);
+    void cancel(const juce::String& key);
+    void cancelAll();
+
+    /** Requests not answered yet: waiting, being read, or read and not handed back. */
+    int pending() const;
+    bool isPending(const juce::String& key) const;
+
+    /**
+     * Hands back what has been read (the loader calls this itself on the
+     * message thread; public for tests, which have no message loop).
+     */
+    void deliverFinished();
+
+private:
+    struct Job
+    {
+        juce::String key;
+        juce::File file;
+        int targetRate = 0;
+        int generation = 0;
+        Done done;
+        std::shared_ptr<referenceaudio::Loaded> result;
+    };
+
+    void run() override;
+    void handleAsyncUpdate() override { deliverFinished(); }
+    bool isCurrent(const Job& job) const; // under `lock`
+
+    mutable juce::CriticalSection lock;
+    std::deque<Job> waiting;
+    std::vector<Job> finished;
+    std::map<juce::String, int> generations; // the last request made under each key
+    juce::String reading;                    // the key being read, if any
+    int readingGeneration = 0;
+    juce::WaitableEvent wake;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(ReferenceAudioLoader)
+};

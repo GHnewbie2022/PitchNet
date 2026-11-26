@@ -110,8 +110,12 @@ public:
     void setProject(Project* project);
     // The stretch of the song the playhead is in, for the key shown and
     // edited (ScaleSelectionControl::setStretch).
-    void setKeyStretch(int index, int root) { scaleSelectionButton.setStretch(index, root); }
+    void setKeyStretch(int index, int root, ScaleMode mode = ScaleMode::Major)
+    {
+        scaleSelectionButton.setStretch(index, root, mode);
+    }
     std::function<void(int stretch, int root)> onStretchRootChosen;
+    std::function<void(int stretch, ScaleMode mode)> onStretchModeChosen;
     bool isFollowPlayback() const { return followPlayback; }
     bool isLoopEnabled() const { return loopEnabled; }
 

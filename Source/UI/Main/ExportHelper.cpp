@@ -50,9 +50,25 @@ juce::AudioBuffer<float> resampleAudio(const juce::AudioBuffer<float> &input,
   return AudioResampler::resample(input, sourceRate, targetRate);
 }
 
+namespace {
+// A reference track's file, whole, as it is on disk.
+bool readWhole(const juce::File &file, juce::AudioBuffer<float> &audio, int &rate) {
+  juce::AudioFormatManager formats;
+  formats.registerBasicFormats();
+  std::unique_ptr<juce::AudioFormatReader> reader(formats.createReaderFor(file));
+  if (reader == nullptr || reader->lengthInSamples <= 0)
+    return false;
+  rate = static_cast<int>(std::lround(reader->sampleRate));
+  audio.setSize(static_cast<int>(reader->numChannels), static_cast<int>(reader->lengthInSamples));
+  reader->read(&audio, 0, audio.getNumSamples(), 0, true, true);
+  return audio.getNumSamples() > 0 && rate > 0;
+}
+} // namespace
+
 ExportAudio buildExportAudio(const ExportSettings &settings,
                              const juce::AudioBuffer<float> &voice, int voiceRate,
-                             const BackingTrack &backing, float voiceDb) {
+                             float voiceDb, bool voiceHeard,
+                             const std::vector<ExportReference> &references) {
   ExportAudio result;
   if (settings.track == ExportTrack::voice) {
     // The voice, as it was always exported: no fader on it.
@@ -61,35 +77,66 @@ ExportAudio buildExportAudio(const ExportSettings &settings,
     return result;
   }
 
-  juce::AudioBuffer<float> backingAudio;
-  int backingRate = 0;
-  {
-    juce::AudioFormatManager formats;
-    formats.registerBasicFormats();
-    std::unique_ptr<juce::AudioFormatReader> reader(formats.createReaderFor(backing.file));
-    if (reader != nullptr && reader->lengthInSamples > 0) {
-      backingRate = static_cast<int>(std::lround(reader->sampleRate));
-      backingAudio.setSize(static_cast<int>(reader->numChannels),
-                           static_cast<int>(reader->lengthInSamples));
-      reader->read(&backingAudio, 0, backingAudio.getNumSamples(), 0, true, true);
+  if (settings.track == ExportTrack::reference) {
+    // One reference track: its file, the same way.
+    for (const auto &reference : references) {
+      if (reference.id != settings.trackId)
+        continue;
+      juce::AudioBuffer<float> audio;
+      int rate = 0;
+      if (!readWhole(reference.file, audio, rate)) {
+        result.error = TR("dialog.backing_unreadable") + "\n" + reference.file.getFullPathName();
+        return result;
+      }
+      result.audio = convertChannels(audio, settings.channels);
+      result.audio = resampleAudio(result.audio, rate, settings.sampleRate);
+      return result;
     }
-  }
-  if (backingAudio.getNumSamples() <= 0) {
-    result.error = TR("dialog.backing_unreadable") + "\n" + backing.file.getFullPathName();
+    result.error = TR("export.no_such_track");
     return result;
   }
-  if (settings.track == ExportTrack::backing) {
-    result.audio = convertChannels(backingAudio, settings.channels);
-    result.audio = resampleAudio(result.audio, backingRate, settings.sampleRate);
+
+  // The whole, as it is heard: every track that plays, each at its fader.
+  std::vector<juce::AudioBuffer<float>> audio(references.size());
+  std::vector<mixdown::Track> tracks;
+  if (voiceHeard)
+    tracks.push_back({&voice, voiceRate, voiceDb});
+  for (size_t i = 0; i < references.size(); ++i) {
+    const auto &reference = references[i];
+    if (!reference.heard)
+      continue;
+    int rate = 0;
+    if (!readWhole(reference.file, audio[i], rate)) {
+      result.error = TR("dialog.backing_unreadable") + "\n" + reference.file.getFullPathName();
+      return result;
+    }
+    tracks.push_back({&audio[i], rate, reference.gainDb});
+  }
+  if (tracks.empty()) {
+    result.error = TR("export.nothing_heard");
     return result;
   }
-  // The two as they play together: each at its fader.
-  auto mixed = mixdown::mix({&voice, voiceRate, voiceDb},
-                            {&backingAudio, backingRate, backing.gainDb},
-                            settings.sampleRate, settings.channels);
+  auto mixed = mixdown::mix(tracks, settings.sampleRate, settings.channels);
   result.audio = std::move(mixed.audio);
   result.mixPeak = mixed.peak;
   return result;
+}
+
+juce::File exportFileFor(const juce::File &voiceExport, const ExportSettings &settings,
+                         const std::vector<ExportReference> &references) {
+  if (voiceExport == juce::File{})
+    return {};
+  const auto extension = getFormatExtension(settings.format);
+  if (settings.track == ExportTrack::voice)
+    return voiceExport.withFileExtension(extension);
+  juce::String suffix = "mix";
+  if (settings.track == ExportTrack::reference) {
+    suffix = "track";
+    for (const auto &reference : references)
+      if (reference.id == settings.trackId && reference.name.isNotEmpty())
+        suffix = juce::File::createLegalFileName(reference.name);
+  }
+  return voiceExport.getSiblingFile(voiceExport.getFileNameWithoutExtension() + "_" + suffix + "." + extension);
 }
 
 juce::AudioFormat *findFormatForExtension(juce::AudioFormatManager &manager,
@@ -117,14 +164,19 @@ public:
   ExportSettingsContent(int inputSampleRate,
                         const std::optional<ExportSettings> &savedSettings,
                         std::function<void(std::optional<ExportSettings>)> done,
-                        bool offerTracks)
-      : onDone(std::move(done)), tracksOffered(offerTracks) {
+                        const std::vector<ExportReference> &referenceTracks)
+      : onDone(std::move(done)), tracksOffered(!referenceTracks.empty()), references(referenceTracks) {
     setOpaque(false);
 
-    // Which track, when there is an accompaniment to choose.
-    if (tracksOffered)
-      setupCombo(trackBox, trackLabel, TR("export.track"),
-                 {TR("export.track_voice"), TR("export.track_backing"), TR("export.track_mix")}, 1);
+    // Which track, when there are reference tracks to choose from: the
+    // voice, each of them by its name, and all together.
+    if (tracksOffered) {
+      juce::StringArray items{TR("export.track_voice")};
+      for (const auto &reference : references)
+        items.add(reference.name);
+      items.add(TR("export.track_mix"));
+      setupCombo(trackBox, trackLabel, TR("export.track"), items, 1);
+    }
     // The recording's own rate, under the rate chosen: the same exports
     // without a conversion.
     addAndMakeVisible(sourceRateNote);
@@ -273,10 +325,17 @@ private:
 
   ExportSettings getSettings() const {
     ExportSettings settings;
-    if (tracksOffered)
-      settings.track = trackBox.getSelectedId() == 2   ? ExportTrack::backing
-                       : trackBox.getSelectedId() == 3 ? ExportTrack::mix
-                                                       : ExportTrack::voice;
+    if (tracksOffered) {
+      // 1 the voice, then the reference tracks in order, then the whole.
+      const int chosen = trackBox.getSelectedId();
+      const int count = static_cast<int>(references.size());
+      if (chosen == count + 2) {
+        settings.track = ExportTrack::mix;
+      } else if (chosen >= 2 && chosen <= count + 1) {
+        settings.track = ExportTrack::reference;
+        settings.trackId = references[static_cast<size_t>(chosen - 2)].id;
+      }
+    }
     switch (formatBox.getSelectedId()) {
     case 2:
       settings.format = ExportFormat::flac;
@@ -315,10 +374,13 @@ public:
   static constexpr int kSourceRateNoteHeight = 16;
   /** The dialog's height for its rows. */
   static int heightFor(bool offerTracks) { return 284 + kSourceRateNoteHeight + (offerTracks ? 38 : 0); }
+  juce::ComboBox *trackChoice() { return tracksOffered ? &trackBox : nullptr; }
+  juce::Button &confirmButton() { return exportButton; }
 
 private:
   std::function<void(std::optional<ExportSettings>)> onDone;
   bool tracksOffered = false;
+  std::vector<ExportReference> references;
   juce::Rectangle<int> cardBounds;
   juce::Label title;
   juce::Label trackLabel, formatLabel, sampleRateLabel, bitDepthLabel, channelsLabel;
@@ -327,22 +389,36 @@ private:
   juce::TextButton cancelButton, exportButton;
 };
 
-std::unique_ptr<juce::Component> makeExportSettingsContent(int inputSampleRate, bool offerTracks) {
-  auto content = std::make_unique<ExportSettingsContent>(inputSampleRate, std::nullopt,
-                                                         [](std::optional<ExportSettings>) {},
-                                                         offerTracks);
-  content->setSize(420, ExportSettingsContent::heightFor(offerTracks));
+std::unique_ptr<juce::Component> makeExportSettingsContent(
+    int inputSampleRate, const std::vector<ExportReference> &references,
+    std::function<void(std::optional<ExportSettings>)> onDone) {
+  if (!onDone)
+    onDone = [](std::optional<ExportSettings>) {};
+  auto content = std::make_unique<ExportSettingsContent>(inputSampleRate, std::nullopt, std::move(onDone),
+                                                         references);
+  content->setSize(420, ExportSettingsContent::heightFor(!references.empty()));
   return content;
+}
+
+juce::ComboBox *exportTrackBox(juce::Component &content) {
+  auto *dialog = dynamic_cast<ExportSettingsContent *>(&content);
+  return dialog != nullptr ? dialog->trackChoice() : nullptr;
+}
+
+juce::Button *exportConfirmButton(juce::Component &content) {
+  auto *dialog = dynamic_cast<ExportSettingsContent *>(&content);
+  return dialog != nullptr ? &dialog->confirmButton() : nullptr;
 }
 
 void showExportSettingsDialogAsync(
     juce::Component *parent, int inputSampleRate,
     const std::optional<ExportSettings> &savedSettings,
-    std::function<void(std::optional<ExportSettings>)> onDone, bool offerTracks) {
+    std::function<void(std::optional<ExportSettings>)> onDone,
+    const std::vector<ExportReference> &references) {
   constexpr int dialogWidth = 420;
-  const int dialogHeight = ExportSettingsContent::heightFor(offerTracks);
+  const int dialogHeight = ExportSettingsContent::heightFor(!references.empty());
   auto *content =
-      new ExportSettingsContent(inputSampleRate, savedSettings, std::move(onDone), offerTracks);
+      new ExportSettingsContent(inputSampleRate, savedSettings, std::move(onDone), references);
   content->setSize(dialogWidth, dialogHeight);
 
   juce::DialogWindow::LaunchOptions opts;

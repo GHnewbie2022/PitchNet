@@ -12,6 +12,7 @@
 #include "StyledComponents.h"
 #include "Sliders.h"
 #include "Components/MidiDragButton.h"
+#include "Components/UiScaleChoice.h"
 #include "Workspace/PanelContent.h"
 #include <optional>
 #include <vector>
@@ -36,6 +37,8 @@ public:
     void refreshLocalisedText();
 
     void setUiBrightness(double brightnessPercent);
+    /** Shows the interface size in use (100, 150 or 200), without a callback. */
+    void setUiScale(int percent);
     void setNoiseVisibility(bool show);
     void setDebugRecording(bool on);
     void setHostTimelineState(double bpm, int numerator, int denominator);
@@ -80,6 +83,7 @@ public:
     std::function<void(TimelineGridDivision)> onTimelineGridDivisionChanged;
     std::function<void(bool)> onTimelineSnapCycleChanged;
     std::function<void(bool)> onTimelineSnapWarpChanged;
+    std::function<void(int)> onUiScaleChanged;
     std::function<void(double)> onUiBrightnessChanged;
     std::function<void(bool)> onNoiseVisibilityChanged;
     std::function<void(bool)> onDebugRecordingChanged;
@@ -200,6 +204,10 @@ private:
     juce::Label brightnessLabel;
     FloatingZoomSliderLookAndFeel brightnessSliderLookAndFeel;
     juce::Slider brightnessSlider;
+    // Interface size: standalone only (the plug-in's window belongs to the host).
+    juce::Label uiScaleLabel;
+    UiScaleChoice uiScaleChoice;
+    bool uiScaleRowVisible = true;
     StyledToggleButton showBreathsAndSibilanceToggle;
     // Debug recording (DebugJournal.h): the project's journal on or off.
     StyledToggleButton debugRecordingToggle;

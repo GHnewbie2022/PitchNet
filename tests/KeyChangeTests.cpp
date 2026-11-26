@@ -6,6 +6,7 @@
 #include "../Source/UI/PianoRoll/PitchEditor.h"
 #include "../Source/Models/ProjectSerializer.h"
 #include "../Source/Undo/KeyChangeAction.h"
+#include "../Source/Undo/KeyFlagEdits.h"
 #include "../Source/Undo/LockAction.h"
 #include "../Source/Undo/PitchUndoManager.h"
 #include "../Source/Utils/PitchCurveProcessor.h"
@@ -42,17 +43,23 @@ Note *noteAt(Project &project, int startFrame)
   return nullptr;
 }
 
-BackingTrack someBacking()
+// A track file as a build before the track list wrote it: the accompaniment
+// and the voice's level beside the notes.
+juce::var withTheMixItHad(juce::var json)
 {
-  BackingTrack backing;
-  backing.file = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("伴奏 檔.wav");
-  backing.sampleRate = 48000;
-  backing.channels = 2;
-  backing.samples = 11946000;
-  backing.aligned = true;
-  backing.audible = true;
-  backing.gainDb = -9.5f;
-  return backing;
+  auto *backing = new juce::DynamicObject();
+  backing->setProperty("path", juce::File::getSpecialLocation(juce::File::tempDirectory)
+                                   .getChildFile(juce::String::fromUTF8("伴奏 檔.wav"))
+                                   .getFullPathName());
+  backing->setProperty("sampleRate", 48000);
+  backing->setProperty("channels", 2);
+  backing->setProperty("samples", static_cast<juce::int64>(11946000));
+  backing->setProperty("aligned", true);
+  backing->setProperty("audible", true);
+  backing->setProperty("gainDb", -9.5);
+  json.getDynamicObject()->setProperty("backing", juce::var(backing));
+  json.getDynamicObject()->setProperty("vocalGainDb", -3.0);
+  return json;
 }
 
 // 10. The key at a frame of the recording.
@@ -110,17 +117,28 @@ void theFile()
   fill(project);
   project.setProjectKey(8, ScaleMode::Major);
   project.setKeyChanges({{60, 9}, {90, 10}});
-  project.setBacking(someBacking());
-  project.setVocalGainDb(-3.0f);
   noteAt(project, 70)->setLocked(true);
 
   const auto text = juce::JSON::toString(ProjectSerializer::toSavedJson(project));
   Project reopened;
   CHECK(ProjectSerializer::fromJson(reopened, juce::JSON::parse(text)));
   CHECK(reopened.getKeyChanges() == project.getKeyChanges());
-  CHECK(reopened.getBacking() == project.getBacking());
-  CHECK(reopened.getBacking().file.getFileName() == juce::String::fromUTF8("伴奏 檔.wav"));
-  CHECK(reopened.getVocalGainDb() == -3.0f);
+  CHECK(!reopened.getLegacyMix().hasBacking() && reopened.getLegacyMix().vocalGainDb == 0.0f);
+
+  // A track file from before the track list (spec section 15) kept its
+  // accompaniment and the voice's level: they are read as the mix it had,
+  // for the session it is opened into - and are not written again.
+  Project older;
+  CHECK(ProjectSerializer::fromJson(
+      older, juce::JSON::parse(juce::JSON::toString(withTheMixItHad(ProjectSerializer::toSavedJson(project))))));
+  const auto &mix = older.getLegacyMix();
+  CHECK(mix.hasBacking() && mix.backingFile.getFileName() == juce::String::fromUTF8("伴奏 檔.wav"));
+  CHECK(mix.backingSampleRate == 48000 && mix.backingChannels == 2 && mix.backingSamples == 11946000);
+  CHECK(mix.backingAligned && mix.backingAudible && mix.backingGainDb == -9.5f && mix.vocalGainDb == -3.0f);
+  CHECK(older.getKeyChanges() == project.getKeyChanges());
+  const auto savedAgain = ProjectSerializer::toSavedJson(older);
+  CHECK(!savedAgain.hasProperty("backing") && !savedAgain.hasProperty("vocalGainDb"));
+  CHECK(static_cast<int>(savedAgain.getProperty("formatVersion", 0)) == 11);
   CHECK(!noteAt(reopened, 20)->isLocked() && noteAt(reopened, 70)->isLocked());
   CHECK(reopened.keyRootAt(59) == 8 && reopened.keyRootAt(60) == 9 && reopened.keyRootAt(95) == 10);
 
@@ -129,8 +147,8 @@ void theFile()
   ten.getDynamicObject()->setProperty("formatVersion", 10);
   Project fromTen;
   CHECK(ProjectSerializer::fromJson(fromTen, juce::JSON::parse(juce::JSON::toString(ten))));
-  CHECK(fromTen.getKeyChanges().empty() && !fromTen.getBacking().isSet() &&
-        fromTen.getVocalGainDb() == 0.0f);
+  CHECK(fromTen.getKeyChanges().empty() && !fromTen.getLegacyMix().hasBacking() &&
+        fromTen.getLegacyMix().vocalGainDb == 0.0f);
   for (const auto &note : fromTen.getNotes())
     CHECK(!note.isLocked());
 
@@ -140,8 +158,8 @@ void theFile()
   CHECK(!ProjectSerializer::fromJson(fromLater, ten));
 }
 
-// 12. The plug-in's state carries it too (it keeps the accompaniment with
-// the project and does nothing with it).
+// 12. The plug-in's state carries it too (the changes of key and the locks;
+// the accompaniment is the standalone's session's, and is not in it).
 void thePlugInsState()
 {
   Project project;
@@ -151,8 +169,6 @@ void thePlugInsState()
   project.getAudioData().originalWaveform.makeCopyOf(project.getAudioData().waveform);
   project.setProjectKey(8, ScaleMode::Major);
   project.setKeyChanges({{60, 9}});
-  project.setBacking(someBacking());
-  project.setVocalGainDb(2.5f);
   noteAt(project, 20)->setLocked(true);
 
   for (const auto mode : {ProjectSerializer::BinaryArchiveMode::selfContained,
@@ -163,8 +179,7 @@ void thePlugInsState()
     Project restored;
     CHECK(ProjectSerializer::fromBinaryArchive(restored, archive.getData(), archive.getSize()));
     CHECK(restored.getKeyChanges() == project.getKeyChanges());
-    CHECK(restored.getBacking() == project.getBacking());
-    CHECK(restored.getVocalGainDb() == 2.5f);
+    CHECK(!restored.getLegacyMix().hasBacking());
     CHECK(noteAt(restored, 20)->isLocked() && !noteAt(restored, 70)->isLocked());
   }
 }
@@ -243,6 +258,105 @@ void aNoteSnapsToItsOwnKey()
   // The scale a pitch snaps to (the double click, the Pitch Center macro).
   CHECK(ScaleUtils::snapMidiToScale(65.6f, ScaleMode::Major, project.keyRootFor(*inC), 440) == 65.0f);
   CHECK(ScaleUtils::snapMidiToScale(65.6f, ScaleMode::Major, project.keyRootFor(*inG), 440) == 66.0f);
+}
+
+// Each stretch has a mode of its own (2026-11-26): a song in C major that
+// passes through C mixolydian. The key at a frame is a root and a mode; a
+// note snaps to the scale of the stretch it is in; the file keeps each
+// change's mode; an edit to one stretch's mode leaves the others.
+void eachStretchItsOwnMode()
+{
+  Project project;
+  fill(project);
+  project.setProjectKey(0, ScaleMode::Major);
+  project.setKeyChanges({{60, 0, ScaleMode::Mixolydian}, {105, 0, ScaleMode::Major}});
+  CHECK(project.getKeyChanges().size() == 2); // the same tonic, another mode: a change of key
+  CHECK(project.keyRootAt(59) == 0 && project.keyModeAt(59) == ScaleMode::Major);
+  CHECK(project.keyRootAt(60) == 0 && project.keyModeAt(60) == ScaleMode::Mixolydian);
+  CHECK(project.keyModeAt(104) == ScaleMode::Mixolydian && project.keyModeAt(105) == ScaleMode::Major);
+  Note *inMajor = noteAt(project, 20);
+  Note *inMixolydian = noteAt(project, 70);
+  CHECK(project.keyModeFor(*inMajor) == ScaleMode::Major && project.keyModeFor(*inMixolydian) == ScaleMode::Mixolydian);
+  // The first stretch's mode is the project's own, whatever it is set to.
+  project.setProjectKey(0, ScaleMode::Lydian);
+  CHECK(project.keyModeAt(10) == ScaleMode::Lydian && project.keyModeAt(70) == ScaleMode::Mixolydian);
+  project.setProjectKey(0, ScaleMode::Major);
+
+  // A drag that snaps to the scale: from A (69) up 0.6 of a semitone. A# is
+  // of C mixolydian and not of C major.
+  PitchEditor editor;
+  editor.setProject(&project);
+  editor.setDragSnapMode(DragSnapMode::Scale);
+  CHECK(editor.getSnappedDragOffset(0.6f, 69.0f, inMajor) == 0.0f);
+  CHECK(editor.getSnappedDragOffset(0.6f, 69.0f, inMixolydian) == 1.0f);
+  // ...and from A up 1.6: B is of C major and not of C mixolydian.
+  CHECK(editor.getSnappedDragOffset(1.6f, 69.0f, inMajor) == 2.0f);
+  CHECK(editor.getSnappedDragOffset(1.6f, 69.0f, inMixolydian) != 2.0f);
+  // The scale a pitch snaps to (the double click, the Pitch Center macro).
+  CHECK(ScaleUtils::snapMidiToScale(69.6f, project.keyModeFor(*inMajor), project.keyRootFor(*inMajor), 440) == 69.0f);
+  CHECK(ScaleUtils::snapMidiToScale(69.6f, project.keyModeFor(*inMixolydian), project.keyRootFor(*inMixolydian),
+                                    440) == 70.0f);
+
+  // No scale is no mode for a stretch: major in its place.
+  Project loose;
+  fill(loose);
+  loose.setKeyChanges({{60, 2, ScaleMode::None}, {90, 4, ScaleMode::Chromatic}});
+  CHECK(loose.getKeyChanges()[0].mode == ScaleMode::Major && loose.getKeyChanges()[1].mode == ScaleMode::Major);
+
+  // The file: each change with its mode.
+  const auto saved = ProjectSerializer::toSavedJson(project);
+  const auto *written = saved.getProperty("keyChanges", juce::var()).getArray();
+  CHECK(written != nullptr && written->size() == 2);
+  CHECK(static_cast<int>((*written)[0].getProperty("mode", -5)) == static_cast<int>(ScaleMode::Mixolydian));
+  CHECK(static_cast<int>((*written)[1].getProperty("mode", -5)) == static_cast<int>(ScaleMode::Major));
+  Project reopened;
+  CHECK(ProjectSerializer::fromJson(reopened, juce::JSON::parse(juce::JSON::toString(saved))));
+  CHECK(reopened.getKeyChanges() == project.getKeyChanges());
+  CHECK(reopened.keyModeAt(70) == ScaleMode::Mixolydian && reopened.keyModeAt(110) == ScaleMode::Major);
+  // A file from before a change had a mode: every stretch in the project's, as it was then.
+  Project minor;
+  fill(minor);
+  minor.setProjectKey(9, ScaleMode::Minor);
+  minor.setKeyChanges({{60, 11, ScaleMode::Dorian}});
+  auto older = juce::JSON::parse(juce::JSON::toString(ProjectSerializer::toSavedJson(minor)));
+  for (auto &item : *older.getProperty("keyChanges", juce::var()).getArray())
+    item.getDynamicObject()->removeProperty("mode");
+  Project fromOlder;
+  CHECK(ProjectSerializer::fromJson(fromOlder, older));
+  CHECK(fromOlder.getKeyChanges().size() == 1 && fromOlder.getKeyChanges()[0].root == 11);
+  CHECK(fromOlder.getKeyChanges()[0].mode == ScaleMode::Minor && fromOlder.keyModeAt(70) == ScaleMode::Minor);
+
+  // One stretch's mode set (a flag's menu, the toolbar's): that stretch alone.
+  auto state = keyflags::remoded(project, 1, ScaleMode::Dorian);
+  CHECK(state.changes[0].mode == ScaleMode::Dorian && state.changes[1].mode == ScaleMode::Major);
+  CHECK(state.projectMode == ScaleMode::Major && state.changes[0].root == 0);
+  state = keyflags::remoded(project, 0, ScaleMode::Minor);
+  CHECK(state.projectMode == ScaleMode::Minor && state.changes == project.getKeyChanges());
+  CHECK(keyflags::remoded(project, 1, ScaleMode::None) == KeyState::of(project));
+  CHECK(keyflags::remoded(project, 9, ScaleMode::Dorian) == KeyState::of(project));
+  // Its root set: its mode stays.
+  state = keyflags::rekeyed(project, 1, 2);
+  CHECK(state.changes[0].root == 2 && state.changes[0].mode == ScaleMode::Mixolydian);
+  // A change added inside a stretch is in that stretch's mode.
+  state = keyflags::added(project, 80, 5);
+  CHECK(state.changes.size() == 3 && state.changes[1].sourceFrame == 80 && state.changes[1].root == 5);
+  CHECK(state.changes[1].mode == ScaleMode::Mixolydian);
+  const auto stretches = keyflags::stretches(project);
+  CHECK(stretches.size() == 3 && stretches[0].mode == ScaleMode::Major && stretches[1].mode == ScaleMode::Mixolydian);
+  CHECK(keyflags::shortKeyName(0, ScaleMode::Major) == "C" && keyflags::shortKeyName(0, ScaleMode::Mixolydian) == "C Mixo");
+  CHECK(keyflags::shortKeyName(9, ScaleMode::Minor) == "Am" && keyflags::shortKeyName(-1, ScaleMode::Major) == "-");
+
+  // In the history: one step, undone to the mode it had.
+  PitchUndoManager history;
+  const auto before = KeyState::of(project);
+  const auto after = keyflags::remoded(project, 1, ScaleMode::Dorian);
+  after.applyTo(project);
+  history.addAction(std::make_unique<KeyChangeAction>(project, before, after, "Set Key"));
+  CHECK(project.keyModeAt(70) == ScaleMode::Dorian);
+  history.undo();
+  CHECK(project.keyModeAt(70) == ScaleMode::Mixolydian && KeyState::of(project) == before);
+  history.redo();
+  CHECK(project.keyModeAt(70) == ScaleMode::Dorian && project.keyModeAt(10) == ScaleMode::Major);
 }
 
 // 16. The key in the history: one step each for a change added, moved, set
@@ -365,6 +479,7 @@ int main()
   thePlugInsState();
   aSplitAndAMerge();
   aNoteSnapsToItsOwnKey();
+  eachStretchItsOwnMode();
   theKeyInTheHistory();
   theLockInTheHistory();
   std::printf("KeyChangeTests: all passed\n");

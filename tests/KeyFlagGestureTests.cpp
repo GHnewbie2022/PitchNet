@@ -300,6 +300,66 @@ void theGridFollowsTheStretches(PianoRollComponent &roll)
   roll.setProject(nullptr);
 }
 
+// A stretch in a mode of its own (2026-11-26): its flag says so, the grid
+// shades its rows by it, and its mode is set without touching the others.
+void theModeOfAStretch(PianoRollComponent &roll)
+{
+  Project project;
+  fill(project);
+  setKey(project, {{120, 0, ScaleMode::Mixolydian}}); // C major, then C mixolydian
+  project.setScaleMode(ScaleMode::Major);            // the scale is shown
+  PitchUndoManager history;
+  show(roll, project, history);
+  roll.centerOnPitchRange(68.0f, 74.0f); // above the notes: bare rows
+
+  // The flags: "C", then "C Mixo" - wider, to hold its name.
+  auto flags = roll.keyFlags();
+  CHECK(flags.size() == 2 && flags[0].mode == ScaleMode::Major && flags[1].mode == ScaleMode::Mixolydian);
+  CHECK(flags[0].root == 0 && flags[1].root == 0);
+  CHECK(flags[1].bounds.getWidth() >= flags[0].bounds.getWidth() + 8.0f);
+  CHECK(std::abs(flags[1].x - flagX(120)) <= kPixelsPerFrame);
+
+  auto &context = roll.getInteractionContext();
+  const auto rowColour = [&](const juce::Image &image, float midi, int sourceFrame)
+  {
+    const float y = context.midiToY(midi) + roll.getPixelsPerSemitone() * 0.5f +
+                    PianoRollComponent::headerHeight - static_cast<float>(roll.getScrollY());
+    return image.getPixelAt(static_cast<int>(flagX(sourceFrame)), static_cast<int>(y));
+  };
+  // 70 is A#, 71 B, 72 C. A# is of C mixolydian and not of C major; B the
+  // other way; C is the tonic of both.
+  auto image = roll.createComponentSnapshot(roll.getLocalBounds(), true, 1.0f);
+  CHECK(rowColour(image, 70.0f, 100) != rowColour(image, 70.0f, 140));
+  CHECK(rowColour(image, 71.0f, 100) != rowColour(image, 71.0f, 140));
+  CHECK(rowColour(image, 70.0f, 100) == rowColour(image, 71.0f, 140));
+  CHECK(rowColour(image, 72.0f, 100) == rowColour(image, 72.0f, 140));
+
+  // The second stretch back in major: one shade across, and the flag its plain width.
+  CHECK(roll.setStretchMode(1, ScaleMode::Major));
+  CHECK(!roll.setStretchMode(1, ScaleMode::Major)); // the mode it has: nothing
+  CHECK(project.getKeyChanges().size() == 1 && project.getKeyChanges()[0].mode == ScaleMode::Major);
+  image = roll.createComponentSnapshot(roll.getLocalBounds(), true, 1.0f);
+  CHECK(rowColour(image, 70.0f, 100) == rowColour(image, 70.0f, 140));
+  CHECK(roll.keyFlags()[1].bounds.getWidth() == roll.keyFlags()[0].bounds.getWidth());
+
+  // The first stretch's mode is the project's own; the second keeps its.
+  CHECK(roll.setStretchMode(0, ScaleMode::Minor));
+  CHECK(project.getPreferredScaleMode() == ScaleMode::Minor && project.getKeyChanges()[0].mode == ScaleMode::Major);
+  CHECK(roll.keyFlags()[0].mode == ScaleMode::Minor);
+  CHECK(!roll.setStretchMode(1, ScaleMode::None) && !roll.setStretchMode(5, ScaleMode::Dorian));
+  // A change of key added in the first stretch starts in that stretch's mode.
+  CHECK(roll.addKeyChangeAt(60.0 * HOP_SIZE / SAMPLE_RATE + 0.001, 4));
+  CHECK(project.getKeyChanges().size() == 2 && project.getKeyChanges()[0].mode == ScaleMode::Minor);
+
+  // Three steps, back to where it began.
+  for (int i = 0; i < 3; ++i)
+    stepBack(history);
+  CHECK(!history.canUndo());
+  CHECK(project.getPreferredScaleMode() == ScaleMode::Major && project.getKeyChanges().size() == 1);
+  CHECK(project.getKeyChanges()[0].mode == ScaleMode::Mixolydian);
+  roll.setProject(nullptr);
+}
+
 // 38, 39. The lock under a note and L: the selection at once, one step; a
 // locked note is still moved by hand.
 void notesAreLocked(PianoRollComponent &roll)
@@ -377,6 +437,7 @@ int main()
     aStretchedRecording(roll);
     theMenusOfTheRuler(roll);
     theGridFollowsTheStretches(roll);
+    theModeOfAStretch(roll);
     notesAreLocked(roll);
   }
   std::printf("KeyFlagGestureTests: all passed\n");

@@ -5,7 +5,7 @@
 //   welcome   free way: the screen goes. Guided way: the wizard, for a new
 //             project. A project opened instead: the screen goes.
 //   files     a new project's recording is loaded and analysed as any other
-//             (loadAudioFile), its accompaniment linked (loadBackingAudio)
+//             (loadAudioFile), its accompaniment a reference track (SessionMixer)
 //             and marked aligned - the user's tick;
 //   analysing the accompaniment is read again, off the message thread, for
 //             its pitch classes (keyfinder::analyse); with the project's
@@ -51,19 +51,32 @@ void MainComponent::showWelcome() {
     welcomeOverlay->onWizard = [this] { showWizard(true); };
     welcomeOverlay->onOpenFile = [this] { openFile(); }; // the screen goes when a file is chosen
     welcomeOverlay->onOpenRecent = [this](const juce::File &file) { openRecentFile(file); };
+    welcomeOverlay->onClearRecent = [this] { clearRecentFiles(); };
+    welcomeOverlay->onUiScaleChanged = [this](int percent) { chooseUiScale(percent); };
   }
   welcomeOverlay->setRecentFiles(recentFiles);
-  layOutStartScreen(*welcomeOverlay);
+  welcomeOverlay->setUiScale(
+      juce::roundToInt(juce::Desktop::getInstance().getGlobalScaleFactor() * 100.0f));
+  layOutStartScreen(*welcomeOverlay, welcomeOverlay->naturalCardSize());
   welcomeOverlay->setVisible(true);
   welcomeOverlay->toFront(true);
   welcomeOverlay->grabKeyboardFocus();
 }
 
-void MainComponent::layOutStartScreen(juce::Component &overlay) {
-  // 1 at the smallest window the cards fit in; 1.6 from 1760 x 1152 up.
-  const float scale = juce::jlimit(1.0f, 1.6f,
-                                   std::min(static_cast<float>(getWidth()) / 1100.0f,
-                                            static_cast<float>(getHeight()) / 720.0f));
+// The wizard's widest and tallest card (the key check with 3 stretches shown).
+static const juce::Point<int> kWizardCardSize{660, 528};
+
+void MainComponent::layOutStartScreen(juce::Component &overlay, juce::Point<int> cardSize) {
+  // The cards are drawn 1.3 times their own size whatever the window is, so
+  // that the interface size alone decides how large they look (a card that
+  // grew to fill the window came out the same at 150 % and 200 %). Smaller
+  // only when the window cannot hold the card with a margin around it.
+  constexpr float kStartScreenScale = 1.3f;
+  constexpr float kMargin = 40.0f;
+  const float scale = juce::jlimit(
+      1.0f, kStartScreenScale,
+      std::min(static_cast<float>(getWidth()) / (static_cast<float>(cardSize.x) + kMargin),
+               static_cast<float>(getHeight()) / (static_cast<float>(cardSize.y) + kMargin)));
   overlay.setTransform(juce::AffineTransform::scale(scale));
   overlay.setBounds(0, 0, static_cast<int>(std::ceil(static_cast<float>(getWidth()) / scale)),
                     static_cast<int>(std::ceil(static_cast<float>(getHeight()) / scale)));
@@ -91,7 +104,7 @@ void MainComponent::showWizard(bool fromWelcome) {
   hideWelcome();
   const auto *project = getProject();
   const bool existing = project != nullptr && hasAnalyzedProject();
-  wizardModel = existing ? wizard::Model::forProject(*project) : wizard::Model::fresh();
+  wizardModel = existing ? wizard::Model::forSession(session) : wizard::Model::fresh();
   wizardFromWelcome = fromWelcome;
 
   if (wizardOverlay == nullptr) {
@@ -101,6 +114,15 @@ void MainComponent::showWizard(bool fromWelcome) {
     wizardOverlay->onChooseBacking = [this] { wizardChooseFile(false); };
     wizardOverlay->onFileDropped = [this](const juce::File &file, bool forVoice) {
       wizardTakeFile(file, forVoice);
+    };
+    wizardOverlay->onChooseReference = [this](const juce::String &id) {
+      // One of the session's reference tracks, or (an empty id) none.
+      if (id.isEmpty())
+        wizardModel.chooseNone();
+      else
+        wizardModel.chooseReference(id);
+      wizardOverlay->setMessage({});
+      wizardOverlay->refresh();
     };
     wizardOverlay->onAligned = [this](bool on) {
       wizardModel.aligned = on && wizardModel.hasBacking();
@@ -117,10 +139,10 @@ void MainComponent::showWizard(bool fromWelcome) {
       wizardAudition(stretch, root);
       wizardOverlay->refresh();
     };
-    keys.onMode = [this](ScaleMode mode) {
-      // The same seven notes read from another tonic: the names change, the
-      // stretches and what is chosen in them stay.
-      wizardModel.mode = mode;
+    keys.onMode = [this](int stretch, ScaleMode mode) {
+      // That stretch's seven notes read from another tonic: its name
+      // changes, what is chosen in it stays - and so do the other stretches.
+      wizardModel.setMode(stretch, mode);
       wizardOverlay->refresh();
     };
     keys.onPlayStop = [this] { wizardPlayStop(); };
@@ -159,9 +181,9 @@ void MainComponent::showWizard(bool fromWelcome) {
   wizardOverlay->setVoiceName(existing ? project->getFilePath().getFileName()
                                        : juce::String());
   // Confirmed before, and the engine has it: nothing to ask.
-  auto *engine = editorController ? editorController->getAudioEngine() : nullptr;
-  if (wizardModel.nothingToAsk() && engine != nullptr && engine->hasBacking() &&
-      loadedBackingFile == wizardModel.backing && !backingLoading && !backingMissing) {
+  const auto *linked = session.instrumental();
+  if (wizardModel.nothingToAsk() && linked != nullptr && linked->file == wizardModel.backing &&
+      sessionMixer.status(linked->id) == SessionMixer::Status::ready) {
     wizardAnalyse();
     return;
   }
@@ -173,7 +195,7 @@ void MainComponent::showWizardPage(wizard::Page page, const juce::String &messag
     return;
   wizardModel.page = page;
   wizardOverlay->setMessage(message);
-  layOutStartScreen(*wizardOverlay);
+  layOutStartScreen(*wizardOverlay, kWizardCardSize);
   wizardOverlay->setVisible(true);
   wizardOverlay->toFront(true);
   wizardOverlay->refresh();
@@ -265,6 +287,9 @@ void MainComponent::wizardStart() {
     wizardOverlay->setVoiceName(wizardModel.voice.getFileName());
     wizardLinkBacking();
   };
+  // A new project: a session of its own, whatever was open.
+  sessionAdoption = SessionAdoption::fromProject;
+  pendingSession.reset();
   loadAudioFile(wizardModel.voice);
 }
 
@@ -276,42 +301,61 @@ void MainComponent::wizardLinkBacking() {
     return;
   }
   if (!wizardModel.hasBacking()) {
-    wizardAnalyse(); // an open project, by its voice alone
+    // By its voice alone. Chosen so among the reference tracks: the session
+    // names none of them.
+    if (wizardModel.offersReferences && session.getInstrumentalId().isNotEmpty()) {
+      session.setInstrumental({});
+      refreshMixerPanel();
+    }
+    wizardAnalyse();
     return;
   }
   showWizardPage(wizard::Page::analysing);
+  // One of the session's reference tracks was chosen: it is the one the
+  // session names from here on.
+  if (wizardModel.backingTrackId.isNotEmpty() && session.find(wizardModel.backingTrackId) != nullptr)
+    session.setInstrumental(wizardModel.backingTrackId);
   // The tick on the files page is the user's word that the two start at the
-  // same place; the project keeps it with the file.
+  // same place; the session keeps it with the track.
   const auto markAligned = [this] {
-    auto *current = getProject();
-    if (current == nullptr)
-      return;
-    auto backing = current->getBacking();
-    if (!backing.aligned) {
-      backing.aligned = true;
-      backing.audible = true; // given to the wizard to be heard with the voice
-      current->setBacking(backing);
-      current->setModified(true);
-    }
+    if (const auto *track = session.instrumental())
+      if (!track->aligned) {
+        session.find(track->id)->aligned = true;
+        sessionMixer.setMuted(track->id, false); // given to the wizard to be heard with the voice
+      }
     refreshMixerPanel();
   };
-  if (project->getBacking().file == wizardModel.backing && loadedBackingFile == wizardModel.backing &&
-      engine->hasBacking() && !backingLoading) {
+  const auto *linked = session.instrumental();
+  if (linked != nullptr && linked->file == wizardModel.backing &&
+      sessionMixer.status(linked->id) == SessionMixer::Status::ready) {
     markAligned();
     wizardAnalyse();
     return;
   }
   const int generation = ++wizardGeneration;
-  loadBackingAudio(wizardModel.backing, true, [this, generation, markAligned](bool loaded) {
+  const auto whenRead = [this, generation, markAligned](bool read) {
     if (generation != wizardGeneration)
       return;
-    if (!loaded) {
+    if (!read) {
       showWizardPage(wizard::Page::files, TR("dialog.backing_unreadable"));
       return;
     }
     markAligned();
     wizardAnalyse();
-  });
+  };
+  // The accompaniment is a reference track. One of the session's, chosen on
+  // the files page, is read again if the engine does not have it. A file
+  // chosen here becomes a new track, which the session then names - but
+  // takes the place of the one it named when that one's file is not there.
+  const bool chosenTrack = linked != nullptr && wizardModel.backingTrackId == linked->id;
+  const bool takesItsPlace = linked != nullptr && wizardModel.backingTrackId.isEmpty() &&
+                             (!linked->hasFile() ||
+                              sessionMixer.status(linked->id) == SessionMixer::Status::missing);
+  if (chosenTrack || takesItsPlace)
+    sessionMixer.replaceReference(linked->id, wizardModel.backing, whenRead);
+  else
+    session.setInstrumental(sessionMixer.addReference(wizardModel.backing, whenRead));
+  refreshMixerPanel();
 }
 
 void MainComponent::wizardAnalyse() {
@@ -357,11 +401,11 @@ void MainComponent::wizardShowKeys(const keyfinder::Chroma &chroma) {
   // Confirmed before: its own key and changes of key are what is chosen to
   // begin with (the candidates are still this analysis's).
   if (project->isKeyConfirmed()) {
-    std::vector<std::pair<double, int>> spans;
+    std::vector<wizard::Model::Span> spans;
     for (const auto &stretch : keyflags::stretches(*project))
       if (stretch.root >= 0)
-        spans.push_back({stretch.startSeconds, stretch.root});
-    wizardModel.adopt(spans, project->getPreferredScaleMode());
+        spans.push_back({stretch.startSeconds, stretch.root, stretch.mode});
+    wizardModel.adopt(spans);
   }
 
   // The scale is played in the octave the voice sings in.
@@ -409,21 +453,25 @@ void MainComponent::wizardLeaveKeyCheck() {
   if (isPlaying)
     pause();
   engine->stopOverlay();
-  // Back to what the project says: both faders, the accompaniment's switch,
-  // the loop.
-  engine->setVoiceAudible(true);
+  // Back to what the session says of each track - its level, mute, solo -
+  // and the project's loop.
   if (const auto *project = getProject())
     engine->setLoopEnabled(project->getLoopRange().enabled);
-  syncMixerWithProject();
+  sessionMixer.endAudition();
+  sessionMixer.sync();
 }
 
 void MainComponent::wizardApplyMonitor() {
   auto *engine = editorController ? editorController->getAudioEngine() : nullptr;
   if (engine == nullptr || !wizardKeyCheckActive)
     return;
-  const bool hasBacking = wizardModel.getResult().hasBacking && engine->hasBacking();
-  engine->setBackingAudible(hasBacking);
-  engine->setVoiceAudible(!hasBacking || wizardVoiceToo);
+  // What the key was found from is what is heard: the accompaniment the
+  // session names, alone of the reference tracks, whatever is muted or
+  // soloed in the list; the voice with it or not.
+  const auto *linked = session.instrumental();
+  const bool hasBacking = wizardModel.getResult().hasBacking && linked != nullptr &&
+                          sessionMixer.status(linked->id) == SessionMixer::Status::ready;
+  sessionMixer.audition(hasBacking ? linked->id : juce::String(), !hasBacking || wizardVoiceToo);
 }
 
 void MainComponent::wizardPlayFrom(double seconds) {
@@ -475,14 +523,14 @@ void MainComponent::wizardAudition(int stretch, int root) {
 
   const auto &found = wizardModel.getResult();
   const double tune = found.hasBacking ? found.tuneSemitones : found.vocalOffsetSemitones;
-  // The chosen mode's own scale, from its tonic up to the octave.
+  // The scale of the mode this stretch is read in, from its tonic up to the octave.
   std::vector<int> degrees;
   for (int semitone = 0; semitone < 12; ++semitone)
-    if (ScaleUtils::isPitchClassInScale(wizardModel.mode, semitone, 0))
+    if (ScaleUtils::isPitchClassInScale(span.mode, semitone, 0))
       degrees.push_back(semitone);
   degrees.push_back(12);
   const auto tone = keyfinder::scaleTone(
-      keyfinder::scaleRootNear(wizardModel.tonicOf(root), wizardAroundMidi), tune, kToneRate,
+      keyfinder::scaleRootNear(wizard::Model::tonicOf(root, span.mode), wizardAroundMidi), tune, kToneRate,
       keyfinder::kScalePeak, degrees);
   // Started for this: the song alone for a moment, then the scale.
   const int lead = carryOn ? 0 : static_cast<int>(kAuditionLeadSeconds * kToneRate);
@@ -567,5 +615,9 @@ void MainComponent::refreshToolbarKey() {
   while (stretch < static_cast<int>(changes.size()) &&
          changes[static_cast<size_t>(stretch)].sourceFrame <= frame)
     ++stretch;
-  toolbar.setKeyStretch(stretch, stretch > 0 ? changes[static_cast<size_t>(stretch - 1)].root : 0);
+  if (stretch > 0)
+    toolbar.setKeyStretch(stretch, changes[static_cast<size_t>(stretch - 1)].root,
+                          changes[static_cast<size_t>(stretch - 1)].mode);
+  else
+    toolbar.setKeyStretch(0, 0);
 }

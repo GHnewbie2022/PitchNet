@@ -8,6 +8,8 @@ constexpr int kTitleHeight = 30;
 constexpr int kCardsHeight = 104;
 constexpr int kLinkHeight = 24;
 constexpr int kGap = 12;
+constexpr int kScaleChoiceWidth = 156, kScaleChoiceHeight = 24;
+constexpr int kClearWidth = 90;
 } // namespace
 
 WelcomeOverlay::WelcomeOverlay()
@@ -31,6 +33,19 @@ WelcomeOverlay::WelcomeOverlay()
     addAndMakeVisible(freeModeCard);
     addAndMakeVisible(guidedCard);
     addAndMakeVisible(openFileButton);
+    clearRecentButton.justification = juce::Justification::centredRight;
+    clearRecentButton.onClick = [this]
+    {
+        if (onClearRecent)
+            onClearRecent();
+    };
+    addChildComponent(clearRecentButton);
+    scaleChoice.onChosen = [this](int percent)
+    {
+        if (onUiScaleChanged)
+            onUiScaleChanged(percent);
+    };
+    addAndMakeVisible(scaleChoice);
     refreshLocalisedText();
 }
 
@@ -39,6 +54,7 @@ void WelcomeOverlay::refreshLocalisedText()
     freeModeCard.setTexts(TR("welcome.free"), TR("welcome.free_detail"));
     guidedCard.setTexts(TR("welcome.wizard"), TR("welcome.wizard_detail"));
     openFileButton.setButtonText(TR("welcome.open"));
+    clearRecentButton.setButtonText(TR("welcome.clear_recent"));
     repaint();
 }
 
@@ -67,6 +83,7 @@ void WelcomeOverlay::setRecentFiles(const juce::StringArray& paths)
         if (static_cast<int>(recentButtons.size()) >= kMaxRecent)
             break;
     }
+    clearRecentButton.setVisible(!recentButtons.empty());
     resized();
     repaint();
 }
@@ -79,11 +96,16 @@ int WelcomeOverlay::cardHeight() const
     return height;
 }
 
+juce::Point<int> WelcomeOverlay::naturalCardSize() const { return {kWidth, cardHeight()}; }
+
 void WelcomeOverlay::resized()
 {
     card = getLocalBounds().withSizeKeepingCentre(juce::jmin(kWidth, getWidth() - 40), cardHeight());
     auto area = card.reduced(kPad);
-    area.removeFromTop(kTitleHeight + kGap);
+    scaleChoice.setBounds(area.removeFromTop(kTitleHeight)
+                              .removeFromRight(kScaleChoiceWidth)
+                              .withSizeKeepingCentre(kScaleChoiceWidth, kScaleChoiceHeight));
+    area.removeFromTop(kGap);
     auto cards = area.removeFromTop(kCardsHeight);
     const int each = (cards.getWidth() - kGap) / 2;
     freeModeCard.setBounds(cards.removeFromLeft(each));
@@ -93,7 +115,9 @@ void WelcomeOverlay::resized()
     openFileButton.setBounds(area.removeFromTop(kLinkHeight));
     if (!recentButtons.empty())
     {
-        area.removeFromTop(kGap + kLinkHeight); // the "Recent" heading, painted
+        area.removeFromTop(kGap);
+        // The "Recent" heading is painted; "Clear" sits at its right end.
+        clearRecentButton.setBounds(area.removeFromTop(kLinkHeight).removeFromRight(kClearWidth));
         for (auto& button : recentButtons)
             button->setBounds(area.removeFromTop(kLinkHeight).withTrimmedLeft(12));
     }
@@ -105,14 +129,22 @@ void WelcomeOverlay::paint(juce::Graphics& g)
     auto area = card.reduced(kPad);
     g.setColour(wizardui::kText);
     g.setFont(AppFont::getBoldFont(19.0f));
-    g.drawText(TR("welcome.title"), area.removeFromTop(kTitleHeight), juce::Justification::centredLeft, true);
+    auto titleRow = area.removeFromTop(kTitleHeight);
+    {
+        // "Interface size", right-aligned against the picker.
+        auto label = titleRow.withTrimmedRight(kScaleChoiceWidth + 10);
+        g.drawText(TR("welcome.title"), titleRow, juce::Justification::centredLeft, true);
+        g.setColour(APP_COLOR_TEXT_MUTED);
+        g.setFont(AppFont::getFont(13.0f));
+        g.drawText(TR("param.ui_scale"), label, juce::Justification::centredRight, true);
+    }
     if (!recentButtons.empty())
     {
         area.removeFromTop(kGap + kCardsHeight + kGap + kLinkHeight + kGap);
         g.setColour(APP_COLOR_TEXT_MUTED);
-        g.setFont(AppFont::getFont(12.0f));
-        g.drawText(TR("menu.recent_files"), area.removeFromTop(kLinkHeight), juce::Justification::centredLeft,
-                   true);
+        g.setFont(AppFont::getFont(13.0f));
+        g.drawText(TR("menu.recent_files"), area.removeFromTop(kLinkHeight).withTrimmedRight(kClearWidth),
+                   juce::Justification::centredLeft, true);
     }
 }
 

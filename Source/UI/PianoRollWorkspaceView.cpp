@@ -452,12 +452,6 @@ void PianoRollWorkspaceView::showPitchCenterPopup()
         pianoRoll.beginInactiveMacroPreview(targets);
         for (auto& state : *states) {
           if (state.target.isValid && !state.target.isValid()) continue;
-          const auto selectedScaleMode = state.target.project->getScaleMode();
-          const auto correctionScaleMode =
-              (selectedScaleMode == ScaleMode::None ||
-               selectedScaleMode == ScaleMode::Chromatic)
-                  ? state.target.project->getPreferredScaleMode()
-                  : selectedScaleMode;
           // Pitch Center is a correction strength: 0% allows the maximum
           // possible deviation (0.5 semitones), while 100% allows none. Notes
           // already inside the remaining allowance are untouched; larger ones
@@ -481,7 +475,9 @@ void PianoRollWorkspaceView::showPitchCenterPopup()
             // compounding correction or discarding edits made between passes.
             const float sourceMidi = center.sourceMidiNote;
             const float corrected = snapToScale
-                ? ScaleUtils::snapMidiToScale(sourceMidi, correctionScaleMode,
+                // The key of the stretch the note is in: its mode, its root.
+                ? ScaleUtils::snapMidiToScale(sourceMidi,
+                                               state.target.project->keyModeFor(*center.note),
                                                state.target.project->keyRootFor(*center.note),
                                                state.target.project->getPitchReferenceHz())
                 : std::round(sourceMidi);

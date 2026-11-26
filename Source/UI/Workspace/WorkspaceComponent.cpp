@@ -211,6 +211,12 @@ void WorkspaceComponent::setLeftPanelContent(const juce::String& id,
     leftPanelId = id;
 }
 
+void WorkspaceComponent::setLeftPanelWidth(int width)
+{
+    leftPanelWidth = juce::jmax(120, width);
+    resized();
+}
+
 void WorkspaceComponent::refreshLeftPanelContentHeight()
 {
     if (auto* panel = leftPanelContainer.getPanel(leftPanelId))

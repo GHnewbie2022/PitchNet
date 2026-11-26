@@ -3,11 +3,13 @@
 #include "../../Audio/KeyFinder/KeyFinder.h"
 #include "../../Audio/WarpLayer.h"
 #include "../../Models/Project.h"
+#include "../../Models/Session.h"
 #include "../../Undo/KeyChangeAction.h"
 #include "../../Utils/Constants.h"
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -32,12 +34,20 @@ namespace wizard
 {
 enum class Page { files, analysing, keyCheck, nextStep };
 
-/** A stretch of the song in one key: the two likeliest keys, and the one chosen. */
+/**
+ * A stretch of the song in one key: the two likeliest keys, the one chosen,
+ * and the mode it is read in. The keys are sets of seven notes, each named
+ * by the root of its major scale (0 = C); the mode says which of those
+ * notes is home - C major's notes in mixolydian are G mixolydian. Each
+ * stretch has its own mode: a song in C major may pass through C mixolydian
+ * (F major's notes) and come back.
+ */
 struct Stretch
 {
     double startSeconds = 0.0, endSeconds = 0.0;
-    int first = 0, second = 0; // roots, 0 = C
-    int chosen = 0;
+    int first = 0, second = 0; // major roots, 0 = C
+    int chosen = 0;            // a major root
+    ScaleMode mode = ScaleMode::Major;
 };
 
 /** Where a mode's tonic lies above the root of the major scale of the same
@@ -67,13 +77,20 @@ inline int tonicOffset(ScaleMode mode)
 class Model
 {
 public:
-    /** The mode of the whole song (a change of key keeps it): major or
-     *  minor as the analysis finds, any other by the user's choice. The
-     *  stretches' keys below are the major roots of their seven notes; what
-     *  is shown, heard and written to the project is the mode's tonic. */
-    ScaleMode mode = ScaleMode::Major;
-    int tonicOf(int majorRoot) const { return ((majorRoot + tonicOffset(mode)) % 12 + 12) % 12; }
-    int majorRootOf(int tonic) const { return ((tonic - tonicOffset(mode)) % 12 + 12) % 12; }
+    /** A stretch's keys are the major roots of their seven notes; what is
+     *  shown, heard and written to the project is its mode's tonic. The
+     *  analysis says major or minor, for the whole song; any other mode is
+     *  the user's choice, stretch by stretch. */
+    static int tonicOf(int majorRoot, ScaleMode mode)
+    {
+        return ((majorRoot + tonicOffset(mode)) % 12 + 12) % 12;
+    }
+    static int majorRootOf(int tonic, ScaleMode mode)
+    {
+        return ((tonic - tonicOffset(mode)) % 12 + 12) % 12;
+    }
+    /** The tonic of the key a stretch is in. */
+    static int tonicOf(const Stretch& stretch) { return tonicOf(stretch.chosen, stretch.mode); }
 
     /** No change of key nearer than this to another, or to either end. */
     static constexpr double kMinStretchSeconds = 1.0;
@@ -84,27 +101,86 @@ public:
     bool aligned = false;         // the user's tick for these two files
     Page page = Page::files;
 
+    /** A reference track of the session that may be the accompaniment. */
+    struct Reference
+    {
+        juce::String id;
+        juce::String name;
+        juce::File file;
+        bool aligned = false; // said of it before
+    };
+    std::vector<Reference> references; // those that have a file, in the list's order
+    juce::String backingTrackId;       // the one of them that is the accompaniment; empty: a file chosen here, or none
+    bool offersReferences = false;     // the files page lists them to choose from
+
     static Model fresh() { return {}; }
 
-    /** For the project that is open: its accompaniment and what was said of it. */
-    static Model forProject(const Project& project)
+    /**
+     * For the project that is open: its voice is the session's editable
+     * track; its accompaniment is the reference track the session names,
+     * with what was said of that track's alignment. The reference tracks
+     * are offered to choose from when there are two or more - or one that
+     * the session does not name.
+     */
+    static Model forSession(const Session& session)
     {
         Model model;
         model.existingProject = true;
-        model.backing = project.getBacking().file;
-        model.aligned = project.getBacking().isSet() && project.getBacking().aligned;
+        for (const auto& track : session.getTracks())
+        {
+            if (track.isReference() && track.hasFile())
+                model.references.push_back({track.id,
+                                            track.name.isNotEmpty() ? track.name
+                                                                    : track.file.getFileNameWithoutExtension(),
+                                            track.file, track.aligned});
+        }
+        if (const auto* instrumental = session.instrumental(); instrumental != nullptr && instrumental->hasFile())
+            model.chooseReference(instrumental->id);
+        model.offersReferences = model.references.size() >= 2 ||
+                                 (model.references.size() == 1 && model.backingTrackId.isEmpty());
         return model;
     }
 
     void setVoice(const juce::File& file) { voice = file; }
 
-    /** Another accompaniment has not been said to be aligned. */
+    /** One of the session's reference tracks as the accompaniment: what was
+     *  said of its alignment comes with it. */
+    bool chooseReference(const juce::String& id)
+    {
+        for (const auto& reference : references)
+            if (reference.id == id)
+            {
+                backing = reference.file;
+                aligned = reference.aligned;
+                backingTrackId = id;
+                return true;
+            }
+        return false;
+    }
+
+    /** No accompaniment: the key is found from the voice alone. */
+    void chooseNone()
+    {
+        backing = juce::File{};
+        aligned = false;
+        backingTrackId.clear();
+    }
+
+    /** A file chosen here. One a reference track already is, is that track;
+     *  another has not been said to be aligned. */
     void setBacking(const juce::File& file)
     {
         if (file == backing)
             return;
+        for (const auto& reference : references)
+            if (reference.file == file)
+            {
+                chooseReference(reference.id);
+                return;
+            }
         backing = file;
         aligned = false;
+        backingTrackId.clear();
     }
 
     bool hasBacking() const { return backing != juce::File{}; }
@@ -127,10 +203,10 @@ public:
     void setResult(const keyfinder::Result& found)
     {
         result = found;
-        mode = found.minor ? ScaleMode::Minor : ScaleMode::Major;
+        const auto mode = found.minor ? ScaleMode::Minor : ScaleMode::Major;
         stretches.clear();
         for (const auto& s : found.stretches)
-            stretches.push_back({s.startSeconds, s.endSeconds, s.key, s.second, s.key});
+            stretches.push_back({s.startSeconds, s.endSeconds, s.key, s.second, s.key, mode});
     }
 
     const keyfinder::Result& getResult() const { return result; }
@@ -145,30 +221,40 @@ public:
         return static_cast<int>(stretches.size()) - 1;
     }
 
+    /** A stretch of a key confirmed before: where it starts (seconds), the
+     *  tonic and the mode. */
+    struct Span
+    {
+        double startSeconds = 0.0;
+        int root = 0;
+        ScaleMode mode = ScaleMode::Major;
+    };
+
     /**
      * The key the project was confirmed in before, in place of the
-     * analysis's own stretches: `spans` are where each stretch starts
-     * (seconds; the first from 0) and its root, in order. Each keeps the two
-     * candidates the evidence gives for its span; its own key is the one
-     * chosen. A stretch too short to stand is left out.
+     * analysis's own stretches: `spans` in order (the first from 0). Each
+     * keeps the two candidates the evidence gives for its span; its own key
+     * and mode are what is chosen. A stretch too short to stand is left out.
      */
-    void adopt(const std::vector<std::pair<double, int>>& spans, ScaleMode projectMode = ScaleMode::Major)
+    void adopt(const std::vector<Span>& spans)
     {
         if (spans.empty() || stretches.empty())
             return;
-        if (projectMode != ScaleMode::None && projectMode != ScaleMode::Chromatic)
-            mode = projectMode; // the roots given are that mode's tonics
         const double end = duration();
         std::vector<Stretch> adopted;
         for (size_t i = 0; i < spans.size(); ++i)
         {
-            const double start = i == 0 ? 0.0 : spans[i].first;
-            const double stop = i + 1 < spans.size() ? spans[i + 1].first : end;
+            const double start = i == 0 ? 0.0 : spans[i].startSeconds;
+            const double stop = i + 1 < spans.size() ? spans[i + 1].startSeconds : end;
             if (stop - start < kMinStretchSeconds)
                 continue;
             const auto like = stretches[static_cast<size_t>(stretchAt(start))];
             const auto two = candidates(start, stop, like);
-            adopted.push_back({start, stop, two.first, two.second, majorRootOf(spans[i].second)});
+            // The root given is the mode's tonic. A mode that is no scale: major.
+            const auto mode = spans[i].mode == ScaleMode::None || spans[i].mode == ScaleMode::Chromatic
+                                  ? ScaleMode::Major
+                                  : spans[i].mode;
+            adopted.push_back({start, stop, two.first, two.second, majorRootOf(spans[i].root, mode), mode});
         }
         if (!adopted.empty())
         {
@@ -184,6 +270,22 @@ public:
     {
         if (index >= 0 && index < static_cast<int>(stretches.size()))
             stretches[static_cast<size_t>(index)].chosen = (root % 12 + 12) % 12;
+    }
+
+    /** Stretch `index` read in `mode`: its seven notes stay, its tonic is
+     *  the mode's. The other stretches are not touched. */
+    void setMode(int index, ScaleMode mode)
+    {
+        if (index >= 0 && index < static_cast<int>(stretches.size()) && mode != ScaleMode::None &&
+            mode != ScaleMode::Chromatic)
+            stretches[static_cast<size_t>(index)].mode = mode;
+    }
+
+    /** Stretch `index` in the key on `tonic`, in the mode it has. */
+    void chooseTonic(int index, int tonic)
+    {
+        if (index >= 0 && index < static_cast<int>(stretches.size()))
+            choose(index, majorRootOf(tonic, stretches[static_cast<size_t>(index)].mode));
     }
 
     /**
@@ -283,9 +385,10 @@ public:
     // ---- confirming
 
     /**
-     * The key as the user left it, for `project`: the first stretch's key,
-     * always major (KeyState::confirmed), and a change of key wherever a
-     * stretch is in another key than the one before it - at the frame of the
+     * The key as the user left it, for `project`: the first stretch's key
+     * and mode (KeyState::confirmed), and a change of key wherever a
+     * stretch is in another key or mode than the one before it - each with
+     * its own tonic and mode - at the frame of the
      * recording that plays where the stretch starts on the timeline (the
      * accompaniment is on the timeline, a change of key is kept on the
      * recording: KeyChange).
@@ -295,15 +398,21 @@ public:
         std::vector<KeyChange> changes;
         for (size_t i = 1; i < stretches.size(); ++i)
         {
-            if (stretches[i].chosen == stretches[i - 1].chosen)
+            if (stretches[i].chosen == stretches[i - 1].chosen && stretches[i].mode == stretches[i - 1].mode)
                 continue;
-            const int timelineFrame = secondsToFrames(static_cast<float>(stretches[i].startSeconds));
+            // The frame nearest to where the stretch starts: a change of
+            // key read back from the project (adopt) and confirmed again
+            // lands on the frame it was on.
+            const int timelineFrame =
+                static_cast<int>(std::lround(stretches[i].startSeconds * SAMPLE_RATE / HOP_SIZE));
             changes.push_back({warp::sourceFrameAt(project.getAudioData(), timelineFrame),
-                               tonicOf(stretches[i].chosen)});
+                               tonicOf(stretches[i]), stretches[i].mode});
         }
-        return KeyState::confirmed(project, stretches.empty() ? project.getScaleRootNote()
-                                                              : tonicOf(stretches.front().chosen),
-                                   std::move(changes), mode);
+        if (stretches.empty())
+            return KeyState::confirmed(project, project.getScaleRootNote(), std::move(changes),
+                                       project.getPreferredScaleMode());
+        return KeyState::confirmed(project, tonicOf(stretches.front()), std::move(changes),
+                                   stretches.front().mode);
     }
 
 private:

@@ -1,0 +1,168 @@
+#include "SessionSerializer.h"
+
+#include <algorithm>
+
+namespace
+{
+const char* const kType = "pitchnet-session";
+
+juce::String kindName(SessionTrack::Kind kind)
+{
+    return kind == SessionTrack::Kind::editable ? "editable" : "reference";
+}
+} // namespace
+
+juce::String SessionSerializer::relativeLink(const juce::File& file, const juce::File& folder)
+{
+    if (file == juce::File{} || folder == juce::File{})
+        return {};
+    return file.getRelativePathFrom(folder).replaceCharacter('\\', '/');
+}
+
+juce::File SessionSerializer::resolve(const juce::String& relativePath, const juce::String& absolutePath,
+                                      const juce::File& folder)
+{
+    juce::File beside;
+    if (relativePath.isNotEmpty() && folder != juce::File{})
+    {
+        // A link to another volume is written as the absolute path it is.
+        beside = juce::File::isAbsolutePath(relativePath) ? juce::File(relativePath)
+                                                           : folder.getChildFile(relativePath);
+        if (beside.existsAsFile())
+            return beside;
+    }
+    if (absolutePath.isNotEmpty() && juce::File::isAbsolutePath(absolutePath))
+        return juce::File(absolutePath); // found, or where it was last known to be
+    return beside;
+}
+
+juce::var SessionSerializer::toJson(const Session& session, const juce::File& folder)
+{
+    auto* root = new juce::DynamicObject();
+    root->setProperty("type", kType);
+    root->setProperty("formatVersion", FORMAT_VERSION);
+
+    juce::Array<juce::var> list;
+    for (const auto& track : session.getTracks())
+    {
+        auto* entry = new juce::DynamicObject();
+        entry->setProperty("id", track.id);
+        entry->setProperty("kind", kindName(track.kind));
+        entry->setProperty("name", track.name);
+        entry->setProperty("path", relativeLink(track.file, folder));
+        entry->setProperty("absolutePath", track.hasFile() ? track.file.getFullPathName() : juce::String());
+        if (track.isReference())
+        {
+            entry->setProperty("sampleRate", track.sampleRate);
+            entry->setProperty("channels", track.channels);
+            entry->setProperty("samples", track.samples);
+            entry->setProperty("aligned", track.aligned);
+        }
+        entry->setProperty("gainDb", track.gainDb);
+        entry->setProperty("muted", track.muted);
+        entry->setProperty("solo", track.solo);
+        entry->setProperty("colour", track.colour);
+        list.add(juce::var(entry));
+    }
+    root->setProperty("tracks", list);
+    root->setProperty("instrumental", session.getInstrumentalId());
+    return juce::var(root);
+}
+
+bool SessionSerializer::fromJson(Session& session, const juce::var& json, const juce::File& folder)
+{
+    if (!json.isObject() || json.getProperty("type", "").toString() != kType)
+        return false;
+    const int version = static_cast<int>(json.getProperty("formatVersion", 0));
+    if (version < 1 || version > FORMAT_VERSION)
+        return false;
+    const auto* list = json.getProperty("tracks", juce::var()).getArray();
+    if (list == nullptr)
+        return false;
+
+    Session read;
+    for (const auto& saved : *list)
+    {
+        if (!saved.isObject())
+            return false;
+        const auto kind = saved.getProperty("kind", "").toString();
+        if (kind != "editable" && kind != "reference")
+            return false;
+
+        SessionTrack track;
+        track.kind = kind == "editable" ? SessionTrack::Kind::editable : SessionTrack::Kind::reference;
+        track.id = saved.getProperty("id", "").toString();
+        // An id is what everything names a track by: one missing, or met
+        // already, is given anew.
+        if (track.id.isEmpty() || read.indexOf(track.id) >= 0)
+            track.id = read.newId();
+        track.name = saved.getProperty("name", "").toString();
+        track.file = resolve(saved.getProperty("path", "").toString(),
+                             saved.getProperty("absolutePath", "").toString(), folder);
+        if (track.isReference())
+        {
+            track.sampleRate = static_cast<int>(saved.getProperty("sampleRate", 0));
+            track.channels = static_cast<int>(saved.getProperty("channels", 0));
+            track.samples = static_cast<juce::int64>(saved.getProperty("samples", 0));
+            track.aligned = static_cast<bool>(saved.getProperty("aligned", false));
+        }
+        track.gainDb = static_cast<float>(saved.getProperty(
+            "gainDb", track.isEditable() ? Session::kEditableDefaultDb : Session::kReferenceDefaultDb));
+        track.muted = static_cast<bool>(saved.getProperty("muted", false));
+        track.solo = static_cast<bool>(saved.getProperty("solo", false));
+        track.colour = juce::jlimit(1, Session::kColourCount,
+                                    static_cast<int>(saved.getProperty("colour", read.nextColour())));
+        read.tracks.push_back(std::move(track));
+    }
+    // Editable tracks first, each kind in the order it was written.
+    std::stable_partition(read.tracks.begin(), read.tracks.end(),
+                          [](const SessionTrack& track) { return track.isEditable(); });
+    read.setInstrumental(json.getProperty("instrumental", "").toString()); // one that is not there: none
+
+    read.setFile(session.getFile());
+    session = std::move(read);
+    return true;
+}
+
+bool SessionSerializer::saveToFile(const Session& session, const juce::File& file)
+{
+    const auto json = toJson(session, file.getParentDirectory());
+    return file.replaceWithText(juce::JSON::toString(json, false));
+}
+
+bool SessionSerializer::loadFromFile(Session& session, const juce::File& file)
+{
+    const auto json = juce::JSON::parse(file.loadFileAsString());
+    Session read;
+    if (!fromJson(read, json, file.getParentDirectory()))
+        return false;
+    read.setFile(file);
+    session = std::move(read);
+    return true;
+}
+
+Session SessionSerializer::fromProject(const Project& project)
+{
+    Session session;
+    // Named after the recording it tunes, as the track list shows it.
+    const auto recording = project.getFilePath();
+    const auto voiceId =
+        session.addTrack(SessionTrack::Kind::editable, project.getProjectFilePath(),
+                         recording != juce::File{} ? recording.getFileNameWithoutExtension() : juce::String());
+    const auto& mix = project.getLegacyMix();
+    session.find(voiceId)->gainDb = mix.vocalGainDb;
+
+    if (mix.hasBacking())
+    {
+        const auto id = session.addTrack(SessionTrack::Kind::reference, mix.backingFile);
+        auto* track = session.find(id);
+        track->sampleRate = mix.backingSampleRate;
+        track->channels = mix.backingChannels;
+        track->samples = mix.backingSamples;
+        track->aligned = mix.backingAligned;
+        track->gainDb = mix.backingGainDb;
+        track->muted = !mix.backingAudible;
+        session.setInstrumental(id);
+    }
+    return session;
+}

@@ -81,6 +81,11 @@ ToolbarComponent::ToolbarComponent()
         if (onStretchRootChosen)
             onStretchRootChosen(stretch, root);
     };
+    scaleSelectionButton.onStretchModeChosen = [this](int stretch, ScaleMode mode)
+    {
+        if (onStretchModeChosen)
+            onStretchModeChosen(stretch, mode);
+    };
     scaleSelectionButton.onScaleModeChanged = [this](ScaleMode mode)
     {
         if (onScaleModeChanged)

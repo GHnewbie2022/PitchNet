@@ -39,6 +39,9 @@ public:
     // The files page.
     std::function<void()> onChooseVoice, onChooseBacking, onStart, onCancel;
     std::function<void(bool)> onAligned;
+    /** One of the session's reference tracks chosen as the accompaniment
+     *  (its id), or none of them (an empty id). */
+    std::function<void(const juce::String&)> onChooseReference;
     // The last page.
     std::function<void()> onManual;
     // Asked 20 times a second while the key check shows.
@@ -58,6 +61,8 @@ public:
     juce::Button& chooseVoiceButton() { return chooseVoice; }
     juce::Button& chooseBackingButton() { return chooseBacking; }
     juce::Button& alignedSwitch() { return alignedToggle; }
+    /** The list of the session's reference tracks, shown when the model offers them. */
+    juce::ComboBox& referenceChoice() { return referenceBox; }
     juce::Button& startButton() { return start; }
     juce::Button& cancelButton() { return cancel; }
     juce::Button& manualCard() { return manual; }
@@ -78,6 +83,8 @@ private:
 
     wizardui::PillButton chooseVoice, chooseBacking, cancel, start{true};
     StyledToggleButton alignedToggle;
+    StyledComboBox referenceBox;
+    juce::Rectangle<int> backingWell() const;
     KeyCheckPage keyCheck;
     wizardui::ChoiceCard manual, automatic;
 

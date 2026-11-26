@@ -376,14 +376,16 @@ ParameterPanel::ParameterPanel()
     renderDeviceButton.addListener(this);
 
     for (auto* label : { &referenceLabel, &timelineBeatLabel,
-                         &timelineTempoLabel, &timelineGridLabel, &brightnessLabel })
+                         &timelineTempoLabel, &timelineGridLabel, &brightnessLabel,
+                         &uiScaleLabel })
     {
         addAndMakeVisible(label);
         label->setColour(juce::Label::textColourId, APP_COLOR_TEXT_MUTED);
     }
 
     for (auto* label : { &referenceLabel, &timelineBeatLabel,
-                         &timelineTempoLabel, &timelineGridLabel, &brightnessLabel })
+                         &timelineTempoLabel, &timelineGridLabel, &brightnessLabel,
+                         &uiScaleLabel })
     {
         label->setColour(juce::Label::textColourId, juce::Colour(0xFFE6E6E6u));
         label->setFont(AppFont::getFont(16.0f));
@@ -463,6 +465,13 @@ ParameterPanel::ParameterPanel()
             onUiBrightnessChanged(uiBrightnessPercent);
     };
     addAndMakeVisible(brightnessSlider);
+
+    addAndMakeVisible(uiScaleChoice);
+    uiScaleChoice.onChosen = [this](int percent)
+    {
+        if (onUiScaleChanged)
+            onUiScaleChanged(percent);
+    };
 
     addAndMakeVisible(showBreathsAndSibilanceToggle);
     showBreathsAndSibilanceToggle.setClickingTogglesState(true);
@@ -775,6 +784,19 @@ void ParameterPanel::resized()
         juce::jmin(brightnessLabelWidth, labelSpace)));
     brightnessSlider.setBounds(brightnessRow.reduced(0, 2));
 
+    if (uiScaleRowVisible)
+    {
+        bounds.removeFromTop(rowGap);
+        auto scaleRow = bounds.removeFromTop(kControlRowHeight);
+        constexpr int minScaleChoiceWidth = 132;
+        const int scaleLabelWidth = juce::GlyphArrangement::getStringWidthInt(
+            uiScaleLabel.getFont(), uiScaleLabel.getText()) + 12;
+        uiScaleLabel.setBounds(scaleRow.removeFromLeft(
+            juce::jmin(scaleLabelWidth, juce::jmax(0, scaleRow.getWidth() - minScaleChoiceWidth))));
+        uiScaleChoice.setBounds(scaleRow.removeFromRight(
+            juce::jmin(scaleRow.getWidth(), 168)).reduced(0, 1));
+    }
+
     const int uiCardBottom = bounds.getY() + innerPadY;
     uiCardBounds = juce::Rectangle<int>(
         cardArea.getX(), uiCardStart, cardArea.getWidth(),
@@ -795,7 +817,8 @@ void ParameterPanel::resized()
 int ParameterPanel::getPreferredHeight() const
 {
     return kPreferredPanelHeight +
-           (renderDeviceRowVisible ? kSynthesisCardHeight + kCardGap : 0);
+           (renderDeviceRowVisible ? kSynthesisCardHeight + kCardGap : 0) +
+           (uiScaleRowVisible ? kRowGap + kControlRowHeight : 0);
 }
 
 void ParameterPanel::buttonClicked(juce::Button* button)
@@ -946,6 +969,7 @@ void ParameterPanel::refreshLocalisedText()
     uiSectionLabel.setText(TR("panel.ui"), juce::dontSendNotification);
     brightnessLabel.setText(TR("param.brightness"), juce::dontSendNotification);
     brightnessSlider.setName(TR("param.brightness"));
+    uiScaleLabel.setText(TR("param.ui_scale"), juce::dontSendNotification);
     showBreathsAndSibilanceToggle.setButtonText(TR("param.show_breaths_and_sibilance"));
     debugRecordingToggle.setButtonText(TR("param.debug_recording"));
     midiDragButton.setButtonText(TR("param.midi_drag"));
@@ -1165,6 +1189,22 @@ void ParameterPanel::setPluginMode(bool pluginMode)
     timelineBeatButton.setEnabled(!pluginMode);
     timelineTempoSlider.setEnabled(!pluginMode);
     timelineGridButton.setEnabled(true);
+
+    // The interface size is the standalone's: a plug-in window is the host's.
+    if (uiScaleRowVisible == pluginMode)
+    {
+        uiScaleRowVisible = !pluginMode;
+        uiScaleLabel.setVisible(uiScaleRowVisible);
+        uiScaleChoice.setVisible(uiScaleRowVisible);
+        resized();
+        if (onPreferredHeightChanged)
+            onPreferredHeightChanged();
+    }
+}
+
+void ParameterPanel::setUiScale(int percent)
+{
+    uiScaleChoice.setPercent(percent);
 }
 
 void ParameterPanel::setUiBrightness(double brightnessPercent)

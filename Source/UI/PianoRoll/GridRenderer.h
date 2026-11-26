@@ -22,9 +22,16 @@ public:
     ScaleMode scaleMode;
     int scaleRootNote;
     // A song that changes key (spec section 15): where each stretch starts
-    // (content x) and its root, in order; the first runs from the left
-    // edge. Empty: scaleRootNote throughout.
-    std::vector<std::pair<float, int>> scaleSpans;
+    // (content x), its root and its mode, in order; the first runs from the
+    // left edge. Empty: scaleRootNote in scaleMode throughout. The modes are
+    // read only while scaleMode shows a scale at all.
+    struct ScaleSpan
+    {
+        float x = 0.0f;
+        int root = 0;
+        ScaleMode mode = ScaleMode::Major;
+    };
+    std::vector<ScaleSpan> scaleSpans;
     float pitchAxisOffsetSemitones;
     TimelineDisplayMode timelineDisplayMode;
     // Pre-computed timing values from the component (depend on tempo + signature).

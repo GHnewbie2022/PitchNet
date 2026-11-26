@@ -57,23 +57,24 @@ void GridRenderer::draw(juce::Graphics &g, const Params &params)
   {
     float x0, x1;
     int root;
+    ScaleMode mode;
   };
   std::vector<KeyRun> keyRuns;
   if (params.scaleSpans.empty())
   {
-    keyRuns.push_back({visibleStartX, visibleEndX, params.scaleRootNote});
+    keyRuns.push_back({visibleStartX, visibleEndX, params.scaleRootNote, params.scaleMode});
   }
   else
   {
     for (size_t i = 0; i < params.scaleSpans.size(); ++i)
     {
       const float x0 = i == 0 ? visibleStartX
-                              : std::max(visibleStartX, std::round(params.scaleSpans[i].first));
+                              : std::max(visibleStartX, std::round(params.scaleSpans[i].x));
       const float x1 = i + 1 < params.scaleSpans.size()
-                           ? std::min(visibleEndX, std::round(params.scaleSpans[i + 1].first))
+                           ? std::min(visibleEndX, std::round(params.scaleSpans[i + 1].x))
                            : visibleEndX;
       if (x1 > x0)
-        keyRuns.push_back({x0, x1, params.scaleSpans[i].second});
+        keyRuns.push_back({x0, x1, params.scaleSpans[i].root, params.scaleSpans[i].mode});
     }
   }
   const bool scaleModeShown =
@@ -112,7 +113,7 @@ void GridRenderer::draw(juce::Graphics &g, const Params &params)
       {
         const int noteInOctave = (midi % 12 + 12) % 12;
         const auto toneState = pianoRollView::getScaleToneState(
-            params.scaleMode, noteInOctave, run.root);
+            run.mode, noteInOctave, run.root);
         g.setColour(toneState == pianoRollView::ScaleToneState::OutOfScale
                         ? outOfScaleRowColour
                         : inScaleRowColour);
@@ -142,7 +143,7 @@ void GridRenderer::draw(juce::Graphics &g, const Params &params)
       else
       {
         const auto toneState = pianoRollView::getScaleToneState(
-            params.scaleMode, noteInOctave, run.root);
+            run.mode, noteInOctave, run.root);
         if (toneState == pianoRollView::ScaleToneState::Root)
           g.setColour(APP_COLOR_GRID_BAR);
         else if (toneState == pianoRollView::ScaleToneState::InScale)

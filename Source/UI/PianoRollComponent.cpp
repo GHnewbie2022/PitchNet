@@ -959,10 +959,12 @@ void PianoRollComponent::drawGrid(juce::Graphics &g, bool drawRowBackgrounds,
   if (project != nullptr && !project->getKeyChanges().empty())
   {
     const auto stretches = keyflags::stretches(*project);
+    // ...each in its own mode too (the first in what the menu previews).
     for (size_t i = 0; i < stretches.size(); ++i)
       params.scaleSpans.push_back(
           {static_cast<float>(stretches[i].startSeconds * pixelsPerSecond),
-           i == 0 ? params.scaleRootNote : stretches[i].root});
+           i == 0 ? params.scaleRootNote : stretches[i].root,
+           i == 0 ? params.scaleMode : stretches[i].mode});
   }
   gridRenderer->draw(g, params);
 }
@@ -1443,7 +1445,7 @@ float PianoRollComponent::getDoubleClickSnapTarget(const Note& note) const
   switch (project->getDoubleClickSnapMode())
   {
     case DoubleClickSnapMode::Scale:
-      return ScaleUtils::snapMidiToScale(pitch, project->getPreferredScaleMode(),
+      return ScaleUtils::snapMidiToScale(pitch, project->keyModeFor(note),
                                        project->keyRootFor(note), pitchReferenceHz);
     case DoubleClickSnapMode::MidiReference:
     {
@@ -2023,11 +2025,10 @@ void PianoRollComponent::drawPianoKeys(juce::Graphics &g)
   ScaleMode activeScaleMode = ScaleMode::Chromatic;
   if (snapToSemitoneDrag && dragSnapMode == DragSnapMode::Scale)
   {
-    const ScaleMode preferredMode =
-        project != nullptr ? project->getPreferredScaleMode() : ScaleMode::Major;
-    activeScaleMode = previewScaleMode.value_or(preferredMode);
+    // In a song that changes key: the key of the stretch at the left edge,
+    // its mode with its root.
+    activeScaleMode = previewScaleMode.value_or(keyModeAtViewLeft());
   }
-  // In a song that changes key: the key of the stretch at the left edge.
   const int activeScaleRootNote = previewScaleRootNote.value_or(keyRootAtViewLeft());
   const int horizontalScrollBarSize =
       showHorizontalScrollBar ? APP_SCROLLBAR_THICKNESS : 0;

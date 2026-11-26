@@ -29,7 +29,43 @@ struct Stretch
     int sourceFrame = 0;       // where it starts on the recording; 0: the first
     double startSeconds = 0.0; // where that plays on the timeline
     int root = 0;              // -1: the project has no key
+    ScaleMode mode = ScaleMode::Major;
 };
+
+/** A mode in a few letters, for where a key is named in little room (a flag
+ *  on the ruler, the wizard's bar): nothing for major, "m" for minor. */
+inline const char* shortModeName(ScaleMode mode)
+{
+    switch (mode)
+    {
+    case ScaleMode::Minor: return "m";
+    case ScaleMode::Blues: return " Blues";
+    case ScaleMode::Dorian: return " Dor";
+    case ScaleMode::HarmonicMinor: return " HMin";
+    case ScaleMode::Locrian: return " Loc";
+    case ScaleMode::Lydian: return " Lyd";
+    case ScaleMode::MajorPentatonic: return " Pent";
+    case ScaleMode::MelodicMinor: return " MMin";
+    case ScaleMode::MinorPentatonic: return "m Pent";
+    case ScaleMode::Mixolydian: return " Mixo";
+    case ScaleMode::Phrygian: return " Phr";
+    case ScaleMode::PhrygianDominant: return " PhrD";
+    case ScaleMode::WholeTone: return " WT";
+    case ScaleMode::Major:
+    case ScaleMode::None:
+    case ScaleMode::Chromatic: break;
+    }
+    return "";
+}
+
+/** "C", "Am", "C Mixo": a key by its tonic and (but for major) its mode. */
+inline juce::String shortKeyName(int root, ScaleMode mode)
+{
+    static const char* names[12] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
+    if (root < 0)
+        return "-";
+    return juce::String(names[root % 12]) + shortModeName(mode);
+}
 
 inline double secondsOfSourceFrame(const AudioData& audio, int sourceFrame)
 {
@@ -64,10 +100,10 @@ inline int sourceFrames(const AudioData& audio)
 inline std::vector<Stretch> stretches(const Project& project)
 {
     std::vector<Stretch> out;
-    out.push_back({0, 0.0, project.getScaleRootNote()});
+    out.push_back({0, 0.0, project.getScaleRootNote(), project.getPreferredScaleMode()});
     for (const auto& change : project.getKeyChanges())
-        out.push_back({change.sourceFrame,
-                       secondsOfSourceFrame(project.getAudioData(), change.sourceFrame), change.root});
+        out.push_back({change.sourceFrame, secondsOfSourceFrame(project.getAudioData(), change.sourceFrame),
+                       change.root, change.mode});
     return out;
 }
 
@@ -109,6 +145,20 @@ inline KeyState rekeyed(const Project& project, int stretch, int root)
     return state;
 }
 
+/** Stretch `stretch` in `mode`, on the root it has. Stretch 0 is the
+ *  project's own key; the others keep theirs - a mode is one stretch's. */
+inline KeyState remoded(const Project& project, int stretch, ScaleMode mode)
+{
+    auto state = KeyState::of(project);
+    if (mode == ScaleMode::None || mode == ScaleMode::Chromatic)
+        return state;
+    if (stretch == 0)
+        (state.useProjectKey ? state.projectMode : state.regionMode) = mode;
+    else if (stretch > 0 && stretch <= static_cast<int>(state.changes.size()))
+        state.changes[static_cast<size_t>(stretch - 1)].mode = mode;
+    return state;
+}
+
 /** Change `index` taken away: its stretch joins the one before it. */
 inline KeyState removed(const Project& project, int index)
 {
@@ -130,14 +180,14 @@ inline bool canAdd(const Project& project, int sourceFrame)
     return true;
 }
 
-/** A change to the key on `root` at `sourceFrame`; nothing where one
- *  cannot be (canAdd). */
+/** A change to the key on `root` at `sourceFrame`, in the mode the stretch
+ *  it divides is in; nothing where one cannot be (canAdd). */
 inline KeyState added(const Project& project, int sourceFrame, int root)
 {
     auto state = KeyState::of(project);
     if (!canAdd(project, sourceFrame))
         return state;
-    state.changes.push_back({sourceFrame, (root % 12 + 12) % 12});
+    state.changes.push_back({sourceFrame, (root % 12 + 12) % 12, project.keyModeAt(sourceFrame)});
     std::sort(state.changes.begin(), state.changes.end(),
               [](const KeyChange& a, const KeyChange& b) { return a.sourceFrame < b.sourceFrame; });
     return state;

@@ -403,24 +403,13 @@ juce::var ProjectSerializer::toJson(const Project& project,
             auto* changeObject = new juce::DynamicObject();
             changeObject->setProperty("frame", change.sourceFrame);
             changeObject->setProperty("root", change.root);
+            changeObject->setProperty("mode", static_cast<int>(change.mode));
             changes.add(juce::var(changeObject));
         }
         obj->setProperty("keyChanges", changes);
     }
-    if (project.getBacking().isSet()) {
-        const auto& backing = project.getBacking();
-        auto* backingObject = new juce::DynamicObject();
-        backingObject->setProperty("path", backing.file.getFullPathName());
-        backingObject->setProperty("sampleRate", backing.sampleRate);
-        backingObject->setProperty("channels", backing.channels);
-        backingObject->setProperty("samples", backing.samples);
-        backingObject->setProperty("aligned", backing.aligned);
-        backingObject->setProperty("audible", backing.audible);
-        backingObject->setProperty("gainDb", backing.gainDb);
-        obj->setProperty("backing", juce::var(backingObject));
-    }
-    if (project.getVocalGainDb() != 0.0f)
-        obj->setProperty("vocalGainDb", project.getVocalGainDb());
+    // "backing" and "vocalGainDb" are not written: the accompaniment and the
+    // levels are the session's (SessionSerializer). They are still read.
     if (project.isKeyConfirmed())
         obj->setProperty("keyConfirmed", true);
     obj->setProperty("pitchReferenceHz", project.getPitchReferenceHz());
@@ -690,23 +679,34 @@ bool ProjectSerializer::fromJson(Project& project, const juce::var& json) {
     {
         std::vector<KeyChange> changes;
         if (const auto* list = json.getProperty("keyChanges", juce::var()).getArray())
-            for (const auto& item : *list)
+            for (const auto& item : *list) {
+                // A file from before each stretch had a mode of its own: the
+                // project's, as it was read then.
+                const int modeValue = static_cast<int>(item.getProperty(
+                    "mode", static_cast<int>(project.getPreferredScaleMode())));
+                const ScaleMode mode = modeValue >= static_cast<int>(ScaleMode::Major) &&
+                                               modeValue <= static_cast<int>(ScaleMode::WholeTone)
+                                           ? static_cast<ScaleMode>(modeValue)
+                                           : ScaleMode::Major;
                 changes.push_back({static_cast<int>(item.getProperty("frame", 0)),
-                                   static_cast<int>(item.getProperty("root", 0))});
+                                   static_cast<int>(item.getProperty("root", 0)), mode});
+            }
         project.setKeyChanges(std::move(changes));
-        BackingTrack backing;
+        // A track file from before the track list: its accompaniment and
+        // the voice's level, kept as read for the session to take over.
+        LegacyMix mix;
         const auto saved = json.getProperty("backing", juce::var());
         if (saved.isObject() && saved.getProperty("path", "").toString().isNotEmpty()) {
-            backing.file = juce::File(saved.getProperty("path", "").toString());
-            backing.sampleRate = static_cast<int>(saved.getProperty("sampleRate", 0));
-            backing.channels = static_cast<int>(saved.getProperty("channels", 0));
-            backing.samples = static_cast<juce::int64>(saved.getProperty("samples", 0));
-            backing.aligned = static_cast<bool>(saved.getProperty("aligned", false));
-            backing.audible = static_cast<bool>(saved.getProperty("audible", false));
-            backing.gainDb = static_cast<float>(saved.getProperty("gainDb", -6.0));
+            mix.backingFile = juce::File(saved.getProperty("path", "").toString());
+            mix.backingSampleRate = static_cast<int>(saved.getProperty("sampleRate", 0));
+            mix.backingChannels = static_cast<int>(saved.getProperty("channels", 0));
+            mix.backingSamples = static_cast<juce::int64>(saved.getProperty("samples", 0));
+            mix.backingAligned = static_cast<bool>(saved.getProperty("aligned", false));
+            mix.backingAudible = static_cast<bool>(saved.getProperty("audible", false));
+            mix.backingGainDb = static_cast<float>(saved.getProperty("gainDb", -6.0));
         }
-        project.setBacking(std::move(backing));
-        project.setVocalGainDb(static_cast<float>(json.getProperty("vocalGainDb", 0.0)));
+        mix.vocalGainDb = static_cast<float>(json.getProperty("vocalGainDb", 0.0));
+        project.setLegacyMix(std::move(mix));
         project.setKeyConfirmed(static_cast<bool>(json.getProperty("keyConfirmed", false)));
     }
     project.setPitchReferenceHz(static_cast<int>(json.getProperty("pitchReferenceHz", 440)));

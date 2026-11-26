@@ -4,8 +4,10 @@
 #include "../JuceHeader.h"
 #include "../Models/Project.h"
 #include <atomic>
+#include <cmath>
 #include <functional>
 #include <memory>
+#include <vector>
 
 /**
  * Audio engine for playback and synthesis.
@@ -58,19 +60,37 @@ public:
   void endAuditionLoop();
   bool isAuditioning() const { return auditionActive.load(); }
 
-  // The accompaniment (spec section 15): heard beside the project's audio at
-  // the same place on the transport - through a seek, a loop, to the end.
-  // Shorter than the project's audio, it is silent from where it ends; the
-  // transport's length stays the project's. Converted to the device rate
-  // once, like the project's audio. Not for the audio thread.
-  void setBacking(const juce::AudioBuffer<float> &buffer, int sampleRate);
-  void clearBacking();
-  bool hasBacking() const { return backingPresent.load(); }
-  void setBackingAudible(bool audible) { backingAudible.store(audible); }
-  bool isBackingAudible() const { return backingAudible.load(); }
+  // Reference tracks (spec section 15, the track list): audio heard beside
+  // the project's own at the same place on the transport - through a seek,
+  // a loop, to the end. One shorter than the project's audio is silent from
+  // where it ends; the transport's length stays the project's.
+  //
+  // A layer is given at the device's rate (getDeviceRate): the engine does
+  // not convert it - a song takes a second or two, which is for a thread
+  // other than this one (ReferenceAudio.h). One at another rate stays in
+  // place and is not heard. When the device changes rate the engine says so
+  // (onDeviceRateChanged) and whoever gave the layers gives them again.
+  //
+  // A layer is named by an id of the caller's. A new one is not heard until
+  // it is said to be; one given again under its id keeps its level and
+  // whether it is heard. Not for the audio thread.
+  void setLayer(const juce::String &id, juce::AudioBuffer<float> audio, int sampleRate);
+  void removeLayer(const juce::String &id);
+  void clearLayers();
+  bool hasLayer(const juce::String &id) const { return findLayer(id) != nullptr; }
+  int getNumLayers() const { return static_cast<int>(layers.size()); }
+  int getLayerRate(const juce::String &id) const;
+  void setLayerAudible(const juce::String &id, bool audible);
+  bool isLayerAudible(const juce::String &id) const;
   // dB, -60 (silent) to +12.
-  void setBackingGainDb(float dB);
-  float getBackingGainDb() const;
+  void setLayerGainDb(const juce::String &id, float dB);
+  float getLayerGainDb(const juce::String &id) const;
+
+  // What a layer has to be at to be heard.
+  int getDeviceRate() const { return static_cast<int>(std::lround(currentSampleRate)); }
+  // The device now runs at another rate (message thread, after the
+  // project's own audio has been converted to it).
+  std::function<void(int)> onDeviceRateChanged;
 
   // The project's own audio beside it: its level, and whether it is heard
   // at all (a key is checked against the accompaniment alone).
@@ -89,9 +109,10 @@ public:
   void setOverlayGainDb(float dB);
   float getOverlayGainDb() const;
 
-  // The device changed rate: what was loaded is converted to it again (the
-  // project's audio, the accompaniment). Called by the engine itself on the
-  // message thread; public for tests, which have no message loop.
+  // The device changed rate: the project's audio is converted to it again,
+  // and onDeviceRateChanged is called for the layers. Called by the engine
+  // itself on the message thread; public for tests, which have no message
+  // loop.
   void convertForDeviceRate();
 
   bool isPlaying() const { return playing; }
@@ -253,16 +274,23 @@ private:
   // Volume control (linear gain, lock-free for audio thread)
   std::atomic<float> volumeGain{1.0f};
 
-  // The accompaniment: as given (converted again when the device changes
-  // rate), and at the device rate when that differs. Swapped in under
-  // waveformLock, read by the audio thread under it.
-  juce::AudioBuffer<float> backingSource;
-  int backingSourceRate = 0;
-  juce::AudioBuffer<float> backingConverted; // empty while the rates agree
-  int backingRate = 0;                       // of what the audio thread reads
-  std::atomic<bool> backingPresent{false};
-  std::atomic<bool> backingAudible{false};
-  std::atomic<float> backingGain{0.5f};
+  // The layers. The list is replaced whole under waveformLock (the audio
+  // thread holds it for a block) and the one replaced is let go on the
+  // message thread; a layer's level and whether it is heard are read
+  // lock-free. Only the message thread changes the list, so it reads it
+  // without the lock.
+  struct Layer
+  {
+    juce::String id;
+    juce::AudioBuffer<float> audio;
+    int rate = 0;
+    std::atomic<float> gain{1.0f};
+    std::atomic<bool> audible{false};
+  };
+  std::vector<std::shared_ptr<Layer>> layers;
+  std::atomic<int> layerCount{0}; // for prepareToPlay, which may run on the device's thread
+  Layer *findLayer(const juce::String &id) const;
+  void installLayers(std::vector<std::shared_ptr<Layer>> next);
   std::atomic<float> voiceGain{1.0f};
   std::atomic<bool> voiceAudible{true};
 

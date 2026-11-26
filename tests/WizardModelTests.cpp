@@ -4,7 +4,9 @@
 #include "TestAssert.h"
 
 #include "../Source/UI/Wizard/WizardModel.h"
+#include "../Source/Undo/KeyFlagEdits.h"
 #include "../Source/Undo/PitchUndoManager.h"
+#include "../Source/Utils/ScaleUtils.h"
 
 #include <cmath>
 #include <cstdio>
@@ -89,26 +91,33 @@ void aNewProjectNeedsBothFilesAndTheTick()
 // 30. An open project whose accompaniment was confirmed: nothing to ask.
 void anOpenProjectIsAskedOnce()
 {
-    Project project;
-    BackingTrack backing;
-    backing.file = backingFile;
-    backing.aligned = true;
-    project.setBacking(backing);
-    auto model = wizard::Model::forProject(project);
+    // The accompaniment is the reference track the session names.
+    Session session;
+    session.addTrack(SessionTrack::Kind::editable);
+    const auto id = session.addTrack(SessionTrack::Kind::reference, backingFile);
+    session.find(id)->aligned = true;
+    session.setInstrumental(id);
+    auto model = wizard::Model::forSession(session);
     CHECK(model.existingProject && model.backing == backingFile && model.aligned);
     CHECK(model.nothingToAsk() && model.canAnalyse());
 
     // Linked but never confirmed (chosen in the left panel): asked.
-    backing.aligned = false;
-    project.setBacking(backing);
-    model = wizard::Model::forProject(project);
+    session.find(id)->aligned = false;
+    model = wizard::Model::forSession(session);
     CHECK(!model.nothingToAsk() && !model.canAnalyse());
     model.aligned = true;
     CHECK(model.canAnalyse());
 
+    // A reference track the session does not name is not the wizard's.
+    session.find(id)->aligned = true;
+    session.setInstrumental({});
+    model = wizard::Model::forSession(session);
+    CHECK(model.existingProject && !model.hasBacking() && !model.aligned);
+
     // No accompaniment: it may go on, on the voice alone.
-    Project bare;
-    model = wizard::Model::forProject(bare);
+    Session bare;
+    bare.addTrack(SessionTrack::Kind::editable);
+    model = wizard::Model::forSession(bare);
     CHECK(!model.hasBacking() && !model.nothingToAsk() && model.canAnalyse());
     model.aligned = false;
     CHECK(model.canAnalyse());
@@ -117,12 +126,11 @@ void anOpenProjectIsAskedOnce()
 // 31. Another accompaniment: the tick is for the file, and goes with it.
 void anotherAccompanimentIsAskedAgain()
 {
-    Project project;
-    BackingTrack backing;
-    backing.file = backingFile;
-    backing.aligned = true;
-    project.setBacking(backing);
-    auto model = wizard::Model::forProject(project);
+    Session session;
+    const auto id = session.addTrack(SessionTrack::Kind::reference, backingFile);
+    session.find(id)->aligned = true;
+    session.setInstrumental(id);
+    auto model = wizard::Model::forSession(session);
     model.setBacking(backingFile); // the same file: still confirmed
     CHECK(model.aligned && model.nothingToAsk());
     model.setBacking(otherBacking);
@@ -131,6 +139,64 @@ void anotherAccompanimentIsAskedAgain()
     CHECK(model.canAnalyse());
     model.setBacking(juce::File{}); // taken away: the voice alone
     CHECK(!model.aligned && model.canAnalyse());
+}
+
+// 32. The session's reference tracks, to choose the accompaniment from:
+// offered when there are two or more, or one the session does not name;
+// what was said of a track's alignment goes with the track.
+void theReferenceTracksToChooseFrom()
+{
+    Session session;
+    session.addTrack(SessionTrack::Kind::editable);
+    const auto band = session.addTrack(SessionTrack::Kind::reference, backingFile);
+    session.find(band)->aligned = true;
+    session.setInstrumental(band);
+    // One, and it is the one the session names: as before, nothing to choose.
+    auto model = wizard::Model::forSession(session);
+    CHECK(model.references.size() == 1 && !model.offersReferences && model.backingTrackId == band);
+    CHECK(model.nothingToAsk());
+
+    // A second one (never said to be aligned), and a track with no file yet, which is not offered.
+    const auto demo = session.addTrack(SessionTrack::Kind::reference, otherBacking, "Demo");
+    session.addTrack(SessionTrack::Kind::reference);
+    model = wizard::Model::forSession(session);
+    CHECK(model.offersReferences && model.references.size() == 2);
+    CHECK(model.references[0].id == band && model.references[1].id == demo && model.references[1].name == "Demo");
+    CHECK(model.references[0].name == backingFile.getFileNameWithoutExtension());
+    CHECK(model.backingTrackId == band && model.backing == backingFile && model.aligned && model.nothingToAsk());
+
+    // The other chosen: its file, and its own word on alignment - asked.
+    CHECK(model.chooseReference(demo));
+    CHECK(model.backingTrackId == demo && model.backing == otherBacking && !model.aligned);
+    CHECK(!model.canAnalyse() && !model.nothingToAsk());
+    model.aligned = true;
+    CHECK(model.canAnalyse());
+    // Back to the first: what was said of it before still stands.
+    CHECK(model.chooseReference(band));
+    CHECK(model.backing == backingFile && model.aligned && model.nothingToAsk());
+    CHECK(!model.chooseReference("nobody") && model.backingTrackId == band);
+
+    // None of them: by the voice alone.
+    model.chooseNone();
+    CHECK(!model.hasBacking() && model.backingTrackId.isEmpty() && !model.aligned && model.canAnalyse());
+    CHECK(model.offersReferences); // the list stays to choose from
+
+    // A file chosen here: one a track already is, is that track; another is a file of its own.
+    model.setBacking(otherBacking);
+    CHECK(model.backingTrackId == demo && !model.aligned);
+    const juce::File third = otherBacking.getSiblingFile("third.wav");
+    model.setBacking(third);
+    CHECK(model.backing == third && model.backingTrackId.isEmpty() && !model.aligned && !model.canAnalyse());
+
+    // One reference track that the session does not name: offered, with nothing chosen.
+    Session unnamed;
+    unnamed.addTrack(SessionTrack::Kind::editable);
+    const auto only = unnamed.addTrack(SessionTrack::Kind::reference, backingFile);
+    model = wizard::Model::forSession(unnamed);
+    CHECK(model.offersReferences && !model.hasBacking() && model.backingTrackId.isEmpty() && model.canAnalyse());
+    CHECK(model.chooseReference(only) && model.backing == backingFile && !model.canAnalyse());
+    // A new project has none to offer.
+    CHECK(!wizard::Model::fresh().offersReferences && wizard::Model::fresh().references.empty());
 }
 
 // 34. The key check: one stretch when no change is found; a change added
@@ -179,7 +245,7 @@ void theStretchesOfTheKeyCheck()
     CHECK(model.getStretches()[1].first == 9 && model.getStretches()[2].first == 9);
 }
 
-// 32, 33. Confirmed: the first stretch's key, always major, and the changes
+// 32, 33. Confirmed: the first stretch's key and mode (major, as found here), and the changes
 // of key, as one history step - over whatever the analysis had guessed.
 void whatIsWrittenWhenTheKeyIsConfirmed()
 {
@@ -249,7 +315,7 @@ void aConfirmedProjectIsAdopted()
     found.stretches.push_back({170.0, 230.0, 9, 2, 3.0});
     model.setResult(found);
     // The user had moved the change to 175 s and called the first part C#.
-    model.adopt({{0.0, 1}, {175.0, 9}});
+    model.adopt({{0.0, 1, ScaleMode::Major}, {175.0, 9, ScaleMode::Major}});
     const auto& stretches = model.getStretches();
     CHECK(stretches.size() == 2);
     CHECK(stretches[0].startSeconds == 0.0 && stretches[0].endSeconds == 175.0);
@@ -258,20 +324,20 @@ void aConfirmedProjectIsAdopted()
     CHECK(stretches[0].first == 8 && stretches[0].second == 1); // the candidates are the analysis's
     // One key throughout, where the analysis found two.
     model.setResult(found);
-    model.adopt({{0.0, 4}});
+    model.adopt({{0.0, 4, ScaleMode::Major}});
     CHECK(model.getStretches().size() == 1 && model.getStretches()[0].chosen == 4);
     CHECK(model.getStretches()[0].endSeconds == 230.0);
     // A change too near the end is left out; nothing given changes nothing.
     model.setResult(found);
-    model.adopt({{0.0, 8}, {229.5, 3}});
+    model.adopt({{0.0, 8, ScaleMode::Major}, {229.5, 3, ScaleMode::Major}});
     CHECK(model.getStretches().size() == 1 && model.getStretches()[0].endSeconds == 230.0);
     model.setResult(found);
     model.adopt({});
     CHECK(model.getStretches().size() == 2 && model.getStretches()[0].chosen == 8);
 }
 
-// The mode (2026-11-26): the analysis says major or minor; what is written
-// to the project is the mode's tonic, on each stretch.
+// The mode (2026-11-26): the analysis says major or minor, for the whole
+// song; what is written to the project is each stretch's own tonic and mode.
 void theModeNamesTheTonic()
 {
     wizard::Model model;
@@ -280,22 +346,104 @@ void theModeNamesTheTonic()
     found.stretches.push_back({0.0, 100.0, 0, 5, 3.0});   // C major's notes
     found.stretches.push_back({100.0, 200.0, 2, 7, 3.0}); // D major's
     model.setResult(found);
-    CHECK(model.mode == ScaleMode::Minor && model.tonicOf(0) == 9 && model.majorRootOf(9) == 0);
+    CHECK(model.getStretches()[0].mode == ScaleMode::Minor && model.getStretches()[1].mode == ScaleMode::Minor);
+    CHECK(wizard::Model::tonicOf(0, ScaleMode::Minor) == 9 && wizard::Model::majorRootOf(9, ScaleMode::Minor) == 0);
     Project project;
     auto state = model.confirmed(project);
     CHECK(state.projectRoot == 9 && state.projectMode == ScaleMode::Minor); // A minor
     CHECK(state.changes.size() == 1 && state.changes[0].root == 11);        // then B minor
-    model.mode = ScaleMode::Dorian;
+    CHECK(state.changes[0].mode == ScaleMode::Minor);
+    // Another mode is one stretch's: the first in dorian, the second still minor.
+    model.setMode(0, ScaleMode::Dorian);
     state = model.confirmed(project);
-    CHECK(state.projectRoot == 2 && state.projectMode == ScaleMode::Dorian && state.changes[0].root == 4);
-    // A project confirmed in A minor then B minor comes back as it was.
+    CHECK(state.projectRoot == 2 && state.projectMode == ScaleMode::Dorian);
+    CHECK(state.changes.size() == 1 && state.changes[0].root == 11 && state.changes[0].mode == ScaleMode::Minor);
+    CHECK(model.getStretches()[0].chosen == 0 && model.getStretches()[1].chosen == 2); // the notes stayed
+    model.setMode(1, ScaleMode::None); // no scale is no mode: nothing happens
+    model.setMode(7, ScaleMode::Lydian);
+    CHECK(model.getStretches()[1].mode == ScaleMode::Minor);
+    // A project confirmed in A minor then B dorian comes back as it was.
     found.minor = false;
     model.setResult(found);
-    model.adopt({{0.0, 9}, {100.0, 11}}, ScaleMode::Minor);
-    CHECK(model.mode == ScaleMode::Minor);
-    CHECK(model.getStretches()[0].chosen == 0 && model.getStretches()[1].chosen == 2);
+    model.adopt({{0.0, 9, ScaleMode::Minor}, {100.0, 11, ScaleMode::Dorian}});
+    CHECK(model.getStretches()[0].mode == ScaleMode::Minor && model.getStretches()[1].mode == ScaleMode::Dorian);
+    CHECK(model.getStretches()[0].chosen == 0 && model.getStretches()[1].chosen == 9); // B dorian is A major's notes
     for (const auto mode : {ScaleMode::Major, ScaleMode::MajorPentatonic, ScaleMode::WholeTone})
         CHECK(wizard::tonicOffset(mode) == 0);
+}
+
+// A song in C major that passes through C mixolydian and comes back
+// ("Always Remember Us This Way": the analysis finds C major's notes, F
+// major's from 1:49 to 2:19, C major's again). The middle stretch read in
+// mixolydian is C mixolydian - and the two around it stay C major.
+void oneStretchInAnotherMode()
+{
+    wizard::Model model;
+    keyfinder::Result found;
+    found.stretches.push_back({0.0, 109.8, 0, 5, 3.0});
+    found.stretches.push_back({109.8, 139.8, 5, 10, 3.0});
+    found.stretches.push_back({139.8, 229.6, 0, 5, 3.0});
+    model.setResult(found);
+    const auto names = [&]
+    {
+        juce::String all;
+        for (const auto& stretch : model.getStretches())
+            all << wizard::Model::tonicOf(stretch) << ":" << static_cast<int>(stretch.mode) << " ";
+        return all.trim();
+    };
+    const juce::String major(static_cast<int>(ScaleMode::Major)), mixolydian(static_cast<int>(ScaleMode::Mixolydian));
+    CHECK(names() == "0:" + major + " 5:" + major + " 0:" + major); // C major, F major, C major
+    model.setMode(1, ScaleMode::Mixolydian);
+    CHECK(names() == "0:" + major + " 0:" + mixolydian + " 0:" + major); // C major, C mixolydian, C major
+    CHECK(model.getStretches()[1].chosen == 5 && model.getStretches()[1].first == 5); // its seven notes did not change
+
+    // Confirmed: the project in C major, a change to C mixolydian, a change back to C major -
+    // though the tonic is C throughout, each is a change of key.
+    Project project;
+    fill(project, 19800); // 229.6 s and a little
+    const auto state = model.confirmed(project);
+    CHECK(state.projectRoot == 0 && state.projectMode == ScaleMode::Major);
+    CHECK(state.changes.size() == 2);
+    CHECK(state.changes[0].root == 0 && state.changes[0].mode == ScaleMode::Mixolydian);
+    CHECK(state.changes[1].root == 0 && state.changes[1].mode == ScaleMode::Major);
+    state.applyTo(project);
+    const int inTheMiddle = (state.changes[0].sourceFrame + state.changes[1].sourceFrame) / 2;
+    CHECK(project.keyRootAt(100) == 0 && project.keyModeAt(100) == ScaleMode::Major);
+    CHECK(project.keyRootAt(inTheMiddle) == 0 && project.keyModeAt(inTheMiddle) == ScaleMode::Mixolydian);
+    CHECK(project.keyModeAt(state.changes[1].sourceFrame + 10) == ScaleMode::Major);
+    // A# is in the middle stretch's scale and B is not; around it, the other way.
+    CHECK(ScaleUtils::isPitchClassInScale(project.keyModeAt(inTheMiddle), 10, project.keyRootAt(inTheMiddle)));
+    CHECK(!ScaleUtils::isPitchClassInScale(project.keyModeAt(inTheMiddle), 11, project.keyRootAt(inTheMiddle)));
+    CHECK(ScaleUtils::isPitchClassInScale(project.keyModeAt(100), 11, project.keyRootAt(100)));
+    CHECK(!ScaleUtils::isPitchClassInScale(project.keyModeAt(100), 10, project.keyRootAt(100)));
+
+    // The wizard run again on that project shows it as it was left.
+    wizard::Model again;
+    again.setResult(found);
+    std::vector<wizard::Model::Span> spans;
+    for (const auto& stretch : keyflags::stretches(project))
+        spans.push_back({stretch.startSeconds, stretch.root, stretch.mode});
+    again.adopt(spans);
+    CHECK(again.getStretches().size() == 3);
+    CHECK(again.getStretches()[1].mode == ScaleMode::Mixolydian && again.getStretches()[1].chosen == 5);
+    CHECK(again.getStretches()[0].mode == ScaleMode::Major && again.getStretches()[2].mode == ScaleMode::Major);
+    // ...and confirmed again with nothing touched, it is the same key: no change of key moves.
+    CHECK(again.confirmed(project) == state);
+
+    // A change added inside a stretch starts in that stretch's mode; taken away, the one before stays.
+    CHECK(model.addChangeAt(125.0));
+    CHECK(model.getStretches().size() == 4 && model.getStretches()[2].mode == ScaleMode::Mixolydian);
+    CHECK(model.removeChange(2));
+    CHECK(model.getStretches().size() == 3 && model.getStretches()[1].mode == ScaleMode::Mixolydian);
+    // The same notes under another name are still a change of key: A minor after C major.
+    model.setMode(1, ScaleMode::Major);
+    model.choose(1, 0);
+    model.setMode(1, ScaleMode::Minor);
+    const auto relative = model.confirmed(project);
+    CHECK(relative.changes.size() == 2 && relative.changes[0].root == 9 && relative.changes[0].mode == ScaleMode::Minor);
+    // ...and the same key twice running is none.
+    model.setMode(1, ScaleMode::Major);
+    CHECK(model.confirmed(project).changes.empty());
 }
 
 int main()
@@ -303,9 +451,11 @@ int main()
     juce::ScopedJuceInitialiser_GUI juce;
     aConfirmedProjectIsAdopted();
     theModeNamesTheTonic();
+    oneStretchInAnotherMode();
     aNewProjectNeedsBothFilesAndTheTick();
     anOpenProjectIsAskedOnce();
     anotherAccompanimentIsAskedAgain();
+    theReferenceTracksToChooseFrom();
     theStretchesOfTheKeyCheck();
     whatIsWrittenWhenTheKeyIsConfirmed();
     std::printf("WizardModelTests: all passed\n");

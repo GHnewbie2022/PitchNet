@@ -1,5 +1,7 @@
 #include "KeyCheckPage.h"
 
+#include "../../Undo/KeyFlagEdits.h"
+
 namespace
 {
 constexpr int kTitleHeight = 28;
@@ -86,7 +88,8 @@ public:
             g.setColour(juce::Colour(i % 2 == 0 ? 0xFF2F3A47u : 0xFF3B4757u));
             g.fillRoundedRectangle(juce::Rectangle<float>(x0, b.getY(), x1 - x0, b.getHeight()).reduced(1.0f), 3.0f);
             g.setColour(wizardui::kText);
-            g.drawText(wizardui::noteName(model->tonicOf(stretches[i].chosen)),
+            // By its tonic and, but for major, its mode: "C", "C Mixo", "Am".
+            g.drawText(keyflags::shortKeyName(wizard::Model::tonicOf(stretches[i]), stretches[i].mode),
                        juce::Rectangle<float>(x0, b.getY(), x1 - x0, b.getHeight()),
                        juce::Justification::centred, false);
             if (i > 0)
@@ -149,7 +152,7 @@ public:
     wizardui::LinkButton remove;
     juce::String name, times;
 
-    void show(const wizard::Stretch& stretch, int index, int soundingRoot, const wizard::Model& model)
+    void show(const wizard::Stretch& stretch, int index, int soundingRoot)
     {
         name = TR("wizard.stretch").replace("{n}", juce::String(index + 1));
         times = wizardui::clock(stretch.startSeconds) + juce::String::fromUTF8("\xe2\x80\x93") +
@@ -160,18 +163,19 @@ public:
         second.setChosen(stretch.chosen == stretch.second);
         first.setSounding(soundingRoot == stretch.first);
         second.setSounding(soundingRoot == stretch.second);
-        // The two likeliest by name: the mode's tonic on those seven notes.
+        // The two likeliest by name: this stretch's mode's tonic on those seven notes.
         const auto named = [&](int majorRoot)
         {
-            return juce::String(wizardui::noteName(model.tonicOf(majorRoot))) + " " + wizardui::modeName(model.mode);
+            return juce::String(wizardui::noteName(wizard::Model::tonicOf(majorRoot, stretch.mode))) + " " +
+                   wizardui::modeName(stretch.mode);
         };
         first.setText(named(stretch.first));
         second.setText(named(stretch.second));
-        roots.setSelectedId(model.tonicOf(stretch.chosen) + 1, juce::dontSendNotification);
+        roots.setSelectedId(wizard::Model::tonicOf(stretch) + 1, juce::dontSendNotification);
         int id = 1;
         for (const auto& item : wizardui::modes())
         {
-            if (item.first == model.mode)
+            if (item.first == stretch.mode)
                 modes.setSelectedId(id, juce::dontSendNotification);
             ++id;
         }
@@ -334,14 +338,16 @@ void KeyCheckPage::refresh()
         press(row->second);
         row->onTonic = [this, raw](int tonic)
         {
+            // The tonic chosen, in the mode this stretch is read in.
             for (size_t i = 0; i < rows.size(); ++i)
-                if (rows[i].get() == raw && onKey && model != nullptr)
-                    onKey(static_cast<int>(i), model->majorRootOf(tonic));
+                if (rows[i].get() == raw && onKey && model != nullptr && i < model->getStretches().size())
+                    onKey(static_cast<int>(i), wizard::Model::majorRootOf(tonic, model->getStretches()[i].mode));
         };
-        row->onMode = [this](ScaleMode mode)
+        row->onMode = [this, raw](ScaleMode mode)
         {
-            if (onMode)
-                onMode(mode);
+            for (size_t i = 0; i < rows.size(); ++i)
+                if (rows[i].get() == raw && onMode)
+                    onMode(static_cast<int>(i), mode);
         };
         row->remove.onClick = [this, raw]
         {
@@ -365,7 +371,7 @@ void KeyCheckPage::refresh()
     }
     for (int i = 0; i < count; ++i)
         rows[static_cast<size_t>(i)]->show(model->getStretches()[static_cast<size_t>(i)], i,
-                                           i == soundingStretch ? soundingRoot : -1, *model);
+                                           i == soundingStretch ? soundingRoot : -1);
     resized();
     repaint();
 }

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "WizardWidgets.h"
+#include "../Components/UiScaleChoice.h"
 #include "../../Utils/Localization.h"
 
 #include <functional>
@@ -29,6 +30,13 @@ public:
     std::function<void()> onWizard;
     std::function<void()> onOpenFile;
     std::function<void(const juce::File&)> onOpenRecent;
+    /** "Clear", beside the list of recent files, was pressed. */
+    std::function<void()> onClearRecent;
+    /** Another interface size (100, 150, 200) was picked, top right. */
+    std::function<void(int percent)> onUiScaleChanged;
+
+    /** Shows the interface size in use, without a callback. */
+    void setUiScale(int percent) { scaleChoice.setPercent(percent); }
 
     void paint(juce::Graphics& g) override;
     void resized() override;
@@ -38,15 +46,20 @@ public:
     juce::Button& freeCard() { return freeModeCard; }
     juce::Button& wizardCard() { return guidedCard; }
     juce::Button& openButton() { return openFileButton; }
+    juce::Button& clearButton() { return clearRecentButton; }
+    UiScaleChoice& uiScaleChoice() { return scaleChoice; }
     int recentCount() const { return static_cast<int>(recentButtons.size()); }
     juce::Rectangle<int> cardBounds() const { return card; }
+    /** The card's size when nothing squeezes it: what the window must hold. */
+    juce::Point<int> naturalCardSize() const;
 
 private:
     void refreshLocalisedText();
     int cardHeight() const;
 
     wizardui::ChoiceCard freeModeCard, guidedCard;
-    wizardui::LinkButton openFileButton;
+    wizardui::LinkButton openFileButton, clearRecentButton;
+    UiScaleChoice scaleChoice;
     std::vector<std::unique_ptr<wizardui::LinkButton>> recentButtons;
     std::vector<juce::File> recentFiles;
     juce::Rectangle<int> card;

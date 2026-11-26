@@ -40,6 +40,19 @@ WizardOverlay::WizardOverlay(wizard::Model& modelToShow) : model(modelToShow)
         if (onStart)
             onStart();
     };
+    referenceBox.onChange = [this]
+    {
+        // The reference tracks in order, then "no accompaniment"; a file
+        // chosen here, when it is none of them, is the last and stays.
+        const int chosen = referenceBox.getSelectedId();
+        const int count = static_cast<int>(model.references.size());
+        if (!onChooseReference)
+            return;
+        if (chosen >= 1 && chosen <= count)
+            onChooseReference(model.references[static_cast<size_t>(chosen - 1)].id);
+        else if (chosen == count + 1)
+            onChooseReference({});
+    };
     alignedToggle.setClickingTogglesState(true);
     alignedToggle.onClick = [this]
     {
@@ -54,7 +67,8 @@ WizardOverlay::WizardOverlay(wizard::Model& modelToShow) : model(modelToShow)
     automatic.setEnabled(false); // the rules are not written yet
     keyCheck.setModel(&model);
     for (auto* child : std::initializer_list<juce::Component*>{&chooseVoice, &chooseBacking, &cancel, &start,
-                                                               &alignedToggle, &keyCheck, &manual, &automatic})
+                                                               &alignedToggle, &referenceBox, &keyCheck, &manual,
+                                                               &automatic})
         addChildComponent(child);
     refreshLocalisedText();
 }
@@ -102,6 +116,15 @@ juce::Rectangle<int> WizardOverlay::backingRow() const
     return voiceRow().translated(0, kRowHeight);
 }
 
+// Where the accompaniment is named: between its label and "Choose…".
+juce::Rectangle<int> WizardOverlay::backingWell() const
+{
+    auto bounds = backingRow();
+    bounds.removeFromLeft(kRowLabelWidth);
+    bounds.removeFromRight(kChooseWidth + 10);
+    return bounds.reduced(0, 4);
+}
+
 void WizardOverlay::refresh()
 {
     const auto page = model.page;
@@ -112,6 +135,30 @@ void WizardOverlay::refresh()
     alignedToggle.setVisible(files);
     alignedToggle.setEnabled(model.hasBacking());
     alignedToggle.setToggleState(model.aligned, juce::dontSendNotification);
+    // The session's reference tracks, to choose the accompaniment from.
+    const bool listed = files && model.offersReferences;
+    referenceBox.setVisible(listed);
+    if (listed)
+    {
+        referenceBox.clear(juce::dontSendNotification);
+        int id = 1, selected = 0;
+        for (const auto& reference : model.references)
+        {
+            referenceBox.addItem(reference.name, id);
+            if (reference.id == model.backingTrackId)
+                selected = id;
+            ++id;
+        }
+        referenceBox.addItem(TR("wizard.no_backing"), id);
+        if (!model.hasBacking())
+            selected = id;
+        else if (model.backingTrackId.isEmpty())
+        {
+            referenceBox.addItem(model.backing.getFileName(), id + 1);
+            selected = id + 1;
+        }
+        referenceBox.setSelectedId(selected, juce::dontSendNotification);
+    }
     cancel.setVisible(files);
     start.setVisible(files);
     start.setEnabled(model.canAnalyse());
@@ -150,6 +197,7 @@ void WizardOverlay::resized()
     {
         chooseVoice.setBounds(voiceRow().removeFromRight(kChooseWidth).reduced(0, 4));
         chooseBacking.setBounds(backingRow().removeFromRight(kChooseWidth).reduced(0, 4));
+        referenceBox.setBounds(backingWell());
         area.removeFromTop(kTitleHeight + kHintHeight + kGap + kRowHeight * 2 + kGap);
         alignedToggle.setBounds(area.removeFromTop(kTickHeight).removeFromLeft(40));
         auto footer = card.reduced(kPad).removeFromBottom(kFooterHeight);
@@ -196,12 +244,14 @@ void WizardOverlay::paint(juce::Graphics& g)
         g.drawFittedText(model.existingProject ? TR("wizard.files_hint_project") : TR("wizard.files_hint"),
                          area.removeFromTop(kHintHeight), juce::Justification::centredLeft, 1, 0.85f);
         const auto row = [&](juce::Rectangle<int> bounds, const juce::String& label, const juce::String& name,
-                             const juce::String& empty, bool chooser)
+                             const juce::String& empty, bool chooser, bool listed = false)
         {
             g.setColour(wizardui::kText);
             g.setFont(AppFont::getFont(14.0f));
             g.drawFittedText(label, bounds.removeFromLeft(kRowLabelWidth).withTrimmedRight(8),
                              juce::Justification::centredLeft, 1, 0.8f);
+            if (listed)
+                return; // the list of reference tracks is there instead
             if (chooser)
                 bounds.removeFromRight(kChooseWidth + 10);
             const auto well = bounds.reduced(0, 4);
@@ -215,7 +265,8 @@ void WizardOverlay::paint(juce::Graphics& g)
             model.existingProject ? voiceName : model.voice.getFileName(), TR("wizard.drop_here"),
             !model.existingProject);
         row(backingRow(), TR("wizard.backing"), model.backing.getFileName(),
-            model.existingProject ? TR("wizard.no_backing") : TR("wizard.drop_here"), true);
+            model.existingProject ? TR("wizard.no_backing") : TR("wizard.drop_here"), true,
+            model.offersReferences);
         area.removeFromTop(kGap + kRowHeight * 2 + kGap);
         auto tick = area.removeFromTop(kTickHeight);
         tick.removeFromLeft(44);

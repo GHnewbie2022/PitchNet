@@ -47,8 +47,9 @@ public:
 
     /** `root`: the major root of the key's seven notes (wizard::Model). */
     std::function<void(int stretch, int root)> onKey;
-    /** The mode of the song, chosen from a stretch's list. */
-    std::function<void(ScaleMode)> onMode;
+    /** A stretch's own mode, chosen from its list: its seven notes stay,
+     *  its tonic is the mode's. The other stretches keep theirs. */
+    std::function<void(int stretch, ScaleMode)> onMode;
     std::function<void()> onPlayStop;
     std::function<void(double seconds)> onSeek;
     std::function<void()> onAddChange;

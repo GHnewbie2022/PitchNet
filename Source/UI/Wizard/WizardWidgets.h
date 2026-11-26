@@ -104,7 +104,7 @@ public:
     void paintButton(juce::Graphics& g, bool over, bool) override
     {
         g.setColour((over ? kText : APP_COLOR_TEXT_MUTED).withAlpha(isEnabled() ? 1.0f : 0.4f));
-        g.setFont(AppFont::getFont(13.0f));
+        g.setFont(AppFont::getFont(14.0f));
         g.drawText(getButtonText(), getLocalBounds(), justification, true);
     }
     juce::Justification justification = juce::Justification::centredLeft;
@@ -149,7 +149,7 @@ public:
         g.drawText(title, text.removeFromTop(24), juce::Justification::centredLeft, true);
         text.removeFromTop(4);
         g.setColour(APP_COLOR_TEXT_MUTED);
-        g.setFont(AppFont::getFont(13.0f));
+        g.setFont(AppFont::getFont(14.0f));
         g.drawFittedText(detail, text, juce::Justification::topLeft, 4, 0.9f);
     }
 

@@ -8,8 +8,10 @@
 #include "../Audio/RealtimePitchProcessor.h"
 #include "../Audio/IO/MidiExporter.h"
 #include "../Models/ProjectSerializer.h"
+#include "../Models/SessionSerializer.h"
 #include "../Models/ProjectTimelineOffset.h"
 #include "../Utils/AppLogger.h"
+#include "../Utils/AudioFileTypes.h"
 #include "../Utils/Constants.h"
 #include "../Utils/UI/Theme.h"
 #include "../Utils/Localization.h"
@@ -18,6 +20,7 @@
 #include "../Utils/PlatformPaths.h"
 #include "../Utils/SHA256Utils.h"
 #include "../Utils/UI/WindowSizing.h"
+#include "../Utils/UI/UiScale.h"
 #include "BinaryData.h"
 #include <cstdlib>
 #include <algorithm>
@@ -782,7 +785,7 @@ MainComponent::MainComponent(bool enableAudioDevice)
                      false);
 
   // Left side panel (slides in from the left, same width as the right panel):
-  // the host's tracks in the plug-in, the voice and the accompaniment in the
+  // the host's tracks in the plug-in, the session's own tracks in the
   // standalone (MixerPanel).
   if (isPluginMode())
   {
@@ -790,40 +793,16 @@ MainComponent::MainComponent(bool enableAudioDevice)
   }
   else
   {
+    // As wide as the right panel: a track's name, its marks and its level
+    // need the room.
+    workspace.setLeftPanelWidth(250);
     workspace.setLeftPanelContent("mixer", TR("panel.tracks"), &mixerPanel);
     toolbar.setLeftPanelAvailable(true);
-    mixerPanel.onVoiceGainChanged = [this](float dB)
-    {
-      if (auto *project = getProject())
-        project->setVocalGainDb(dB);
-      if (auto *engine = editorController ? editorController->getAudioEngine() : nullptr)
-        engine->setVoiceGainDb(dB);
-    };
-    mixerPanel.onBackingGainChanged = [this](float dB)
-    {
-      if (auto *project = getProject())
-      {
-        auto backing = project->getBacking();
-        backing.gainDb = dB;
-        project->setBacking(std::move(backing));
-      }
-      if (auto *engine = editorController ? editorController->getAudioEngine() : nullptr)
-        engine->setBackingGainDb(dB);
-    };
-    mixerPanel.onBackingAudibleChanged = [this](bool audible)
-    {
-      if (auto *project = getProject())
-      {
-        auto backing = project->getBacking();
-        backing.audible = audible;
-        project->setBacking(std::move(backing));
-      }
-      if (auto *engine = editorController ? editorController->getAudioEngine() : nullptr)
-        engine->setBackingAudible(audible);
-    };
-    mixerPanel.onChooseBacking = [this]() { chooseProjectBacking(); };
-    mixerPanel.onRemoveBacking = [this]() { removeProjectBacking(); };
-    mixerPanel.onOpenWizard = [this]() { showWizard(); };
+    // The panel's rows are the session's tracks; it begins with the one that
+    // is tuned, selected.
+    selectedTrackId = session.addTrack(SessionTrack::Kind::editable);
+    savedSessionSnapshot = sessionSnapshot();
+    connectMixerPanel();
   }
   trackListPanel.onPreferredHeightChanged = [this]()
   {
@@ -850,6 +829,25 @@ MainComponent::MainComponent(bool enableAudioDevice)
   parameterPanel.setPluginMode(isPluginMode());
   parameterPanel.setUiBrightness(settingsManager->getUiBrightnessPercent());
   applyUiBrightness(settingsManager->getUiBrightnessPercent());
+  if (enableAudioDeviceFlag && !isPluginMode())
+    applyUiScale(settingsManager->getUiScalePercent());
+  // Test switch: PITCHNET_UI_SCALE_SCRIPT="150,200,100" picks those sizes one
+  // after another (the first 4 s after launch, then every 2 s), by the road
+  // the picker's click takes - a window covered by another App cannot be clicked.
+  if (enableAudioDeviceFlag && !isPluginMode())
+  {
+    juce::StringArray steps;
+    steps.addTokens(juce::SystemStats::getEnvironmentVariable("PITCHNET_UI_SCALE_SCRIPT", {}), ",", {});
+    steps.removeEmptyStrings();
+    for (int i = 0; i < steps.size(); ++i)
+      juce::Timer::callAfterDelay(
+          4000 + i * 2000,
+          [safeThis = juce::Component::SafePointer<MainComponent>(this), percent = steps[i].getIntValue()]
+          {
+            if (safeThis != nullptr)
+              safeThis->chooseUiScale(percent);
+          });
+  }
   const bool showBreathsAndSibilance = settingsManager->getShowBreathsAndSibilance();
   parameterPanel.setNoiseVisibility(showBreathsAndSibilance);
   pianoRoll.setNoiseVisibility(showBreathsAndSibilance);
@@ -875,6 +873,7 @@ MainComponent::MainComponent(bool enableAudioDevice)
     settingsManager->setUiBrightnessPercent(brightnessPercent);
     applyUiBrightness(brightnessPercent);
   };
+  parameterPanel.onUiScaleChanged = [this](int percent) { chooseUiScale(percent); };
   parameterPanel.onDebugRecordingChanged = [this](bool on)
   {
     auto *project = getProject();
@@ -964,6 +963,10 @@ MainComponent::MainComponent(bool enableAudioDevice)
   toolbar.onStretchRootChosen = [this](int stretch, int root)
   {
     pianoRoll.setStretchKey(stretch, root); // one history step, as from the flag's menu
+  };
+  toolbar.onStretchModeChosen = [this](int stretch, ScaleMode mode)
+  {
+    pianoRoll.setStretchMode(stretch, mode); // that stretch's mode alone
   };
   pianoRoll.onKeyChangesEdited = [this]()
   {
@@ -1301,6 +1304,26 @@ MainComponent::MainComponent(bool enableAudioDevice)
       // Throttle cursor updates - store position and let timer handle it
       safeThis->pendingCursorTime.store(position);
       safeThis->hasPendingCursorUpdate.store(true); });
+
+    // The session's tracks are played by this engine (SessionMixer).
+    sessionMixer.setEngine(audioEngine);
+    sessionMixer.onChanged = [this]() { refreshMixerPanel(); };
+    refreshMixerPanel();
+    sessionMixer.onUnreadable = [this](const juce::File &file)
+    {
+      StyledMessageBox::show(this, TR("dialog.open_failed"),
+                             TR("dialog.backing_unreadable") + "\n" + file.getFullPathName(),
+                             StyledMessageBox::WarningIcon);
+    };
+    sessionMixer.onMissing = [this](const std::vector<juce::String> &ids)
+    {
+      askForMissingReferences(ids);
+    };
+    audioEngine->onDeviceRateChanged = [safeThis](int)
+    {
+      if (safeThis != nullptr)
+        safeThis->sessionMixer.deviceRateChanged();
+    };
 
     audioEngine->setFinishCallback([safeThis]()
                                    {
@@ -1724,6 +1747,93 @@ void MainComponent::applyUiBrightness(double brightnessPercent)
   repaint();
 }
 
+void MainComponent::chooseUiScale(int percent)
+{
+  settingsManager->setUiScalePercent(percent);
+  settingsManager->saveConfig();
+  // After this click has finished: the button under the mouse is about to
+  // change size.
+  juce::MessageManager::callAsync(
+      [safeThis = juce::Component::SafePointer<MainComponent>(this), percent]
+      {
+        if (safeThis != nullptr)
+          safeThis->applyUiScale(percent);
+      });
+}
+
+void MainComponent::clearRecentFiles()
+{
+  recentFiles.clear();
+  if (settingsManager)
+  {
+    settingsManager->setRecentFiles(recentFiles);
+    settingsManager->saveConfig();
+  }
+  refreshRecentFilesMenu();
+  if (welcomeOverlay != nullptr)
+  {
+    welcomeOverlay->setRecentFiles(recentFiles);
+    layOutStartScreen(*welcomeOverlay, welcomeOverlay->naturalCardSize());
+  }
+}
+
+void MainComponent::applyUiScale(int percent)
+{
+  if (isPluginMode())
+    return;
+
+  auto &desktop = juce::Desktop::getInstance();
+  const WindowSizing::Constraints constraints;
+  auto *window = dynamic_cast<juce::ResizableWindow *>(getTopLevelComponent());
+
+  // The screen in points at 100 %: JUCE reports it divided by the scale in use.
+  int fitted = uiscale::snapped(percent);
+  {
+    const float before = desktop.getGlobalScaleFactor();
+    const auto *display = window != nullptr ? WindowSizing::getDisplayForComponent(window)
+                                            : WindowSizing::getPrimaryDisplay();
+    if (display != nullptr)
+      fitted = uiscale::fitting(
+          fitted, juce::roundToInt(static_cast<float>(display->userArea.getWidth()) * before),
+          juce::roundToInt(static_cast<float>(display->userArea.getHeight()) * before),
+          constraints.minWidth, constraints.minHeight);
+  }
+
+  // Where the window is on screen, in screen points, before anything moves.
+  const float scaleBefore = desktop.getGlobalScaleFactor();
+  const auto onScreen = window != nullptr ? window->getBounds().toFloat() * scaleBefore
+                                          : juce::Rectangle<float>();
+
+  desktop.setGlobalScaleFactor(uiscale::factor(fitted));
+  parameterPanel.setUiScale(fitted);
+  if (welcomeOverlay != nullptr)
+    welcomeOverlay->setUiScale(fitted);
+  LOG("MainComponent: interface size " + juce::String(fitted) + "% (asked " +
+      juce::String(percent) + "%)");
+
+  // The window stays where it is on screen, so it now holds fewer (or more)
+  // points: keep it no smaller than the layout needs and inside the screen.
+  if (window == nullptr)
+    return;
+  const auto *display = WindowSizing::getDisplayForComponent(window);
+  if (display == nullptr)
+    return;
+  const auto maxBounds = WindowSizing::getMaxBounds(*display);
+  window->setResizeLimits(juce::jmin(constraints.minWidth, maxBounds.getWidth()),
+                          juce::jmin(constraints.minHeight, maxBounds.getHeight()),
+                          maxBounds.getWidth(), maxBounds.getHeight());
+  // Back to the same place on screen. setResizeLimits has just re-fitted the
+  // window through JUCE's constrainer, which counts the native title bar in
+  // screen points against a screen measured in scaled points: at 150 % and
+  // 200 % that pushed a window filling the screen down and made it shorter.
+  auto bounds = (onScreen / uiscale::factor(fitted)).toNearestInt();
+  bounds.setSize(juce::jlimit(juce::jmin(constraints.minWidth, maxBounds.getWidth()),
+                              maxBounds.getWidth(), bounds.getWidth()),
+                 juce::jlimit(juce::jmin(constraints.minHeight, maxBounds.getHeight()),
+                              maxBounds.getHeight(), bounds.getHeight()));
+  window->setBounds(bounds.constrainedWithin(maxBounds));
+}
+
 void MainComponent::resized()
 {
   if (auto *project = getProject(); project && getWidth() > 0 && getHeight() > 0)
@@ -1748,9 +1858,9 @@ void MainComponent::resized()
   if (settingsOverlay)
     settingsOverlay->setBounds(getLocalBounds());
   if (welcomeOverlay)
-    layOutStartScreen(*welcomeOverlay);
+    layOutStartScreen(*welcomeOverlay, welcomeOverlay->naturalCardSize());
   if (wizardOverlay)
-    layOutStartScreen(*wizardOverlay);
+    layOutStartScreen(*wizardOverlay, juce::Point<int>(660, 528));
 
   analysisBackdrop.setBounds(getLocalBounds());
   analysisProgressPopup.setBounds(getLocalBounds().withSizeKeepingCentre(399, 98));
@@ -1806,11 +1916,7 @@ void MainComponent::timerCallback()
 
   // The open project's file, or its recording until it is saved.
   {
-    juce::File document;
-    if (const auto *open = getProject())
-      document = open->getProjectFilePath() != juce::File{} ? open->getProjectFilePath()
-                                                           : open->getFilePath();
-    toolbar.setDocumentName(document);
+    toolbar.setDocumentName(documentFile());
     // And the recording it plays and renders from (none in the plug-in: the
     // host's audio has no path).
     const auto *open = getProject();
@@ -1952,11 +2058,7 @@ void MainComponent::requestClose(std::function<void()> onClose)
   if (closePromptActive || fileChooser != nullptr || isLoadingAudio.load())
     return;
 
-  auto *project = getProject();
-  if (!project || (project->getAudioData().waveform.getNumSamples() == 0 &&
-                   project->getNotes().empty()) ||
-      (project->getProjectFilePath() != juce::File{} &&
-       savedProjectSnapshot == projectSaveSnapshot()))
+  if (!hasUnsavedChanges())
   {
     onClose();
     return;
@@ -2007,164 +2109,7 @@ void MainComponent::requestClose(std::function<void()> onClose)
 #endif
 }
 
-void MainComponent::saveProject(bool saveAs, std::function<void(bool)> onComplete)
-{
-  if (!juce::MessageManager::getInstance()->isThisTheMessageThread())
-  {
-    juce::Component::SafePointer<MainComponent> safeThis(this);
-    juce::MessageManager::callAsync([safeThis, saveAs, onComplete]()
-                                    {
-      if (safeThis != nullptr)
-        safeThis->saveProject(saveAs, onComplete); });
-    return;
-  }
-
-  auto *project = getProject();
-  if (!project)
-  {
-    if (onComplete) onComplete(false);
-    return;
-  }
-
-  project->uiWidth = getWidth();
-  project->uiHeight = getHeight();
-  rememberViewInProject(*project);
-
-  auto ensureAudioSha = [project]()
-  {
-    auto audioFile = project->getFilePath();
-    if (audioFile.existsAsFile())
-      project->setAudioSha256(SHA256Utils::fileSHA256(audioFile));
-  };
-
-  auto target = saveAs ? juce::File{} : project->getProjectFilePath();
-  // UI tests only: PITCHNET_SAVE_FILE names the file a project is saved to
-  // when it has none yet (or is saved as another), so the save runs without
-  // the system's Save panel (which cannot be driven in the background).
-  // What is written is the same.
-  if (target == juce::File{})
-    if (const char *named = std::getenv("PITCHNET_SAVE_FILE"))
-      target = juce::File(juce::String::fromUTF8(named));
-  if (target == juce::File{})
-  {
-    // Prevent re-triggering while dialog is open
-    if (fileChooser != nullptr)
-    {
-      if (onComplete) onComplete(false);
-      return;
-    }
-
-    // Default next to audio if possible
-    auto audio = project->getFilePath();
-    if (audio.existsAsFile())
-      target = audio.withFileExtension("pitchnet");
-    else
-      target =
-          juce::File::getSpecialLocation(juce::File::userDocumentsDirectory)
-              .getChildFile("Untitled.pitchnet");
-
-#if JUCE_WINDOWS && JUCE_MODAL_LOOPS_PERMITTED
-    juce::FileChooser chooser(TR("dialog.save_project"), target, "*.pitchnet",
-                              true, false, this);
-    if (!chooser.browseForFileToSave(true))
-    {
-      if (onComplete) onComplete(false);
-      return;
-    }
-
-    auto file = chooser.getResult();
-    if (file == juce::File{})
-    {
-      if (onComplete) onComplete(false);
-      return;
-    }
-
-    if (file.getFileExtension().isEmpty())
-      file = file.withFileExtension("pitchnet");
-
-    toolbar.showProgress(TR("progress.saving"));
-    toolbar.setProgress(-1.0f);
-
-    ensureAudioSha();
-    const bool ok = ProjectSerializer::saveToFile(*project, file);
-    if (ok)
-      project->setProjectFilePath(file);
-
-    if (ok) savedProjectSnapshot = projectSaveSnapshot();
-    toolbar.hideProgress();
-    if (!ok)
-      StyledMessageBox::show(this, TR("dialog.save_failed"), TR("dialog.project_save_failed"), StyledMessageBox::WarningIcon);
-    if (onComplete) onComplete(ok);
-    return;
-#else
-    fileChooser = std::make_unique<juce::FileChooser>(
-        TR("dialog.save_project"), target, "*.pitchnet");
-
-    auto chooserFlags = juce::FileBrowserComponent::saveMode |
-                        juce::FileBrowserComponent::canSelectFiles |
-                        juce::FileBrowserComponent::warnAboutOverwriting;
-
-    juce::Component::SafePointer<MainComponent> safeThis(this);
-    fileChooser->launchAsync(chooserFlags, [safeThis, onComplete](
-                                               const juce::FileChooser &fc)
-                             {
-      if (safeThis == nullptr)
-        return;
-
-      auto file = fc.getResult();
-      safeThis->fileChooser
-          .reset(); // Allow next dialog to open (must be after getResult)
-
-      if (file == juce::File{}) {
-        if (onComplete) onComplete(false);
-        return;
-      }
-
-      if (file.getFileExtension().isEmpty())
-        file = file.withFileExtension("pitchnet");
-
-      safeThis->toolbar.showProgress(TR("progress.saving"));
-      safeThis->toolbar.setProgress(-1.0f);
-
-      auto *project = safeThis ? safeThis->getProject() : nullptr;
-      if (!project) {
-        safeThis->toolbar.hideProgress();
-        if (onComplete) onComplete(false);
-        return;
-      }
-      auto audioFile = project->getFilePath();
-      if (audioFile.existsAsFile())
-        project->setAudioSha256(SHA256Utils::fileSHA256(audioFile));
-      const bool ok = ProjectSerializer::saveToFile(*project, file);
-      if (ok)
-        project->setProjectFilePath(file);
-
-      if (ok)
-        safeThis->savedProjectSnapshot = safeThis->projectSaveSnapshot();
-      safeThis->toolbar.hideProgress();
-      if (!ok)
-        StyledMessageBox::show(safeThis.getComponent(), TR("dialog.save_failed"),
-                               TR("dialog.project_save_failed"), StyledMessageBox::WarningIcon);
-      if (onComplete) onComplete(ok); });
-
-    return;
-#endif
-  }
-
-  toolbar.showProgress(TR("progress.saving"));
-  toolbar.setProgress(-1.0f);
-
-  ensureAudioSha();
-  const bool ok = ProjectSerializer::saveToFile(*project, target);
-  if (ok)
-    project->setProjectFilePath(target); // its own file already, or the one just named
-  if (ok) savedProjectSnapshot = projectSaveSnapshot();
-
-  toolbar.hideProgress();
-  if (!ok)
-    StyledMessageBox::show(this, TR("dialog.save_failed"), TR("dialog.project_save_failed"), StyledMessageBox::WarningIcon);
-  if (onComplete) onComplete(ok);
-}
+// saveProject is in Main/MainComponent_Session.cpp.
 
 void MainComponent::openFile()
 {
@@ -2185,7 +2130,8 @@ void MainComponent::openFile()
   // The plugin takes its audio from the host, so it opens projects only.
   fileChooser = std::make_unique<juce::FileChooser>(
       TR("dialog.select_audio"), juce::File{},
-      isPluginMode() ? "*.pitchnet" : "*.pitchnet;*.wav;*.mp3;*.flac;*.aiff");
+      isPluginMode() ? juce::String("*.pitchnet")
+                     : "*." + SessionSerializer::extension() + ";*.pitchnet;" + audiofiles::patterns());
 
   auto chooserFlags = juce::FileBrowserComponent::openMode |
                       juce::FileBrowserComponent::canSelectFiles;
@@ -2200,15 +2146,9 @@ void MainComponent::openFile()
         auto file = fc.getResult();
         safeThis->fileChooser.reset(); // Allow next dialog to open
         if (file.existsAsFile()) {
-          const bool isProject = file.hasFileExtension("pitchnet");
-          if (safeThis->isPluginMode() && !isProject)
+          if (safeThis->isPluginMode() && !file.hasFileExtension("pitchnet"))
             return;
-          safeThis->addRecentFile(file);
-          safeThis->dismissStartScreens();
-          if (isProject)
-            safeThis->openProjectFile(file);
-          else
-            safeThis->loadAudioFile(file);
+          safeThis->confirmThenOpen(file);
         } });
 }
 
@@ -2321,11 +2261,7 @@ void MainComponent::openRecentFile(const juce::File &file)
     return;
   }
 
-  dismissStartScreens();
-  if (file.hasFileExtension("pitchnet") || file.hasFileExtension(".pitchnet"))
-    openProjectFile(file);
-  else
-    loadAudioFile(file);
+  confirmThenOpen(file);
 }
 
 // openProjectFile and loadAudioFile implementations are in Main/MainComponent_ProjectIO.cpp
@@ -2468,12 +2404,31 @@ void MainComponent::exportFile()
                                   ? exportAudio.sourceSampleRate
                                   : exportAudio.sampleRate;
   juce::Component::SafePointer<MainComponent> safeThis(this);
-  // With an accompaniment linked (the standalone), the dialog asks which
-  // track: the voice, the accompaniment, or the two together.
-  const bool offerTracks = !isPluginMode() && project->getBacking().isSet();
+  // With reference tracks beside the voice (the standalone), the dialog
+  // asks which track: the voice, one of them, or all as they play together.
+  const auto exportReferences = [safeThis]() {
+    std::vector<ExportHelper::ExportReference> references;
+    if (safeThis == nullptr || safeThis->isPluginMode())
+      return references;
+    int place = 0;
+    for (const auto &track : safeThis->session.getTracks())
+    {
+      ++place;
+      if (!track.isReference() || !track.hasFile())
+        continue;
+      ExportHelper::ExportReference reference;
+      reference.id = track.id;
+      reference.name = track.name.isNotEmpty() ? track.name : TR("mixer.track_n").replace("{n}", juce::String(place));
+      reference.file = track.file;
+      reference.gainDb = track.gainDb;
+      reference.heard = safeThis->session.isAudible(track);
+      references.push_back(std::move(reference));
+    }
+    return references;
+  };
   ExportHelper::showExportSettingsDialogAsync(
       this, inputSampleRate, settingsManager->getExportSettings(),
-      [safeThis](std::optional<ExportHelper::ExportSettings> exportSettings)
+      [safeThis, exportReferences](std::optional<ExportHelper::ExportSettings> exportSettings)
       {
         if (safeThis == nullptr || !exportSettings.has_value())
           return;
@@ -2481,7 +2436,7 @@ void MainComponent::exportFile()
         safeThis->settingsManager->setExportSettings(*exportSettings);
         safeThis->settingsManager->saveConfig();
 
-        auto performExport = [safeThis, exportSettings](const juce::File &targetFile)
+        auto performExport = [safeThis, exportSettings, exportReferences](const juce::File &targetFile)
         {
           if (safeThis == nullptr)
             return;
@@ -2497,25 +2452,28 @@ void MainComponent::exportFile()
 
           // The recording at its own rate with the edits in (spec Q5), so
           // exporting at the recording's rate converts nothing unedited.
-          // (Not needed for the accompaniment alone.)
+          // (Not needed for a reference track alone.)
           juce::AudioBuffer<float> sourceBuffer;
           int sourceRate = 0;
-          if (exportSettings->track != ExportHelper::ExportTrack::backing)
+          if (exportSettings->track != ExportHelper::ExportTrack::reference)
           {
             auto playback = sourceaudio::build(activeProject->getAudioData());
             sourceBuffer = std::move(playback.audio);
             sourceRate = playback.sampleRate;
           }
-          // The accompaniment and the two faders, for it alone or the whole.
-          const auto backing = activeProject->getBacking();
-          const float voiceDb = activeProject->getVocalGainDb();
+          // The reference tracks and every fader, mute and solo, as they are
+          // now: for one track alone or the whole.
+          const auto references = exportReferences();
+          const auto *voiceTrack = safeThis->isPluginMode() ? nullptr : safeThis->session.editable();
+          const float voiceDb = voiceTrack != nullptr ? voiceTrack->gainDb : 0.0f;
+          const bool voiceHeard = voiceTrack == nullptr || safeThis->session.isAudible(*voiceTrack);
 
           safeThis->toolbar.showProgress(TR("progress.exporting_audio"));
           safeThis->toolbar.setProgress(-1.0f);
           safeThis->toolbar.setEnabled(false);
 
           std::thread([safeThis, settings = *exportSettings, file = std::move(file),
-                       sourceBuffer = std::move(sourceBuffer), sourceRate, backing, voiceDb]() mutable
+                       sourceBuffer = std::move(sourceBuffer), sourceRate, references, voiceDb, voiceHeard]() mutable
                       {
             juce::String error;
             bool success = false;
@@ -2525,7 +2483,7 @@ void MainComponent::exportFile()
               // The track asked for, at the channels and rate asked for
               // (ExportHelper::buildExportAudio).
               auto built = ExportHelper::buildExportAudio(settings, sourceBuffer, sourceRate,
-                                                          backing, voiceDb);
+                                                          voiceDb, voiceHeard, references);
               if (built.error.isNotEmpty())
               {
                 error = built.error;
@@ -2616,17 +2574,9 @@ void MainComponent::exportFile()
 
             // Save dialogs need a full file path to initialise both the folder
             // and filename consistently across native platform backends.
-            // The accompaniment and the whole go under their own names, not
+            // A reference track and the whole go under their own names, not
             // offered over the voice's export.
-            const auto extension = ExportHelper::getFormatExtension(exportSettings->format);
-            if (defaultFile != juce::File{} &&
-                exportSettings->track != ExportHelper::ExportTrack::voice)
-              defaultFile = defaultFile.getSiblingFile(
-                  defaultFile.getFileNameWithoutExtension() +
-                  (exportSettings->track == ExportHelper::ExportTrack::mix ? "_mix." : "_backing.") +
-                  extension);
-            else if (defaultFile != juce::File{})
-              defaultFile = defaultFile.withFileExtension(extension);
+            defaultFile = ExportHelper::exportFileFor(defaultFile, *exportSettings, exportReferences());
           }
         }
 
@@ -2649,7 +2599,7 @@ void MainComponent::exportFile()
                 return;
               performExport(file); });
       },
-      offerTracks);
+      exportReferences());
 }
 
 void MainComponent::exportMidiFile()
@@ -3801,10 +3751,9 @@ bool MainComponent::isInterestedInFileDrag(const juce::StringArray &files)
 
   for (const auto &file : files)
   {
-    if (file.endsWithIgnoreCase(".pitchnet") || file.endsWithIgnoreCase(".wav") ||
-        file.endsWithIgnoreCase(".mp3") ||
-        file.endsWithIgnoreCase(".flac") || file.endsWithIgnoreCase(".aiff") ||
-        file.endsWithIgnoreCase(".ogg") || file.endsWithIgnoreCase(".m4a"))
+    const juce::File dropped(file);
+    if (dropped.hasFileExtension("pitchnet") || SessionSerializer::isSessionFile(dropped) ||
+        audiofiles::isAudioFile(dropped))
       return true;
   }
   return false;
@@ -3815,14 +3764,15 @@ void MainComponent::filesDropped(const juce::StringArray &files, int x, int y)
   if (files.isEmpty())
     return;
 
-  // On the wizard's files page a recording is for the wizard: the row it is
-  // dropped on, or the first one empty. A project is opened, as anywhere.
-  const juce::File first(files[0]);
-  if (wizardIsShowing() && !first.hasFileExtension("pitchnet") &&
-      wizardOverlay->takeDroppedFile(first, wizardOverlay->getLocalPoint(this, juce::Point<int>(x, y))))
-    return;
-
-  openFileFromPath(first);
+  // What the files do is trackdrop::decide's to say (Main/TrackDrop.h).
+  // Dropped on the track list's own rows they reach the panel instead
+  // (MixerPanel::filesDropped); left of the canvas with the panel open is
+  // the room under the list: a new track for each.
+  const bool startScreen = wizardIsShowing() || (welcomeOverlay != nullptr && welcomeOverlay->isVisible());
+  const bool underList = !isPluginMode() && workspace.isLeftPanelVisible() && !startScreen &&
+                         x < workspace.getX() + workspace.getMainViewX() && y >= workspace.getY();
+  handleDroppedFiles(files, underList ? trackdrop::Place::addRow : trackdrop::Place::elsewhere, {},
+                     juce::Point<int>(x, y));
 }
 
 void MainComponent::openFileFromPath(const juce::File &file)
@@ -3843,11 +3793,7 @@ void MainComponent::openFileFromPath(const juce::File &file)
     return;
   }
 
-  dismissStartScreens();
-  if (file.hasFileExtension("pitchnet") || file.hasFileExtension(".pitchnet"))
-    openProjectFile(file);
-  else
-    loadAudioFile(file);
+  confirmThenOpen(file);
 }
 
 void MainComponent::setHostAudio(const juce::AudioBuffer<float> &buffer,
@@ -4938,7 +4884,20 @@ void MainComponent::restoreProjectPresentation()
   if (auto *editor = findParentComponentOfClass<juce::AudioProcessorEditor>())
     editor->setSize(size.x, size.y);
   else if (auto *window = findParentComponentOfClass<juce::DocumentWindow>())
+  {
     window->setContentComponentSize(size.x, size.y);
+    // The window grows from its top-left corner: bring it back inside the
+    // screen when that pushed an edge off it (more likely at a larger
+    // interface size, where the screen holds fewer points).
+    if (auto *display = WindowSizing::getDisplayForComponent(window))
+    {
+      const auto maxBounds = WindowSizing::getMaxBounds(*display);
+      auto bounds = window->getBounds();
+      bounds.setSize(juce::jmin(bounds.getWidth(), maxBounds.getWidth()),
+                     juce::jmin(bounds.getHeight(), maxBounds.getHeight()));
+      window->setBounds(bounds.constrainedWithin(maxBounds));
+    }
+  }
   else
     setSize(size.x, size.y);
 }

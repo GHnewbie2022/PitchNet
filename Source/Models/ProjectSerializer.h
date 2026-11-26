@@ -46,6 +46,12 @@ public:
     // would show and snap to one key throughout, and save the project
     // without any of them. So it refuses the file. Versions 6 to 10 still
     // open, with none of these.
+    // Since the track list (spec section 15) the accompaniment and the
+    // levels are the session's (SessionSerializer): "backing" and
+    // "vocalGainDb" are no longer written. They are still read, into
+    // Project::getLegacyMix(), for the session a track file opened by itself
+    // makes. The format number stays 11: a file without them is one a build
+    // of format 11 opens.
     static constexpr int FORMAT_VERSION = 11;
     static constexpr int STRETCH_BY_KIND = 2;
     static constexpr int FIRST_WARP_FORMAT_VERSION = 6;

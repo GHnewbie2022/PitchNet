@@ -100,12 +100,16 @@ void AudioEngine::shutdownAudio() {
 
 void AudioEngine::prepareToPlay(int samplesPerBlockExpected,
                                 double sampleRate) {
+  const bool rateChanged = std::abs(currentSampleRate - sampleRate) > 0.5;
   currentSampleRate = sampleRate;
   playbackRatio = static_cast<double>(waveformSampleRate) / sampleRate;
   interpolator.reset();
   fractionalPosition = 0.0;
-  if (deviceSourceSampleRate > 0 &&
-      std::abs(static_cast<double>(waveformSampleRate) - sampleRate) > 0.5)
+  // The project's audio is at another rate, or there are layers that were
+  // given at the rate the device had: both are seen to on the message thread.
+  if ((deviceSourceSampleRate > 0 &&
+       std::abs(static_cast<double>(waveformSampleRate) - sampleRate) > 0.5) ||
+      (rateChanged && layerCount.load() > 0))
     triggerAsyncUpdate();
 
 }
@@ -345,41 +349,43 @@ void AudioEngine::getNextAudioBlock(
   if (std::abs(gain - 1.0f) > 0.0001f) // Only apply if not unity gain
     outputBuffer->applyGain(startSample, numOutputSamples, gain);
 
-  // The accompaniment, read at the places the block just read the project's
+  // The layers, each read at the places the block just read the project's
   // audio at (the same walk through a loop). Only sample for sample: in the
-  // moment after a device rate change the two are not on one grid.
-  const auto &backing =
-      backingConverted.getNumSamples() > 0 ? backingConverted : backingSource;
-  if (unity && backingAudible.load() && backing.getNumSamples() > 0 &&
-      backingRate == activeSampleRate) {
-    const float backingLevel = backingGain.load();
-    const int64_t backingLength = backing.getNumSamples();
-    const int backingChannels = backing.getNumChannels();
-    int64_t at = blockStart;
-    int remaining = numOutputSamples;
-    int offset = 0;
-    while (remaining > 0 && backingLevel > 0.0f) {
-      const int64_t segmentEnd = loopActive ? loopEnd : waveformLength;
-      const int64_t available = segmentEnd - at;
-      if (available <= 0) {
-        if (!loopActive)
-          break;
-        at = loopStart;
+  // moment after a device rate change they are not on one grid.
+  if (unity)
+    for (const auto &layer : layers) {
+      const auto &audio = layer->audio;
+      const float level = layer->gain.load();
+      if (!layer->audible.load() || audio.getNumSamples() <= 0 ||
+          layer->rate != activeSampleRate || !(level > 0.0f))
         continue;
+      const int64_t layerLength = audio.getNumSamples();
+      const int layerChannels = audio.getNumChannels();
+      int64_t at = blockStart;
+      int remaining = numOutputSamples;
+      int offset = 0;
+      while (remaining > 0) {
+        const int64_t segmentEnd = loopActive ? loopEnd : waveformLength;
+        const int64_t available = segmentEnd - at;
+        if (available <= 0) {
+          if (!loopActive)
+            break;
+          at = loopStart;
+          continue;
+        }
+        const int count = static_cast<int>(std::min<int64_t>(remaining, available));
+        const int readable = static_cast<int>(
+            std::max<int64_t>(0, std::min<int64_t>(count, layerLength - at)));
+        if (readable > 0)
+          for (int ch = 0; ch < outputBuffer->getNumChannels(); ++ch)
+            outputBuffer->addFrom(ch, startSample + offset, audio,
+                                  std::min(ch, layerChannels - 1),
+                                  static_cast<int>(at), readable, level);
+        at += count;
+        remaining -= count;
+        offset += count;
       }
-      const int count = static_cast<int>(std::min<int64_t>(remaining, available));
-      const int readable = static_cast<int>(
-          std::max<int64_t>(0, std::min<int64_t>(count, backingLength - at)));
-      if (readable > 0)
-        for (int ch = 0; ch < outputBuffer->getNumChannels(); ++ch)
-          outputBuffer->addFrom(ch, startSample + offset, backing,
-                                std::min(ch, backingChannels - 1),
-                                static_cast<int>(at), readable, backingLevel);
-      at += count;
-      remaining -= count;
-      offset += count;
     }
-  }
 
   // The sound laid over once (the scale a key is confirmed with): from where
   // it had got to, whatever the transport did.
@@ -561,48 +567,81 @@ void AudioEngine::convertForDeviceRate() {
     const auto source = deviceSourceWaveform; // loadWaveform replaces it
     loadWaveform(source, deviceSourceSampleRate, true);
   }
-  if (backingSource.getNumSamples() > 0) {
-    const auto source = backingSource; // setBacking replaces it
-    setBacking(source, backingSourceRate);
-  }
   // A scale half played is not worth converting: it is played again.
   stopOverlay();
+  // The layers are their owner's to give again, at the rate there is now.
+  if (onDeviceRateChanged)
+    onDeviceRateChanged(getDeviceRate());
 }
 
-void AudioEngine::setBacking(const juce::AudioBuffer<float> &buffer, int sampleRate) {
-  if (buffer.getNumSamples() <= 0 || sampleRate <= 0) {
-    clearBacking();
+AudioEngine::Layer *AudioEngine::findLayer(const juce::String &id) const {
+  for (const auto &layer : layers)
+    if (layer->id == id)
+      return layer.get();
+  return nullptr;
+}
+
+void AudioEngine::installLayers(std::vector<std::shared_ptr<Layer>> next) {
+  layerCount.store(static_cast<int>(next.size()));
+  {
+    const juce::SpinLock::ScopedLockType lock(waveformLock);
+    std::swap(layers, next);
+  }
+  // `next` now holds the list there was: what is no longer in the new one
+  // is freed here, not on the audio thread.
+}
+
+void AudioEngine::setLayer(const juce::String &id, juce::AudioBuffer<float> audio, int sampleRate) {
+  if (audio.getNumSamples() <= 0 || sampleRate <= 0) {
+    removeLayer(id);
     return;
   }
-  int rate = sampleRate;
-  auto converted = toDeviceRate(buffer, rate); // before the lock: it takes a while
-  const bool differs = rate != sampleRate;
-  juce::AudioBuffer<float> source;
-  source.makeCopyOf(buffer);
-  if (!differs)
-    converted.setSize(0, 0);
-  {
-    const juce::SpinLock::ScopedLockType lock(waveformLock);
-    std::swap(backingSource, source);
-    std::swap(backingConverted, converted);
-    backingSourceRate = sampleRate;
-    backingRate = rate;
-    backingPresent.store(true);
-  }
-  // `source` and `converted` now hold what was there: freed here, not on
-  // the audio thread.
+  auto layer = std::make_shared<Layer>();
+  layer->id = id;
+  layer->audio = std::move(audio);
+  layer->rate = sampleRate;
+  auto next = layers;
+  bool replaced = false;
+  for (auto &existing : next)
+    if (existing->id == id) {
+      layer->gain.store(existing->gain.load());
+      layer->audible.store(existing->audible.load());
+      existing = layer;
+      replaced = true;
+    }
+  if (!replaced)
+    next.push_back(std::move(layer));
+  installLayers(std::move(next));
 }
 
-void AudioEngine::clearBacking() {
-  juce::AudioBuffer<float> source, converted;
-  {
-    const juce::SpinLock::ScopedLockType lock(waveformLock);
-    std::swap(backingSource, source);
-    std::swap(backingConverted, converted);
-    backingSourceRate = 0;
-    backingRate = 0;
-    backingPresent.store(false);
-  }
+void AudioEngine::removeLayer(const juce::String &id) {
+  if (findLayer(id) == nullptr)
+    return;
+  auto next = layers;
+  next.erase(std::remove_if(next.begin(), next.end(),
+                            [&id](const std::shared_ptr<Layer> &layer) { return layer->id == id; }),
+             next.end());
+  installLayers(std::move(next));
+}
+
+void AudioEngine::clearLayers() {
+  if (!layers.empty())
+    installLayers({});
+}
+
+int AudioEngine::getLayerRate(const juce::String &id) const {
+  const auto *layer = findLayer(id);
+  return layer != nullptr ? layer->rate : 0;
+}
+
+void AudioEngine::setLayerAudible(const juce::String &id, bool audible) {
+  if (auto *layer = findLayer(id))
+    layer->audible.store(audible);
+}
+
+bool AudioEngine::isLayerAudible(const juce::String &id) const {
+  const auto *layer = findLayer(id);
+  return layer != nullptr && layer->audible.load();
 }
 
 namespace {
@@ -612,8 +651,14 @@ float faderGain(float dB) { return mixdown::faderGain(dB); }
 float faderDb(float gain) { return juce::Decibels::gainToDecibels(gain, -60.0f); }
 } // namespace
 
-void AudioEngine::setBackingGainDb(float dB) { backingGain.store(faderGain(dB)); }
-float AudioEngine::getBackingGainDb() const { return faderDb(backingGain.load()); }
+void AudioEngine::setLayerGainDb(const juce::String &id, float dB) {
+  if (auto *layer = findLayer(id))
+    layer->gain.store(faderGain(dB));
+}
+float AudioEngine::getLayerGainDb(const juce::String &id) const {
+  const auto *layer = findLayer(id);
+  return layer != nullptr ? faderDb(layer->gain.load()) : -60.0f;
+}
 void AudioEngine::setVoiceGainDb(float dB) { voiceGain.store(faderGain(dB)); }
 float AudioEngine::getVoiceGainDb() const { return faderDb(voiceGain.load()); }
 void AudioEngine::setOverlayGainDb(float dB) { overlayGain.store(faderGain(dB)); }

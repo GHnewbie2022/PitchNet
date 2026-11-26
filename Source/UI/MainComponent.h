@@ -1,6 +1,11 @@
 #pragma once
 
 #include "../Audio/EditorController.h"
+#include "../Audio/ReferenceAudio.h"
+#include "../Models/Session.h"
+#include "../Models/SessionSave.h"
+#include "Main/SessionMixer.h"
+#include "Main/TrackDrop.h"
 #include "IMainView.h"
 #include "../Audio/IO/AudioFileManager.h"
 #include "../JuceHeader.h"
@@ -353,6 +358,13 @@ private:
   void notifyProjectDataChanged();
   void fitAnalyzedPitchRangeToView(Project &project);
   void applyUiBrightness(double brightnessPercent);
+  // Standalone: draws the whole App at the chosen size (UiScale.h), stepping
+  // down when the smallest window would not fit the screen.
+  void applyUiScale(int percent);
+  // The user picked a size (parameter panel or welcome screen): remembered, then applied.
+  void chooseUiScale(int percent);
+  // Welcome screen, "Clear": the list of recent files, emptied everywhere it shows.
+  void clearRecentFiles();
 
   void reloadInferenceModels(bool async = false);
   bool isInferenceBusy() const;
@@ -369,7 +381,9 @@ private:
   void loadAudioFile(const juce::File &file,
                      std::optional<MidiReference::State> reference = std::nullopt);
   void clearProjectForNewLoad(std::optional<MidiReference::State> reference = std::nullopt);
-  void openProjectFile(const juce::File &file);
+  // remember: listed among the recent files (not a session's track file,
+  // opened through its session).
+  void openProjectFile(const juce::File &file, bool remember = true);
   void openLoadedProject(const juce::File &file, std::shared_ptr<Project> loadedProject);
   // After a project is shown: one stretched before the stretch went by kind
   // (format 9) is laid out again and its edits rendered anew.
@@ -490,31 +504,64 @@ private:
                               const juce::File &chosen = {});
   void askForProjectRecording();
 
-  // The accompaniment (spec section 15, standalone only): the file the
-  // project links, read into the playback engine, and the two faders.
-  // syncMixerWithProject: after a project is shown - the engine and the
-  // panel take its levels, and its accompaniment is read (or asked for).
-  void syncMixerWithProject();
+  // The session (spec section 15, the track list; standalone only;
+  // Main/MainComponent_Session.cpp): the tracks of what is open - the one
+  // that is tuned (the project on the canvas, in its own track file) and
+  // the reference tracks heard beside it - and the session file that
+  // strings them together.
+  Session session;
+  SessionMixer sessionMixer{session}; // the tracks as the playback engine plays them
+  juce::String savedSessionSnapshot;  // the session as it was opened or saved last
+  // How the session follows the next project that is shown.
+  enum class SessionAdoption
+  {
+    fromProject, // a track file or a recording opened by itself: a session of its own
+    pending,     // a session file is being opened: pendingSession, read from it
+    keep         // the same document shown again (another recording linked): as it is
+  };
+  SessionAdoption sessionAdoption = SessionAdoption::fromProject;
+  std::optional<Session> pendingSession;
+  void adoptSessionForShownProject();
+  void resetSessionForNewLoad();
+  juce::String sessionSnapshot() const;
+  bool hasUnsavedChanges() const;
+  // What the toolbar names: the session file, else the track file, else the recording.
+  juce::File documentFile() const;
+  // Opening a file, whatever it is: asked first when what is open is not saved.
+  void confirmThenOpen(const juce::File &file);
+  void openDocument(const juce::File &file);
+  void openSessionFile(const juce::File &file);
+  // Saving: sessionsave (Models/SessionSave.h) decides what is written where.
+  void finishSave(bool saveAs, const juce::File &named, std::function<void(bool)> onComplete);
+  void writeDocument(const sessionsave::Target &target, std::function<void(bool)> onComplete);
+  // The left panel: the session's tracks, one row each (MixerPanel), and
+  // what the user does there. Which track is selected is the window's alone:
+  // it is where files dropped on the canvas go, and is not saved.
+  juce::String selectedTrackId;
   void refreshMixerPanel();
-  void chooseProjectBacking();
-  void setProjectBacking(const juce::File &file); // the user's choice
-  void removeProjectBacking();
-  // whenDone: told whether the engine has the file (and then it, not a
-  // message box, says so when the file cannot be read).
-  void loadBackingAudio(const juce::File &file, bool chosenByUser,
-                        std::function<void(bool)> whenDone = {});
-  void askForProjectBacking(const juce::File &missing);
-  juce::File loadedBackingFile; // what the engine holds
-  bool backingMissing = false;
-  bool backingLoading = false;
-  int backingLoadGeneration = 0; // a load answered after another began is dropped
+  void connectMixerPanel();
+  void selectTrack(const juce::String &id);
+  void addEmptyTrack();
+  void removeTrackAsked(const juce::String &id);
+  void chooseFileForTrack(const juce::String &id, bool locating);
+  void askForMissingReferences(const std::vector<juce::String> &ids);
+  // Files dropped on the window or the panel: trackdrop::decide says what
+  // they do (Main/TrackDrop.h), this asks what must be asked and does it.
+  void handleDroppedFiles(const juce::StringArray &files, trackdrop::Place place, const juce::String &rowId,
+                          juce::Point<int> windowPoint);
+  void performTrackDrop(const trackdrop::Action &action);
+  bool runTestDrop(); // UI tests only (PITCHNET_DROP_SCRIPT)
+  void putFileOnReference(const juce::String &id, const juce::File &file);
+  // The editable track takes another recording or track file; the reference
+  // tracks stay as they are.
+  void loadIntoEditableTrack(const juce::File &file);
 
   // The welcome screen and the wizard (spec section 15, standalone only;
   // Main/MainComponent_Wizard.cpp). The wizard's overlay shows wizardModel.
   void hideWelcome();
   // The welcome screen and the wizard fill the window, drawn larger in a
   // large window (up to 1.6 times): their cards are small on a big display.
-  void layOutStartScreen(juce::Component &overlay);
+  void layOutStartScreen(juce::Component &overlay, juce::Point<int> cardSize);
   void dismissStartScreens(); // a file is being opened by another road
   void closeWizard(bool cancelled);
   void showWizardPage(wizard::Page page, const juce::String &message = {});

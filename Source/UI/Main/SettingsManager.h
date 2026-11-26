@@ -6,6 +6,7 @@
 #include "../../JuceHeader.h"
 #include "ExportHelper.h"
 #include "../../Utils/PlatformPaths.h"
+#include "../../Utils/UI/UiScale.h"
 #include <functional>
 
 /**
@@ -88,6 +89,9 @@ public:
   {
     uiBrightnessPercent = juce::jlimit(75.0, 200.0, percent);
   }
+  // The interface size the user picked: 100, 150 or 200 (UiScale.h).
+  int getUiScalePercent() const { return uiScalePercent; }
+  void setUiScalePercent(int percent) { uiScalePercent = uiscale::snapped(percent); }
   bool getShowBreathsAndSibilance() const { return showBreathsAndSibilance; }
   void setNoiseVisibility(bool show) { showBreathsAndSibilance = show; }
   bool getLiveAuditionEnabled() const { return liveAuditionEnabled; }
@@ -176,6 +180,7 @@ private:
   juce::String audioDeviceState;
   juce::String skippedUpdateVersion;
   double uiBrightnessPercent = 100.0;
+  int uiScalePercent = uiscale::kDefault;
   bool showBreathsAndSibilance = true;
   bool liveAuditionEnabled = false;
   bool followPlayback = true;

@@ -14,7 +14,9 @@ float PitchEditor::getSnappedDragOffset(float rawOffsetSemitones,
   if (dragSnapMode != DragSnapMode::Scale || project == nullptr)
     return static_cast<float>(roundedOffset);
 
-  const ScaleMode scaleMode = project->getPreferredScaleMode();
+  // The key - root and mode - of the stretch the note dragged is in.
+  const ScaleMode scaleMode =
+      anchor != nullptr ? project->keyModeFor(*anchor) : project->getPreferredScaleMode();
   const int rootNote =
       anchor != nullptr ? project->keyRootFor(*anchor) : project->getScaleRootNote();
   if (scaleMode == ScaleMode::None || scaleMode == ScaleMode::Chromatic ||
@@ -229,8 +231,14 @@ void PitchEditor::snapNoteToSemitone(Note *note)
 
   const float currentOffset = note->getPitchOffset();
   const float adjustedMidi = note->getMidiNote() + currentOffset;
+  // With no scale shown the snap is to the semitone, as it was; with one,
+  // to the key of the stretch the note is in - its own mode on its own root.
+  const ScaleMode shown = project->getScaleMode();
+  const ScaleMode snapMode = shown == ScaleMode::None || shown == ScaleMode::Chromatic
+                                 ? shown
+                                 : project->keyModeFor(*note);
   const float snappedMidi = static_cast<float>(ScaleUtils::snapMidiToScale(
-      adjustedMidi, project->getScaleMode(), project->keyRootFor(*note),
+      adjustedMidi, snapMode, project->keyRootFor(*note),
       project->getPitchReferenceHz()));
   const float snappedOffset = snappedMidi - note->getMidiNote();
 

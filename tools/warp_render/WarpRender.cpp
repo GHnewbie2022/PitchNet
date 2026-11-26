@@ -28,6 +28,8 @@
 #include "../../Source/Utils/OnnxRuntime.h"
 #include "../../Source/Utils/PitchCurveProcessor.h"
 #include "../../Source/Models/ProjectSerializer.h"
+#include "../../Source/Models/SessionSerializer.h"
+#include "../../Source/Audio/ReferenceAudio.h"
 #include "../../Source/Models/DrawnCurve.h"
 #include "../../Source/Audio/IO/MidiReference.h"
 #include "../../Source/Audio/BreathSibilanceAnalysis.h"
@@ -42,6 +44,7 @@
 #include "../../Source/UI/ParameterPanel.h"
 #include "../../Source/UI/ToolbarComponent.h"
 #include "../../Source/UI/MixerPanel.h"
+#include "../../Source/Undo/KeyFlagEdits.h"
 #include "../../Source/UI/Wizard/WelcomeOverlay.h"
 #include "../../Source/UI/Wizard/WizardOverlay.h"
 #include "../../Source/UI/Main/ExportHelper.h"
@@ -4367,9 +4370,12 @@ int main(int argc, char **argv)
     controller.requestShutdown();
     return 0;
   }
-  // WarpRender - <out.png> --mixer-shot none|set|on|missing|loading [width]:
-  // the standalone's left panel (MixerPanel) in one of its states, in the
-  // language of the settings.
+  // WarpRender - <out.png> --mixer-shot <state> [width]: the standalone's
+  // left panel (MixerPanel) in one of its states, in the language of the
+  // settings. States: none (nothing open), voice (the voice alone), three,
+  // muted, solo, missing, loading, empty (a track with no file yet), hover
+  // (the × of the second row), drop (files held over the second row),
+  // twelve.
   if (argc >= 5 && juce::String::fromUTF8(argv[3]) == "--mixer-shot")
   {
     Localization::loadFromSettings();
@@ -4378,23 +4384,68 @@ int main(int argc, char **argv)
     const juce::String which = juce::String::fromUTF8(argv[4]);
     MixerPanel panel;
     MixerPanel::State state;
-    state.hasProject = true;
-    if (which != "none")
+    const auto row = [](const juce::String &id, const char *name, bool editable, int colour, float dB)
     {
-      state.hasBacking = true;
-      state.backingName = juce::String::fromUTF8("晚餐歌_伴奏.wav");
-      state.backingAudible = which == "on";
-      state.backingDb = which == "on" ? -9.5f : -6.0f;
-      state.voiceDb = which == "on" ? -2.0f : 0.0f;
-      state.backingMissing = which == "missing";
-      state.backingLoading = which == "loading";
+      MixerPanel::Row r;
+      r.id = id;
+      r.name = juce::String::fromUTF8(name);
+      r.fileName = r.name + ".wav";
+      r.editable = editable;
+      r.hasContent = true;
+      r.colour = colour;
+      r.gainDb = dB;
+      return r;
+    };
+    state.rows.push_back(row("v", "晚餐歌_LeadVocal 1", true, 1, 0.0f));
+    state.selectedId = "v";
+    if (which == "none")
+    {
+      state.rows[0].hasContent = false;
+      state.rows[0].name.clear();
+    }
+    else if (which != "voice")
+    {
+      state.rows.push_back(row("a", "晚餐歌_伴奏", false, 2, -6.0f));
+      state.rows[1].instrumental = true;
+      state.rows.push_back(row("b", "Original singer (reference)", false, 3, -9.5f));
+      if (which == "muted")
+      {
+        state.rows[2].muted = true;
+        state.rows[2].heard = false;
+      }
+      else if (which == "solo")
+      {
+        state.rows[1].solo = true;
+        state.rows[0].heard = state.rows[2].heard = false;
+        state.selectedId = "a";
+      }
+      else if (which == "missing")
+        state.rows[1].status = MixerPanel::Status::missing;
+      else if (which == "loading")
+        state.rows[2].status = MixerPanel::Status::loading;
+      else if (which == "empty")
+      {
+        MixerPanel::Row empty;
+        empty.id = "e";
+        empty.colour = 4;
+        state.rows.push_back(empty);
+        state.selectedId = "e";
+      }
+      else if (which == "twelve")
+        for (int i = 4; i <= 12; ++i)
+          state.rows.push_back(row("t" + juce::String(i), ("和聲 " + std::to_string(i - 3)).c_str(), false,
+                                   (i - 1) % MixerPanel::kColourCount + 1, -6.0f - static_cast<float>(i)));
     }
     panel.setState(state);
-    const int width = argc >= 6 ? juce::String::fromUTF8(argv[5]).getIntValue() : 141;
+    const int width = argc >= 6 ? juce::String::fromUTF8(argv[5]).getIntValue() : 210;
     panel.setSize(width, panel.getPreferredHeight());
-    std::printf("mixer %s (%s): %d x %d, shot %s\n", which.toRawUTF8(),
-                Localization::getInstance().getLanguage().toRawUTF8(), width, panel.getPreferredHeight(),
-                writePng(panel, output) ? "ok" : "FAILED");
+    if (which == "hover")
+      panel.showHover("a");
+    if (which == "drop")
+      panel.fileDragEnter({"/tmp/a.wav"}, 20, panel.rowBounds("a").getCentreY());
+    std::printf("mixer %s (%s): %d rows, %d x %d, shot %s\n", which.toRawUTF8(),
+                Localization::getInstance().getLanguage().toRawUTF8(), panel.rowCount(), width,
+                panel.getPreferredHeight(), writePng(panel, output) ? "ok" : "FAILED");
     return 0;
   }
   // WarpRender - <out.png> --export-shot voice|tracks [rate]: the export
@@ -4404,9 +4455,16 @@ int main(int argc, char **argv)
     Localization::loadFromSettings();
     if (const char *language = std::getenv("PITCHNET_LANG"))
       Localization::getInstance().setLanguage(language);
-    const bool tracks = juce::String::fromUTF8(argv[4]) == "tracks";
+    std::vector<ExportHelper::ExportReference> references;
+    if (juce::String::fromUTF8(argv[4]) == "tracks")
+    {
+      references.push_back({"a", juce::String::fromUTF8("晚餐歌_伴奏"), {}, -6.0f, true});
+      references.push_back({"b", "Original singer (reference)", {}, -9.5f, true});
+    }
     const int rate = argc >= 6 ? juce::String::fromUTF8(argv[5]).getIntValue() : 48000;
-    auto content = ExportHelper::makeExportSettingsContent(rate, tracks);
+    auto content = ExportHelper::makeExportSettingsContent(rate, references);
+    if (auto *box = ExportHelper::exportTrackBox(*content))
+      std::printf("tracks offered: %d\n", box->getNumItems());
     std::printf("export dialog %d x %d, shot %s\n", content->getWidth(), content->getHeight(),
                 writePng(*content, output) ? "ok" : "FAILED");
     return 0;
@@ -4414,11 +4472,12 @@ int main(int argc, char **argv)
   // WarpRender <notes.txt | in.pitchnet | -> <out.png> --wizard-shot <page>
   // [--backing <wav>] [--size <w> <h>] [--recent <path>]... [--at <seconds>]
   // [--add <seconds>]: the welcome screen or a page of the wizard as the
-  // window shows it. Pages: welcome, files, files-ready, files-project,
+  // window shows it. Pages: welcome, files, files-ready, files-project, files-tracks,
   // analysing, keys, next. `keys` with notes (and an accompaniment) is the
   // song's own answer, found by the calls the App makes; with "-" it is one
   // stretch, C before G. --at: the playhead; --add: a change of key added
-  // there by hand.
+  // there by hand; --mode <stretch> <mode number>: that stretch read in the
+  // mode (11: mixolydian).
   if (argc >= 5 && juce::String::fromUTF8(argv[3]) == "--wizard-shot")
   {
     Localization::loadFromSettings();
@@ -4429,6 +4488,7 @@ int main(int argc, char **argv)
     juce::StringArray recent;
     int width = 1280, height = 800;
     double at = 0.0, add = -1.0;
+    std::vector<std::pair<int, int>> modes;
     for (int i = 5; i < argc; ++i)
     {
       const juce::String arg = juce::String::fromUTF8(argv[i]);
@@ -4441,6 +4501,12 @@ int main(int argc, char **argv)
         at = next().getDoubleValue();
       else if (arg == "--add")
         add = next().getDoubleValue();
+      else if (arg == "--mode")
+      {
+        // --mode <stretch, from 1> <mode, ScaleMode's number: 1 major, 2 minor, 11 mixolydian...>
+        const int stretch = next().getIntValue();
+        modes.push_back({stretch, next().getIntValue()});
+      }
       else if (arg == "--size")
       {
         width = next().getIntValue();
@@ -4472,6 +4538,19 @@ int main(int argc, char **argv)
     else if (page == "files-project")
     {
       model.existingProject = true;
+      overlay.setVoiceName(voice.getFileName());
+    }
+    else if (page == "files-tracks")
+    {
+      // An open project with two reference tracks: the list to choose from.
+      Session session;
+      session.addTrack(SessionTrack::Kind::editable);
+      const auto first = session.addTrack(SessionTrack::Kind::reference, backing);
+      session.addTrack(SessionTrack::Kind::reference,
+                       backing.getSiblingFile("Original singer (reference).wav"));
+      session.find(first)->aligned = true;
+      session.setInstrumental(first);
+      model = wizard::Model::forSession(session);
       overlay.setVoiceName(voice.getFileName());
     }
     else if (page == "analysing")
@@ -4535,6 +4614,12 @@ int main(int argc, char **argv)
                   found.majorFit, found.minorFit);
       if (add >= 0.0)
         std::printf("change added at %.1f s: %s\n", add, model.addChangeAt(add) ? "yes" : "no");
+      // A stretch read in a mode of its own (the others keep theirs).
+      for (const auto &mode : modes)
+        model.setMode(mode.first - 1, static_cast<ScaleMode>(mode.second));
+      for (const auto &stretch : model.getStretches())
+        std::printf("  %.1f-%.1f: %s\n", stretch.startSeconds, stretch.endSeconds,
+                    keyflags::shortKeyName(wizard::Model::tonicOf(stretch), stretch.mode).toRawUTF8());
       model.page = wizard::Page::keyCheck;
       auto &keys = overlay.keyPage();
       keys.setVoiceToo(!found.hasBacking, found.hasBacking);
@@ -4605,9 +4690,12 @@ int main(int argc, char **argv)
     AudioEngine engine;
     engine.prepareToPlay(block, deviceRate);
     engine.loadWaveform(voice, voiceRate, false);
-    engine.setBacking(backing, backingRate);
-    engine.setBackingAudible(true);
-    engine.setBackingGainDb(-6.0f);
+    // A layer is given at the device's rate (the App converts it off the
+    // message thread, ReferenceAudio.h).
+    engine.setLayer("backing", referenceaudio::toRate(backing, backingRate, static_cast<int>(deviceRate)),
+                    static_cast<int>(deviceRate));
+    engine.setLayerAudible("backing", true);
+    engine.setLayerGainDb("backing", -6.0f);
     engine.setVoiceAudible(withVoice);
     engine.seek(start);
     engine.play();
@@ -4756,6 +4844,131 @@ int main(int argc, char **argv)
                keyfinder::scaleTone(root, result.hasBacking ? result.tuneSemitones
                                                             : result.vocalOffsetSemitones, 48000.0),
                48000, 24);
+    }
+    return 0;
+  }
+  // WarpRender <audio> - --reference-read <deviceRate> [count]: the file read
+  // `count` times as reference tracks are (ReferenceAudioLoader, off this
+  // thread, brought to the device's rate) and given to a playback engine as
+  // layers - how long it takes, how long this thread is held while a layer
+  // is handed over, and what the engine then holds.
+  if (argc >= 5 && juce::String::fromUTF8(argv[3]) == "--reference-read")
+  {
+    const int deviceRate = juce::String::fromUTF8(argv[4]).getIntValue();
+    const int count = argc >= 6 ? juce::jmax(1, juce::String::fromUTF8(argv[5]).getIntValue()) : 1;
+    AudioEngine engine;
+    engine.prepareToPlay(512, deviceRate);
+    ReferenceAudioLoader loader;
+    double heldBytes = 0.0, longestHandOver = 0.0;
+    int answered = 0, failed = 0;
+    const auto seconds = [](juce::int64 from)
+    { return juce::Time::highResolutionTicksToSeconds(juce::Time::getHighResolutionTicks() - from); };
+    const auto began = juce::Time::getHighResolutionTicks();
+    for (int k = 0; k < count; ++k)
+    {
+      const auto id = "layer" + juce::String(k);
+      loader.request(id, input, deviceRate, [&, id](std::shared_ptr<referenceaudio::Loaded> loaded)
+                     {
+                       ++answered;
+                       if (!loaded->ok())
+                       {
+                         ++failed;
+                         return;
+                       }
+                       if (answered == 1)
+                         std::printf("file: %d Hz, %d ch, %lld samples (%.1f s); read at %d Hz: %d ch, %d samples\n",
+                                     loaded->fileRate, loaded->fileChannels,
+                                     static_cast<long long>(loaded->fileSamples),
+                                     static_cast<double>(loaded->fileSamples) / loaded->fileRate, loaded->rate,
+                                     loaded->audio.getNumChannels(), loaded->audio.getNumSamples());
+                       heldBytes += static_cast<double>(loaded->audio.getNumChannels()) *
+                                    loaded->audio.getNumSamples() * sizeof(float);
+                       engine.setLayer(id, std::move(loaded->audio), loaded->rate);
+                       engine.setLayerAudible(id, true);
+                     });
+    }
+    while (loader.pending() > 0)
+    {
+      juce::Thread::sleep(2);
+      const auto handOver = juce::Time::getHighResolutionTicks();
+      loader.deliverFinished();
+      longestHandOver = std::max(longestHandOver, seconds(handOver));
+    }
+    const double total = seconds(began);
+    if (failed > 0)
+    {
+      std::fprintf(stderr, "could not read %s\n", input.getFullPathName().toRawUTF8());
+      return 1;
+    }
+    std::printf("%d layer(s) at %d Hz: %.2f s in all, %.2f s a file, off this thread\n", count, deviceRate,
+                total, total / count);
+    std::printf("this thread held %.1f ms at the longest while a layer was handed over\n",
+                longestHandOver * 1000.0);
+    std::printf("the engine holds %d layer(s), %.0f MB of audio\n", engine.getNumLayers(),
+                heldBytes / (1024.0 * 1024.0));
+    return 0;
+  }
+  // WarpRender <session.pitchnetproj> - --session: the tracks of a session
+  // file (spec section 15, the track list) - each one's fields, and where
+  // its link leads from where the file is now.
+  // WarpRender <track.pitchnet> <out.pitchnetproj> --session-from: the
+  // session a track file opened by itself makes (an accompaniment kept in
+  // the track file becomes a reference track), saved and printed.
+  if (argc >= 4 && (juce::String::fromUTF8(argv[3]) == "--session" ||
+                    juce::String::fromUTF8(argv[3]) == "--session-from"))
+  {
+    Session session;
+    juce::File sessionFile = input;
+    if (juce::String::fromUTF8(argv[3]) == "--session-from")
+    {
+      Project project;
+      if (!ProjectSerializer::loadFromFile(project, input))
+      {
+        std::fprintf(stderr, "not a track file this build reads: %s\n", input.getFullPathName().toRawUTF8());
+        return 1;
+      }
+      project.setProjectFilePath(input); // as the App does on opening
+      session = SessionSerializer::fromProject(project);
+      sessionFile = output;
+      if (!SessionSerializer::saveToFile(session, sessionFile))
+      {
+        std::fprintf(stderr, "could not write %s\n", sessionFile.getFullPathName().toRawUTF8());
+        return 1;
+      }
+      session = {};
+    }
+    if (!SessionSerializer::loadFromFile(session, sessionFile))
+    {
+      std::fprintf(stderr, "not a session file this build reads: %s\n",
+                   sessionFile.getFullPathName().toRawUTF8());
+      return 1;
+    }
+    const auto saved = juce::JSON::parse(sessionFile.loadFileAsString());
+    const auto *savedTracks = saved.getProperty("tracks", juce::var()).getArray();
+    std::printf("session %s\n  format %d, %d track(s), accompaniment: %s\n",
+                sessionFile.getFullPathName().toRawUTF8(),
+                static_cast<int>(saved.getProperty("formatVersion", 0)),
+                static_cast<int>(session.getTracks().size()),
+                session.instrumental() != nullptr ? session.instrumental()->name.toRawUTF8() : "(none)");
+    int index = 0;
+    for (const auto &track : session.getTracks())
+    {
+      const auto entry = savedTracks != nullptr && index < savedTracks->size() ? (*savedTracks)[index]
+                                                                              : juce::var();
+      std::printf("  %d. [%s] %s  id %s  colour %d\n", index + 1,
+                  track.isEditable() ? "editable" : "reference", track.name.toRawUTF8(),
+                  track.id.toRawUTF8(), track.colour);
+      std::printf("     level %.1f dB%s%s, heard: %s\n", track.gainDb, track.muted ? ", muted" : "",
+                  track.solo ? ", solo" : "", session.isAudible(track) ? "yes" : "no");
+      if (track.isReference())
+        std::printf("     as linked: %d Hz, %d ch, %lld samples%s\n", track.sampleRate, track.channels,
+                    static_cast<long long>(track.samples), track.aligned ? ", aligned" : "");
+      std::printf("     saved link: \"%s\" | \"%s\"\n", entry.getProperty("path", "").toString().toRawUTF8(),
+                  entry.getProperty("absolutePath", "").toString().toRawUTF8());
+      std::printf("     leads to:   %s  (%s)\n",
+                  track.hasFile() ? track.file.getFullPathName().toRawUTF8() : "(no file)",
+                  !track.hasFile() ? "-" : track.file.existsAsFile() ? "found" : "MISSING");
+      ++index;
     }
     return 0;
   }

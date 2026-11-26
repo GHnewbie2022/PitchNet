@@ -97,7 +97,9 @@ void ScaleSelectionControl::showPopup()
             nullptr, label);
     }
 
-    ScaleMode selectedMode = projectKeyScope ? project->getProjectKeyMode() : project->getPreferredScaleMode();
+    // In a later stretch of a song that changes key: that stretch's own mode.
+    ScaleMode selectedMode = stretchIndex > 0 ? stretchMode
+                             : projectKeyScope ? project->getProjectKeyMode() : project->getPreferredScaleMode();
     if (selectedMode == ScaleMode::None || selectedMode == ScaleMode::Chromatic)
         selectedMode = ScaleMode::Major;
     for (size_t i = 0; i < kModeOptions.size(); ++i)
@@ -173,7 +175,9 @@ void ScaleSelectionControl::refreshLabel()
                      : stretchIndex > 0 ? stretchRoot
                      : (projectKeyScope ? project->getProjectKeyRoot() : project->getScaleRootNote());
     ScaleMode mode =
-        project != nullptr ? (projectKeyScope ? project->getProjectKeyMode() : project->getPreferredScaleMode()) : ScaleMode::Major;
+        project == nullptr ? ScaleMode::Major
+        : stretchIndex > 0 ? stretchMode
+        : (projectKeyScope ? project->getProjectKeyMode() : project->getPreferredScaleMode());
     if (mode == ScaleMode::None || mode == ScaleMode::Chromatic)
         mode = ScaleMode::Major;
     const auto text = rootLabel(root) + " " + modeLabel(mode);
@@ -223,6 +227,13 @@ void ScaleSelectionControl::setScaleMode(ScaleMode mode)
         return;
     if (mode == ScaleMode::None || mode == ScaleMode::Chromatic)
         mode = ScaleMode::Major;
+    if (stretchIndex > 0)
+    {
+        // A later stretch's mode is its change of key's: the piano roll edits it.
+        if (onStretchModeChosen)
+            onStretchModeChosen(stretchIndex, mode);
+        return;
+    }
 
     if (projectKeyScope)
         project->setProjectKey(project->getProjectKeyRoot(), mode);
@@ -250,11 +261,12 @@ void ScaleSelectionControl::previewScaleMode(std::optional<ScaleMode> mode)
         onScaleModePreviewChanged(mode);
 }
 
-void ScaleSelectionControl::setStretch(int index, int root)
+void ScaleSelectionControl::setStretch(int index, int root, ScaleMode mode)
 {
-    if (stretchIndex == index && stretchRoot == root)
+    if (stretchIndex == index && stretchRoot == root && stretchMode == mode)
         return;
     stretchIndex = index;
     stretchRoot = root;
+    stretchMode = mode;
     refreshLabel();
 }

@@ -27,11 +27,10 @@ struct KeyState
     }
 
     /**
-     * As `project` is, with the key the user confirmed: the major scale on
-     * `root` up to the first change (on the level the project reads its key
-     * from), then `keyChanges`. Always major: a minor song is kept as its
-     * relative major (the user's decision), and a mode the analysis guessed
-     * (ScaleUtils::detectAndApplyScale may say minor) goes.
+     * As `project` is, with the key the user confirmed: `mode` on `root` up
+     * to the first change (on the level the project reads its key from),
+     * then `keyChanges`, each with its own root and mode. A mode the
+     * analysis guessed before (ScaleUtils::detectAndApplyScale) goes.
      */
     static KeyState confirmed(const Project& project, int root, std::vector<KeyChange> keyChanges,
                               ScaleMode mode = ScaleMode::Major)

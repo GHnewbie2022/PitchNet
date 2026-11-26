@@ -59,8 +59,33 @@ void theWelcomeScreen()
     welcome.setRecentFiles(paths);
     CHECK(welcome.recentCount() == WelcomeOverlay::kMaxRecent);
     CHECK(welcome.cardBounds().getBottom() <= 800 && welcome.cardBounds().getY() >= 0);
+    // "Clear" is there with the list, inside the card, and says so when pressed.
+    int cleared = 0;
+    welcome.onClearRecent = [&] { ++cleared; };
+    CHECK(welcome.clearButton().isVisible());
+    CHECK(welcome.cardBounds().contains(welcome.clearButton().getBounds()));
+    welcome.clearButton().triggerClick();
+    pump();
+    CHECK(cleared == 1);
     welcome.setRecentFiles({});
     CHECK(welcome.recentCount() == 0);
+    CHECK(!welcome.clearButton().isVisible());
+
+    // The interface size, top right of the card: shown as given, said when picked.
+    std::vector<int> sizes;
+    welcome.onUiScaleChanged = [&](int percent) { sizes.push_back(percent); };
+    auto& picker = welcome.uiScaleChoice();
+    CHECK(picker.isVisible() && welcome.cardBounds().contains(picker.getBounds()));
+    CHECK(!picker.getBounds().intersects(welcome.freeCard().getBounds()));
+    welcome.setUiScale(150);
+    CHECK(picker.getPercent() == 150 && sizes.empty());
+    const auto at = picker.segmentBounds(2).getCentre().toFloat();
+    const juce::MouseEvent press(juce::Desktop::getInstance().getMainMouseSource(), at,
+                                 juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier), 1.0f, 0, 0, 0, 0,
+                                 &picker, &picker, juce::Time::getCurrentTime(), at, juce::Time::getCurrentTime(),
+                                 1, false);
+    picker.mouseUp(press);
+    CHECK(sizes == std::vector<int>{200} && picker.getPercent() == 200);
 }
 
 // The files page of a new project: both files and the tick, then on.
@@ -161,6 +186,89 @@ void theFilesOfAnOpenProject()
     CHECK(model.hasBacking() && !overlay.startButton().isEnabled()); // now the tick is asked
 }
 
+// An open project with reference tracks to choose from: the list on the
+// accompaniment's row, and what choosing in it says.
+void theReferenceTracksOnTheFilesPage()
+{
+    Session session;
+    session.addTrack(SessionTrack::Kind::editable);
+    const auto band = session.addTrack(SessionTrack::Kind::reference, tempFile("band.wav"));
+    const auto demo = session.addTrack(SessionTrack::Kind::reference, tempFile("demo.wav"), "Demo");
+    session.find(band)->aligned = true;
+    session.setInstrumental(band);
+
+    // One track, the session's own: no list, as before.
+    Session one;
+    one.addTrack(SessionTrack::Kind::editable);
+    one.setInstrumental(one.addTrack(SessionTrack::Kind::reference, tempFile("band.wav")));
+    {
+        auto model = wizard::Model::forSession(one);
+        WizardOverlay overlay(model);
+        overlay.setSize(1280, 800);
+        overlay.setVisible(true);
+        overlay.refresh();
+        CHECK(!overlay.referenceChoice().isVisible());
+    }
+
+    auto model = wizard::Model::forSession(session);
+    WizardOverlay overlay(model);
+    overlay.setSize(1280, 800);
+    overlay.setVisible(true);
+    std::vector<juce::String> said;
+    // As the window wires it (MainComponent_Wizard.cpp).
+    overlay.onChooseReference = [&](const juce::String& id)
+    {
+        said.push_back(id);
+        if (id.isEmpty())
+            model.chooseNone();
+        else
+            model.chooseReference(id);
+        overlay.refresh();
+    };
+    overlay.onFileDropped = [&](const juce::File& file, bool)
+    {
+        model.setBacking(file);
+        overlay.refresh();
+    };
+    overlay.refresh();
+
+    auto& list = overlay.referenceChoice();
+    CHECK(list.isVisible() && list.getNumItems() == 3);
+    CHECK(list.getItemText(0) == "band" && list.getItemText(1) == "Demo" && list.getItemText(2) == TR("wizard.no_backing"));
+    CHECK(list.getSelectedId() == 1 && overlay.alignedSwitch().getToggleState() && overlay.startButton().isEnabled());
+    // Where the file's name was, beside "Choose…".
+    CHECK(overlay.rowBounds(false).contains(list.getBounds()) &&
+          list.getRight() < overlay.chooseBackingButton().getX());
+    CHECK(said.empty()); // showing it says nothing
+
+    // The other track: said by its id; it was never said to be aligned, so the tick is asked.
+    list.setSelectedId(2, juce::sendNotificationSync);
+    CHECK(said.size() == 1 && said[0] == demo && model.backingTrackId == demo);
+    CHECK(list.getSelectedId() == 2 && !overlay.alignedSwitch().getToggleState() && !overlay.startButton().isEnabled());
+    // None of them: the voice alone, which may go on.
+    list.setSelectedId(3, juce::sendNotificationSync);
+    CHECK(said.size() == 2 && said[1].isEmpty() && !model.hasBacking());
+    CHECK(list.getSelectedId() == 3 && overlay.startButton().isEnabled() && !overlay.alignedSwitch().isEnabled());
+    // Back to the first: confirmed before.
+    list.setSelectedId(1, juce::sendNotificationSync);
+    CHECK(said.size() == 3 && said[2] == band && overlay.startButton().isEnabled());
+
+    // A file of the user's own (dropped, or from "Choose…"): listed last, selected; the tracks stay to go back to.
+    CHECK(overlay.takeDroppedFile(tempFile("another.wav"), overlay.rowBounds(false).getCentre()));
+    CHECK(list.getNumItems() == 4 && list.getSelectedId() == 4 && list.getItemText(3) == "another.wav");
+    CHECK(model.backingTrackId.isEmpty() && !overlay.startButton().isEnabled());
+    list.setSelectedId(2, juce::sendNotificationSync);
+    CHECK(list.getNumItems() == 3 && model.backingTrackId == demo);
+    // A file that one of the tracks already is, is that track.
+    CHECK(overlay.takeDroppedFile(tempFile("band.wav"), overlay.rowBounds(false).getCentre()));
+    CHECK(list.getNumItems() == 3 && list.getSelectedId() == 1 && model.backingTrackId == band);
+
+    // Off the files page the list is gone.
+    model.page = wizard::Page::analysing;
+    overlay.refresh();
+    CHECK(!list.isVisible());
+}
+
 // The key check: a key pressed is said, with its stretch; the answer shown
 // is the model's.
 void theKeyCheck()
@@ -188,11 +296,11 @@ void theKeyCheck()
         model.choose(stretch, root);
         overlay.refresh();
     };
-    std::vector<ScaleMode> modes;
-    keys.onMode = [&](ScaleMode mode)
+    std::vector<std::pair<int, ScaleMode>> modes;
+    keys.onMode = [&](int stretch, ScaleMode mode)
     {
-        modes.push_back(mode);
-        model.mode = mode;
+        modes.push_back({stretch, mode});
+        model.setMode(stretch, mode);
         overlay.refresh();
     };
     keys.onRemoveChange = [&](int stretch)
@@ -233,24 +341,46 @@ void theKeyCheck()
     CHECK(pressed.size() == 2 && pressed[1] == std::make_pair(0, 5));
     CHECK(model.getStretches()[0].chosen == 5 && keys.tonicList(0)->getSelectedId() == 5 + 1);
 
-    // The mode from the list: the same seven notes from another tonic. F
-    // major's are D minor's; the other stretch's D major's are B minor's.
+    // The mode from the list is that stretch's alone: the same seven notes
+    // from another tonic. The second stretch's D major's are B minor's; the
+    // first stays F major.
     modes.clear();
     keys.modeList(1)->setSelectedId(2, juce::sendNotificationSync); // Minor
     pump();
-    CHECK(modes.size() == 1 && modes[0] == ScaleMode::Minor && model.mode == ScaleMode::Minor);
-    CHECK(model.getStretches()[0].chosen == 5 && model.tonicOf(5) == 2);
-    CHECK(keys.tonicList(0)->getSelectedId() == 2 + 1 && keys.tonicList(1)->getSelectedId() == 11 + 1);
+    CHECK(modes.size() == 1 && modes[0] == std::make_pair(1, ScaleMode::Minor));
+    CHECK(model.getStretches()[1].mode == ScaleMode::Minor && model.getStretches()[0].mode == ScaleMode::Major);
+    CHECK(model.getStretches()[1].chosen == 2 && keys.tonicList(1)->getSelectedId() == 11 + 1);
     CHECK(keys.keyButton(1, 2, false)->getTitle() == juce::String("B ") + wizardui::modeName(ScaleMode::Minor));
-    CHECK(keys.modeList(0)->getText() == wizardui::modeName(ScaleMode::Minor));
-    // A tonic chosen in a minor song is that minor key: A minor is C major's notes.
-    keys.tonicList(0)->setSelectedId(9 + 1, juce::sendNotificationSync);
+    CHECK(keys.modeList(1)->getText() == wizardui::modeName(ScaleMode::Minor));
+    CHECK(model.getStretches()[0].chosen == 5 && keys.tonicList(0)->getSelectedId() == 5 + 1);
+    CHECK(keys.modeList(0)->getText() == wizardui::modeName(ScaleMode::Major));
+    CHECK(keys.keyButton(0, 8, false)->getTitle() == juce::String("G# ") + wizardui::modeName(ScaleMode::Major));
+    // The first in mixolydian: F major's notes are C mixolydian. The second is still B minor.
+    int mixolydian = 0;
+    for (size_t i = 0; i < wizardui::modes().size(); ++i)
+        if (wizardui::modes()[i].first == ScaleMode::Mixolydian)
+            mixolydian = static_cast<int>(i) + 1;
+    keys.modeList(0)->setSelectedId(mixolydian, juce::sendNotificationSync);
     pump();
-    CHECK(model.getStretches()[0].chosen == 0 && model.tonicOf(0) == 9);
-    keys.modeList(0)->setSelectedId(1, juce::sendNotificationSync); // Major again
+    CHECK(modes.size() == 2 && modes[1] == std::make_pair(0, ScaleMode::Mixolydian));
+    CHECK(model.getStretches()[0].mode == ScaleMode::Mixolydian && model.getStretches()[0].chosen == 5);
+    CHECK(keys.tonicList(0)->getSelectedId() == 0 + 1);
+    CHECK(keys.modeList(0)->getText() == wizardui::modeName(ScaleMode::Mixolydian));
+    CHECK(model.getStretches()[1].mode == ScaleMode::Minor && keys.tonicList(1)->getSelectedId() == 11 + 1);
+    CHECK(keys.modeList(1)->getText() == wizardui::modeName(ScaleMode::Minor));
+    // A tonic chosen in a stretch is in that stretch's mode: A in the minor
+    // one is C major's notes, and so is G in the mixolydian one.
+    keys.tonicList(1)->setSelectedId(9 + 1, juce::sendNotificationSync);
+    keys.tonicList(0)->setSelectedId(7 + 1, juce::sendNotificationSync);
+    pump();
+    CHECK(model.getStretches()[1].chosen == 0 && wizard::Model::tonicOf(model.getStretches()[1]) == 9);
+    CHECK(model.getStretches()[0].chosen == 0 && wizard::Model::tonicOf(model.getStretches()[0]) == 7);
+    keys.modeList(0)->setSelectedId(1, juce::sendNotificationSync); // Major again, each
+    keys.modeList(1)->setSelectedId(1, juce::sendNotificationSync);
     keys.tonicList(0)->setSelectedId(5 + 1, juce::sendNotificationSync);
     pump();
-    CHECK(model.mode == ScaleMode::Major && model.getStretches()[0].chosen == 5);
+    CHECK(model.getStretches()[0].mode == ScaleMode::Major && model.getStretches()[1].mode == ScaleMode::Major);
+    CHECK(model.getStretches()[0].chosen == 5);
     CHECK(!chosen(keys.keyButton(0, 8, false)) && !chosen(keys.keyButton(0, 1, false)));
 
     // The transport, the footer, the keyboard.
@@ -299,12 +429,26 @@ void theNextStep()
 void theDoorOnTheLeftPanel()
 {
     MixerPanel panel;
-    panel.setSize(141, panel.getPreferredHeight());
+    panel.setSize(210, panel.getPreferredHeight());
     int opened = 0;
     panel.onOpenWizard = [&] { ++opened; };
     CHECK(panel.wizardEntry().isVisible() && panel.wizardEntry().isEnabled());
     CHECK(panel.wizardEntry().getBottom() <= panel.getPreferredHeight());
-    CHECK(panel.wizardEntry().getY() >= panel.chooseButton().getBottom());
+    CHECK(panel.wizardEntry().getY() >= panel.addTrackButton().getBottom());
+    // Under the tracks, however many there are.
+    MixerPanel::State state;
+    for (int i = 0; i < 5; ++i)
+    {
+        MixerPanel::Row row;
+        row.id = "t" + juce::String(i);
+        row.hasContent = true;
+        state.rows.push_back(row);
+    }
+    panel.setState(state);
+    panel.setSize(210, panel.getPreferredHeight());
+    CHECK(panel.wizardEntry().getY() >= panel.addTrackButton().getBottom());
+    CHECK(panel.addTrackButton().getY() >= panel.rowBounds("t4").getBottom());
+    CHECK(panel.wizardEntry().getBottom() <= panel.getPreferredHeight());
     panel.wizardEntry().triggerClick();
     pump();
     CHECK(opened == 1);
@@ -317,6 +461,7 @@ int main()
     theWelcomeScreen();
     theFilesOfANewProject();
     theFilesOfAnOpenProject();
+    theReferenceTracksOnTheFilesPage();
     theKeyCheck();
     theNextStep();
     theDoorOnTheLeftPanel();

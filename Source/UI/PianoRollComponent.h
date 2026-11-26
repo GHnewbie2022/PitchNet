@@ -155,6 +155,7 @@ public:
   {
     int stretch = 0;               // 0: up to the first change of key
     int root = 0;
+    ScaleMode mode = ScaleMode::Major;
     juce::Rectangle<float> bounds; // its label, in the component
     float x = 0.0f;                // where the stretch starts (the label is pinned
     bool atOwnPlace = true;        //   to the left edge when that is out of view)
@@ -162,6 +163,7 @@ public:
   std::vector<KeyFlag> keyFlags() const;
   int keyFlagAt(juce::Point<float> position) const; // the stretch, or -1
   bool setStretchKey(int stretch, int root);
+  bool setStretchMode(int stretch, ScaleMode mode); // that stretch alone
   bool removeKeyChange(int changeIndex); // 0: the first change of key
   bool addKeyChangeAt(double seconds, int root);
   std::function<void()> onKeyChangesEdited; // also while a flag is dragged
@@ -564,6 +566,7 @@ private:
   void showAddKeyChangeMenu(double seconds, juce::Point<int> screenPosition);
   bool commitKeyEdit(const KeyState &before, const KeyState &after, const juce::String &name);
   int keyRootAtViewLeft() const;
+  ScaleMode keyModeAtViewLeft() const;
   int keyFlagDragIndex = -1; // the change being dragged, or -1
   float keyFlagDragGrab = 0.0f;
   std::vector<KeyChange> keyFlagDragBefore;

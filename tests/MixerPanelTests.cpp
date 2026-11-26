@@ -1,8 +1,8 @@
-// The standalone's left panel (spec section 15): it shows the state it is
-// given and says what the user did - through its own sliders and buttons,
-// as the App's window wires them.
+// The standalone's left panel (spec section 15, the track list): it shows
+// the rows it is given and says what the user did - through its own
+// buttons, faders and mouse calls, and the file-drop calls JUCE makes, as
+// the App's window wires them.
 #include "../Source/UI/MixerPanel.h"
-#include "../Source/UI/Main/ExportHelper.h"
 #include "TestAssert.h"
 
 #include <cmath>
@@ -11,170 +11,353 @@
 
 namespace
 {
-MixerPanel::State withBacking()
+void pump() { juce::MessageManager::getInstance()->runDispatchLoopUntil(50); }
+
+juce::MouseEvent mouse(juce::Component& on, juce::Point<int> point, int clicks = 1,
+                       int modifiers = juce::ModifierKeys::leftButtonModifier)
+{
+    const auto p = point.toFloat();
+    return {juce::Desktop::getInstance().getMainMouseSource(), p, juce::ModifierKeys(modifiers), 1.0f, 0, 0, 0, 0,
+            &on, &on, juce::Time::getCurrentTime(), p, juce::Time::getCurrentTime(), clicks, false};
+}
+
+// A press and release on a row, as the window gets them.
+void click(juce::Component& row, juce::Point<int> point, int clicks = 1)
+{
+    row.mouseDown(mouse(row, point, clicks));
+    row.mouseUp(mouse(row, point, clicks));
+    if (clicks == 2)
+        row.mouseDoubleClick(mouse(row, point, clicks));
+}
+
+MixerPanel::Row row(const juce::String& id, const juce::String& name, bool editable = false)
+{
+    MixerPanel::Row r;
+    r.id = id;
+    r.name = name;
+    r.fileName = name + ".wav";
+    r.editable = editable;
+    r.hasContent = true;
+    r.gainDb = editable ? 0.0f : -6.0f;
+    r.colour = editable ? 1 : 2;
+    return r;
+}
+
+MixerPanel::State threeTracks()
 {
     MixerPanel::State state;
-    state.hasProject = true;
-    state.hasBacking = true;
-    state.backingName = "backing.wav";
+    state.rows = {row("v", "voice", true), row("a", "backing"), row("b", "demo")};
+    state.selectedId = "v";
     return state;
 }
 
+// Everything the panel says, noted in order.
+struct Heard
+{
+    std::vector<juce::String> said;
+    juce::StringArray dropped;
+    MixerPanel::DropPlace place;
+    int heights = 0;
+
+    explicit Heard(MixerPanel& panel)
+    {
+        panel.onSelect = [this](const juce::String& id) { said.push_back("select " + id); };
+        panel.onAddTrack = [this] { said.push_back("add"); };
+        panel.onRemoveTrack = [this](const juce::String& id) { said.push_back("remove " + id); };
+        panel.onRename = [this](const juce::String& id, const juce::String& name)
+        { said.push_back("rename " + id + " " + name); };
+        panel.onGainChanged = [this](const juce::String& id, float dB)
+        { said.push_back("gain " + id + " " + juce::String(dB, 1)); };
+        panel.onMuteChanged = [this](const juce::String& id, bool on)
+        { said.push_back("mute " + id + (on ? " on" : " off")); };
+        panel.onSoloChanged = [this](const juce::String& id, bool on)
+        { said.push_back("solo " + id + (on ? " on" : " off")); };
+        panel.onChooseFile = [this](const juce::String& id) { said.push_back("choose " + id); };
+        panel.onLocateFile = [this](const juce::String& id) { said.push_back("locate " + id); };
+        panel.onOpenWizard = [this] { said.push_back("wizard"); };
+        panel.onFilesDropped = [this](const juce::StringArray& files, const MixerPanel::DropPlace& where)
+        {
+            dropped = files;
+            place = where;
+            said.push_back(where.onRow ? "drop on " + where.rowId : juce::String("drop to add"));
+        };
+        panel.onPreferredHeightChanged = [this] { ++heights; };
+    }
+
+    bool only(const juce::String& what)
+    {
+        const bool ok = said.size() == 1 && said[0] == what;
+        if (!ok)
+            for (const auto& s : said)
+                std::printf("  said: %s\n", s.toRawUTF8());
+        said.clear();
+        return ok;
+    }
+};
+
+// 1. What it shows: one row a track, by what the track is.
 void whatItShows()
 {
     MixerPanel panel;
-    panel.setSize(141, panel.getPreferredHeight());
-    // No project: nothing can be set.
-    CHECK(!panel.voiceFader().isEnabled() && !panel.backingFader().isEnabled());
-    CHECK(!panel.playAlongSwitch().isEnabled() && !panel.chooseButton().isEnabled());
-    CHECK(!panel.removeButton().isVisible());
+    Heard heard(panel);
+    panel.setSize(210, 600);
+    // Nothing given: the row that adds, and the way into the wizard.
+    CHECK(panel.rowCount() == 0);
+    const int bare = panel.getPreferredHeight();
+    CHECK(panel.addTrackButton().isVisible() && panel.wizardEntry().isVisible());
+    CHECK(panel.addTrackButton().getBottom() < panel.wizardEntry().getY());
 
-    // A project without an accompaniment: the voice's level, and the choice.
+    // Nothing open: the track that is tuned is an empty place for a recording.
     MixerPanel::State state;
-    state.hasProject = true;
-    state.voiceDb = -4.5f;
+    MixerPanel::Row empty;
+    empty.id = "v";
+    empty.editable = true;
+    state.rows = {empty};
+    state.selectedId = "v";
     panel.setState(state);
-    CHECK(panel.voiceFader().isEnabled() && panel.voiceFader().getValue() == -4.5);
-    CHECK(panel.chooseButton().isEnabled() && !panel.removeButton().isVisible());
-    CHECK(!panel.backingFader().isEnabled() && !panel.playAlongSwitch().isEnabled());
-    CHECK(panel.chooseButton().getWidth() > 100); // the whole row
+    CHECK(panel.rowCount() == 1 && heard.heights == 1);
+    CHECK(panel.fader("v") == nullptr && panel.muteButton("v") == nullptr && panel.soloButton("v") == nullptr);
+    CHECK(panel.removeButton("v") == nullptr); // the track that is tuned stays
+    CHECK(MixerPanel::shownName(empty, 1) == TR("mixer.track_n").replace("{n}", "1"));
+    const int one = panel.getPreferredHeight();
+    CHECK(one > bare);
 
-    // With one: its level, the switch, and both buttons side by side.
-    state = withBacking();
-    state.backingAudible = true;
-    state.backingDb = -9.5f;
+    // Three tracks: each its fader at its level, its M and S, and - but for the first - its ×.
+    state = threeTracks();
+    state.rows[1].gainDb = -9.5f;
+    state.rows[2].muted = true;
+    state.rows[2].heard = false;
     panel.setState(state);
-    CHECK(panel.backingFader().isEnabled() && panel.backingFader().getValue() == -9.5);
-    CHECK(panel.playAlongSwitch().isEnabled() && panel.playAlongSwitch().getToggleState());
-    CHECK(panel.removeButton().isVisible() && panel.removeButton().isEnabled());
-    CHECK(panel.chooseButton().getRight() < panel.removeButton().getX());
+    CHECK(panel.rowCount() == 3 && heard.heights == 2);
+    CHECK(panel.getPreferredHeight() - one == 2 * (one - bare)); // every row as tall as the next
+    CHECK(panel.fader("v")->getValue() == 0.0 && panel.fader("a")->getValue() == -9.5);
+    CHECK(panel.fader("v")->isEnabled() && panel.muteButton("a")->isEnabled() && panel.soloButton("a")->isEnabled());
+    CHECK(panel.muteButton("b")->getToggleState() && !panel.muteButton("a")->getToggleState());
+    CHECK(panel.removeButton("v") == nullptr && panel.removeButton("a") != nullptr);
+    CHECK(panel.locateButton("a") == nullptr);
+    // In the order given, one under the other; the row that adds under them.
+    CHECK(panel.rowBounds("v").getBottom() < panel.rowBounds("a").getY());
+    CHECK(panel.rowBounds("a").getBottom() < panel.rowBounds("b").getY());
+    CHECK(panel.rowBounds("b").getBottom() < panel.addTrackButton().getY());
+    // A double click puts a fader back: 0 dB for the voice, -6 for a reference track.
+    CHECK(panel.fader("v")->getDoubleClickReturnValue() == 0.0);
+    CHECK(panel.fader("a")->getDoubleClickReturnValue() == -6.0);
+    // The same rows given again: nothing is said of the height.
+    panel.setState(state);
+    CHECK(heard.heights == 2);
 
-    // Missing or still being read: it cannot play, but another can be chosen
-    // once the read is over.
-    state.backingMissing = true;
+    // Its file not found: no fader, M and S off, and "Locate…". Being read: neither.
+    state.rows[1].status = MixerPanel::Status::missing;
+    state.rows[2].status = MixerPanel::Status::loading;
     panel.setState(state);
-    CHECK(!panel.backingFader().isEnabled() && !panel.playAlongSwitch().isEnabled());
-    CHECK(panel.chooseButton().isEnabled() && panel.removeButton().isEnabled());
-    state.backingMissing = false;
-    state.backingLoading = true;
+    CHECK(panel.fader("a") == nullptr && panel.locateButton("a") != nullptr);
+    CHECK(!panel.muteButton("a")->isEnabled() && !panel.soloButton("a")->isEnabled());
+    CHECK(panel.fader("b") == nullptr && panel.locateButton("b") == nullptr && !panel.muteButton("b")->isEnabled());
+    CHECK(panel.removeButton("a") != nullptr); // it can still be taken away
+
+    // A reference track with no file yet: a place for one, named by where it is.
+    MixerPanel::Row place;
+    place.id = "e";
+    state = threeTracks();
+    state.rows.push_back(place);
     panel.setState(state);
-    CHECK(!panel.backingFader().isEnabled() && !panel.chooseButton().isEnabled());
+    CHECK(panel.rowCount() == 4 && panel.fader("e") == nullptr && panel.muteButton("e") == nullptr);
+    CHECK(panel.removeButton("e") != nullptr);
+    CHECK(MixerPanel::shownName(place, 4) == TR("mixer.track_n").replace("{n}", "4"));
+
+    // Twelve: twelve rows, and the panel asks for the height of them all.
+    state.rows.clear();
+    for (int i = 0; i < 12; ++i)
+        state.rows.push_back(row("t" + juce::String(i), "track " + juce::String(i), i == 0));
+    panel.setState(state);
+    CHECK(panel.rowCount() == 12 && panel.getPreferredHeight() == bare + 12 * (one - bare));
+    CHECK(heard.said.empty()); // being given a state says nothing back but the height
 
     CHECK(MixerPanel::levelText(-6.0f) == "-6.0 dB");
     CHECK(MixerPanel::levelText(0.0f) == "0.0 dB");
     CHECK(MixerPanel::levelText(-60.0f).startsWith("-") && !MixerPanel::levelText(-60.0f).contains("60"));
+    CHECK(MixerPanel::colourFor(1) != MixerPanel::colourFor(2));
+    CHECK(MixerPanel::colourFor(99) == MixerPanel::colourFor(MixerPanel::kColourCount));
 }
 
+// 2. What it says: a row pressed, the faders, M and S, ×, the row that adds, the wizard.
 void whatItSays()
 {
     MixerPanel panel;
-    panel.setSize(141, panel.getPreferredHeight());
-    std::vector<float> voice, backing;
-    std::vector<bool> audible;
-    int chosen = 0, removed = 0;
-    panel.onVoiceGainChanged = [&](float dB) { voice.push_back(dB); };
-    panel.onBackingGainChanged = [&](float dB) { backing.push_back(dB); };
-    panel.onBackingAudibleChanged = [&](bool on) { audible.push_back(on); };
-    panel.onChooseBacking = [&] { ++chosen; };
-    panel.onRemoveBacking = [&] { ++removed; };
+    Heard heard(panel);
+    panel.setSize(210, 600);
+    panel.setState(threeTracks());
+    heard.said.clear();
 
-    // Being given a state says nothing back.
-    auto state = withBacking();
-    state.voiceDb = -3.0f;
-    state.backingDb = -12.0f;
-    state.backingAudible = true;
-    panel.setState(state);
-    CHECK(voice.empty() && backing.empty() && audible.empty());
+    // A row pressed is selected - on its name or anywhere on it that is not a control.
+    auto* second = panel.rowComponent("a");
+    CHECK(second != nullptr);
+    click(*second, panel.nameBounds("a").getCentre());
+    CHECK(heard.only("select a"));
+    click(*second, {second->getWidth() - 4, second->getHeight() - 3});
+    CHECK(heard.only("select a"));
+    // Released off the row, or after a drag: nothing.
+    second->mouseDown(mouse(*second, {20, 10}));
+    second->mouseUp(mouse(*second, {20, -30}));
+    CHECK(heard.said.empty());
 
     // The faders, in half dB steps, between -60 and +12.
-    panel.voiceFader().setValue(-7.26, juce::sendNotificationSync);
-    panel.backingFader().setValue(-100.0, juce::sendNotificationSync);
-    panel.backingFader().setValue(40.0, juce::sendNotificationSync);
-    CHECK(voice.size() == 1 && voice[0] == -7.5f);
-    CHECK(backing.size() == 2 && backing[0] == -60.0f && backing[1] == 12.0f);
-    CHECK(panel.getState().voiceDb == -7.5f && panel.getState().backingDb == 12.0f);
-    // A double click puts a fader back: 0 dB for the voice, -6 for the other.
-    CHECK(panel.voiceFader().getDoubleClickReturnValue() == 0.0);
-    CHECK(panel.backingFader().getDoubleClickReturnValue() == -6.0);
+    panel.fader("v")->setValue(-7.26, juce::sendNotificationSync);
+    CHECK(heard.only("gain v -7.5"));
+    panel.fader("a")->setValue(-100.0, juce::sendNotificationSync);
+    CHECK(heard.only("gain a -60.0"));
+    panel.fader("a")->setValue(40.0, juce::sendNotificationSync);
+    CHECK(heard.only("gain a 12.0"));
+    CHECK(panel.getState().rows[1].gainDb == -6.0f); // the state is the window's to give
 
-    // The switch and the buttons.
-    panel.playAlongSwitch().triggerClick();
-    juce::MessageManager::getInstance()->runDispatchLoopUntil(50);
-    CHECK(audible.size() == 1 && audible[0] == false);
-    CHECK(!panel.getState().backingAudible);
-    panel.chooseButton().triggerClick();
-    panel.removeButton().triggerClick();
-    juce::MessageManager::getInstance()->runDispatchLoopUntil(50);
-    CHECK(chosen == 1 && removed == 1);
+    // M and S.
+    panel.muteButton("b")->triggerClick();
+    pump();
+    CHECK(heard.only("mute b on"));
+    panel.muteButton("b")->triggerClick();
+    pump();
+    CHECK(heard.only("mute b off"));
+    panel.soloButton("v")->triggerClick();
+    pump();
+    CHECK(heard.only("solo v on"));
+
+    // ×, the row that adds, the way into the wizard.
+    panel.removeButton("b")->triggerClick();
+    panel.addTrackButton().triggerClick();
+    panel.wizardEntry().triggerClick();
+    pump();
+    CHECK(heard.said.size() == 3 && heard.said[0] == "remove b" && heard.said[1] == "add" &&
+          heard.said[2] == "wizard");
+    heard.said.clear();
+
+    // "Locate…" on a track whose file was not found.
+    auto state = threeTracks();
+    state.rows[1].status = MixerPanel::Status::missing;
+    panel.setState(state);
+    panel.locateButton("a")->triggerClick();
+    pump();
+    CHECK(heard.only("locate a"));
+
+    // An empty row pressed: selected, and a file is asked for it.
+    MixerPanel::Row place;
+    place.id = "e";
+    state = threeTracks();
+    state.rows.push_back(place);
+    panel.setState(state);
+    click(*panel.rowComponent("e"), {40, 20});
+    CHECK(heard.said.size() == 2 && heard.said[0] == "select e" && heard.said[1] == "choose e");
+    heard.said.clear();
+    // ...the empty track that is tuned too.
+    MixerPanel::State nothingOpen;
+    MixerPanel::Row voice;
+    voice.id = "v";
+    voice.editable = true;
+    nothingOpen.rows = {voice};
+    panel.setState(nothingOpen);
+    click(*panel.rowComponent("v"), {40, 20});
+    CHECK(heard.said.size() == 2 && heard.said[1] == "choose v");
 }
-// The audio an export writes, by the track asked for: the call the App's
-// export makes (ExportHelper::buildExportAudio).
-void whatAnExportWrites()
+
+// 3. A name is changed by a double click on it.
+void aNameChanged()
 {
-    const double pi = 3.14159265358979323846;
-    const int rate = 44100, length = 44100;
-    juce::AudioBuffer<float> voice(1, length), backingAudio(2, 48000);
-    for (int i = 0; i < length; ++i)
-        voice.setSample(0, i, static_cast<float>(0.5 * std::sin(2 * pi * 220.0 * i / rate)));
-    for (int ch = 0; ch < 2; ++ch)
-        for (int i = 0; i < 48000; ++i)
-            backingAudio.setSample(ch, i, static_cast<float>((ch == 0 ? 0.4 : 0.2) *
-                                                             std::sin(2 * pi * 330.0 * i / 48000.0)));
-    const auto file = juce::File::getSpecialLocation(juce::File::tempDirectory)
-                          .getChildFile("pitchnet_export_test_backing.wav");
-    file.deleteFile();
-    {
-        juce::WavAudioFormat wav;
-        std::unique_ptr<juce::OutputStream> stream = std::make_unique<juce::FileOutputStream>(file);
-        auto writer = wav.createWriterFor(stream, juce::AudioFormatWriterOptions{}
-                                                      .withSampleRate(48000)
-                                                      .withNumChannels(2)
-                                                      .withBitsPerSample(32));
-        CHECK(writer != nullptr);
-        CHECK(writer->writeFromAudioSampleBuffer(backingAudio, 0, backingAudio.getNumSamples()));
-    }
-    BackingTrack backing;
-    backing.file = file;
-    backing.gainDb = -6.0f;
+    MixerPanel panel;
+    Heard heard(panel);
+    panel.setSize(210, 600);
+    panel.setState(threeTracks());
+    auto* second = panel.rowComponent("a");
+    CHECK(panel.renameEditor("a") == nullptr);
 
-    ExportHelper::ExportSettings settings;
-    settings.sampleRate = 48000;
-    settings.channels = 2;
+    // Outside the name: no editor.
+    click(*second, {second->getWidth() - 4, second->getHeight() - 3}, 2);
+    CHECK(panel.renameEditor("a") == nullptr);
 
-    // The voice: the channels, then the rate - what the export always did,
-    // whatever the faders are at.
-    settings.track = ExportHelper::ExportTrack::voice;
-    auto built = ExportHelper::buildExportAudio(settings, voice, rate, backing, -12.0f);
-    auto wanted = ExportHelper::resampleAudio(ExportHelper::convertChannels(voice, 2), rate, 48000);
-    CHECK(built.error.isEmpty() && built.audio.getNumSamples() == wanted.getNumSamples());
-    for (int ch = 0; ch < 2; ++ch)
-        for (int i = 0; i < wanted.getNumSamples(); ++i)
-            CHECK(built.audio.getSample(ch, i) == wanted.getSample(ch, i));
+    click(*second, panel.nameBounds("a").getCentre(), 2);
+    auto* editor = panel.renameEditor("a");
+    CHECK(editor != nullptr && editor->getText() == "backing");
+    heard.said.clear();
+    editor->setText("  Band  ", false);
+    editor->onReturnKey();
+    CHECK(panel.renameEditor("a") == nullptr);
+    CHECK(heard.only("rename a Band"));
 
-    // The accompaniment: its file as it is (the same rate: nothing converted).
-    settings.track = ExportHelper::ExportTrack::backing;
-    built = ExportHelper::buildExportAudio(settings, {}, 0, backing, 0.0f);
-    CHECK(built.error.isEmpty() && built.audio.getNumSamples() == 48000);
-    for (int i = 0; i < 48000; ++i)
-        CHECK(std::abs(built.audio.getSample(1, i) - backingAudio.getSample(1, i)) < 1.0e-6f);
+    // Escape, an empty name, the same name: nothing is said.
+    click(*second, panel.nameBounds("a").getCentre(), 2);
+    heard.said.clear(); // the press selected the row
+    panel.renameEditor("a")->setText("other", false);
+    panel.renameEditor("a")->onEscapeKey();
+    CHECK(panel.renameEditor("a") == nullptr && heard.said.empty());
+    click(*second, panel.nameBounds("a").getCentre(), 2);
+    panel.renameEditor("a")->setText("   ", false);
+    panel.renameEditor("a")->onReturnKey();
+    click(*second, panel.nameBounds("a").getCentre(), 2);
+    panel.renameEditor("a")->onReturnKey();
+    for (auto& s : heard.said)
+        CHECK(!s.startsWith("rename"));
 
-    // The whole: each at its fader.
-    settings.track = ExportHelper::ExportTrack::mix;
-    built = ExportHelper::buildExportAudio(settings, voice, rate, backing, -3.0f);
-    CHECK(built.error.isEmpty());
-    const float gv = juce::Decibels::decibelsToGain(-3.0f), gb = juce::Decibels::decibelsToGain(-6.0f);
-    for (int i = 0; i < 47000; ++i)
-        CHECK(std::abs(built.audio.getSample(0, i) -
-                       (gv * wanted.getSample(0, i) + gb * backingAudio.getSample(0, i))) < 1.0e-5f);
-    CHECK(built.mixPeak > 0.3f && built.mixPeak < 1.0f);
+    // An empty row has no name of its own to change.
+    MixerPanel::Row place;
+    place.id = "e";
+    auto state = threeTracks();
+    state.rows.push_back(place);
+    panel.setState(state);
+    panel.rowComponent("e")->mouseDoubleClick(mouse(*panel.rowComponent("e"), {40, 14}, 2));
+    CHECK(panel.renameEditor("e") == nullptr);
+}
 
-    // No file: said, nothing written.
-    file.deleteFile();
-    built = ExportHelper::buildExportAudio(settings, voice, rate, backing, 0.0f);
-    CHECK(built.error.isNotEmpty() && built.audio.getNumSamples() == 0);
-    // ...and the voice needs none.
-    settings.track = ExportHelper::ExportTrack::voice;
-    CHECK(ExportHelper::buildExportAudio(settings, voice, rate, backing, 0.0f).error.isEmpty());
+// 4. Files dragged over the panel and dropped on it: the calls JUCE makes.
+void filesDropped()
+{
+    MixerPanel panel;
+    Heard heard(panel);
+    panel.setSize(210, 600);
+    panel.setState(threeTracks());
+    heard.said.clear();
+
+    // What it takes: audio, a track file, a session file.
+    CHECK(panel.isInterestedInFileDrag({"/tmp/song.wav"}));
+    CHECK(panel.isInterestedInFileDrag({"/tmp/notes.txt", "/tmp/Song.FLAC"}));
+    CHECK(panel.isInterestedInFileDrag({"/tmp/song.pitchnet"}) && panel.isInterestedInFileDrag({"/tmp/a.pitchnetproj"}));
+    CHECK(!panel.isInterestedInFileDrag({"/tmp/notes.txt"}) && !panel.isInterestedInFileDrag({}));
+
+    const juce::StringArray one{"/tmp/song.wav"};
+    const auto onA = panel.rowBounds("a").getCentre();
+    const auto onAdd = panel.addTrackButton().getBounds().getCentre();
+    const int below = panel.wizardEntry().getBottom() + 40;
+
+    // Held over a row, that row is lit; over anything else, the row that adds.
+    panel.fileDragEnter(one, onA.x, onA.y);
+    CHECK(panel.dropHighlight() == "a");
+    panel.fileDragMove(one, onAdd.x, onAdd.y);
+    CHECK(panel.dropHighlight() == "+");
+    panel.fileDragMove(one, 30, below);
+    CHECK(panel.dropHighlight() == "+");
+    panel.fileDragMove(one, 5, panel.rowBounds("v").getY() + 2);
+    CHECK(panel.dropHighlight() == "v");
+    panel.fileDragExit(one);
+    CHECK(panel.dropHighlight().isEmpty() && heard.said.empty());
+
+    // Dropped on a row: that row. On the row that adds, or the room around the rows: a new track.
+    panel.fileDragEnter(one, onA.x, onA.y);
+    panel.filesDropped(one, onA.x, onA.y);
+    CHECK(heard.only("drop on a") && heard.dropped == one && panel.dropHighlight().isEmpty());
+    const juce::StringArray three{"/tmp/1.wav", "/tmp/2.wav", "/tmp/3.wav"};
+    panel.filesDropped(three, onAdd.x, onAdd.y);
+    CHECK(heard.only("drop to add") && heard.dropped.size() == 3);
+    panel.filesDropped(one, 30, below);
+    CHECK(heard.only("drop to add"));
+    // Between two rows is not on a row.
+    panel.filesDropped(one, 30, panel.rowBounds("a").getBottom() + 2);
+    CHECK(heard.only("drop to add"));
+    panel.filesDropped({}, onA.x, onA.y);
+    CHECK(heard.said.empty());
+
+    // The row lit is gone with its track.
+    panel.fileDragEnter(one, onA.x, onA.y);
+    auto state = threeTracks();
+    state.rows.erase(state.rows.begin() + 1);
+    panel.setState(state);
+    CHECK(panel.dropHighlight().isEmpty());
 }
 } // namespace
 
@@ -183,7 +366,8 @@ int main()
     juce::ScopedJuceInitialiser_GUI juce;
     whatItShows();
     whatItSays();
-    whatAnExportWrites();
+    aNameChanged();
+    filesDropped();
     std::printf("MixerPanelTests: all passed\n");
     return 0;
 }

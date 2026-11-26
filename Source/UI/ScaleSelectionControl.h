@@ -21,8 +21,10 @@ public:
      *  playhead is in, and its root. The label shows that root, and a root
      *  chosen from the menu is that stretch's (said through
      *  onStretchRootChosen). 0: the first stretch, the project's own key. */
-    void setStretch(int index, int root);
+    void setStretch(int index, int root, ScaleMode mode = ScaleMode::Major);
     std::function<void(int stretch, int root)> onStretchRootChosen;
+    /** ...and a mode chosen from the menu is that stretch's alone. */
+    std::function<void(int stretch, ScaleMode mode)> onStretchModeChosen;
     void setScaleMode(ScaleMode mode);
     int getPreferredWidth() const;
 
@@ -44,6 +46,7 @@ private:
     Project* project = nullptr;
     bool projectKeyScope = false;
     int stretchIndex = 0, stretchRoot = 0;
+    ScaleMode stretchMode = ScaleMode::Major;
 
     LocalisationWatcher languageWatcher{[this] { refreshLocalisedText(); }};
 

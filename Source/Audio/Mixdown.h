@@ -4,12 +4,13 @@
 #include "../Utils/AudioResampler.h"
 
 #include <algorithm>
+#include <vector>
 
 /**
- * The voice and the accompaniment as one file (spec section 15): the export
- * of the whole, as the App plays the two together - each at the level its
- * fader is at, added. What is exported one track at a time takes no fader:
- * the voice alone is the export it always was.
+ * The session's tracks as one file (spec section 15): the export of the
+ * whole, as the App plays them together - each at the level its fader is
+ * at, added. What is exported one track at a time takes no fader: the voice
+ * alone is the export it always was.
  */
 namespace mixdown
 {
@@ -72,22 +73,21 @@ struct Mix
 };
 
 /**
- * Both tracks brought to `channels` and `sampleRate` (channels first, then
- * the rate, as a single track is exported), each at its fader's gain, added.
- * As long as the longer of the two. Not for the audio thread.
+ * The tracks brought to `channels` and `sampleRate` (channels first, then
+ * the rate, as a single track is exported), each at its fader's gain, added
+ * in the order given. As long as the longest. A track with no audio adds
+ * nothing. Not for the audio thread.
  */
-inline Mix mix(const Track& voice, const Track& backing, int sampleRate, int channels)
+inline Mix mix(const std::vector<Track>& tracks, int sampleRate, int channels)
 {
     Mix result;
     result.sampleRate = sampleRate;
     channels = juce::jlimit(1, 2, channels);
-    juce::AudioBuffer<float> parts[2];
-    float gains[2] = {faderGain(voice.gainDb), faderGain(backing.gainDb)};
-    const Track* tracks[2] = {&voice, &backing};
+    std::vector<juce::AudioBuffer<float>> parts(tracks.size());
     int length = 0;
-    for (int t = 0; t < 2; ++t)
+    for (size_t t = 0; t < tracks.size(); ++t)
     {
-        const auto& track = *tracks[t];
+        const auto& track = tracks[t];
         if (track.audio == nullptr || track.audio->getNumSamples() <= 0 || track.sampleRate <= 0)
             continue;
         parts[t] = toChannels(*track.audio, channels);
@@ -97,9 +97,9 @@ inline Mix mix(const Track& voice, const Track& backing, int sampleRate, int cha
     }
     result.audio.setSize(channels, length);
     result.audio.clear();
-    for (int t = 0; t < 2; ++t)
+    for (size_t t = 0; t < tracks.size(); ++t)
         for (int ch = 0; ch < channels && parts[t].getNumSamples() > 0; ++ch)
-            result.audio.addFrom(ch, 0, parts[t], ch, 0, parts[t].getNumSamples(), gains[t]);
+            result.audio.addFrom(ch, 0, parts[t], ch, 0, parts[t].getNumSamples(), faderGain(tracks[t].gainDb));
     result.peak = length > 0 ? result.audio.getMagnitude(0, length) : 0.0f;
     return result;
 }

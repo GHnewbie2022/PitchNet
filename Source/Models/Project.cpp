@@ -312,7 +312,11 @@ void Project::setUseProjectKey(bool inherit)
 void Project::setKeyChanges(std::vector<KeyChange> changes)
 {
     for (auto &change : changes)
+    {
         change.root = (change.root % 12 + 12) % 12;
+        if (change.mode == ScaleMode::None || change.mode == ScaleMode::Chromatic)
+            change.mode = ScaleMode::Major;
+    }
     // In order of frame, the later of two on one frame after the earlier.
     std::stable_sort(changes.begin(), changes.end(),
                      [](const KeyChange &a, const KeyChange &b) { return a.sourceFrame < b.sourceFrame; });
@@ -330,6 +334,18 @@ void Project::setKeyChanges(std::vector<KeyChange> changes)
         return;
     keyChanges = std::move(kept);
     modified = true;
+}
+
+ScaleMode Project::keyModeAt(int sourceFrame) const
+{
+    ScaleMode mode = getPreferredScaleMode();
+    for (const auto &change : keyChanges)
+    {
+        if (change.sourceFrame > sourceFrame)
+            break;
+        mode = change.mode;
+    }
+    return mode;
 }
 
 int Project::keyRootAt(int sourceFrame) const

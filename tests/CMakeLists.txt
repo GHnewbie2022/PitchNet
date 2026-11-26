@@ -13,7 +13,7 @@
 #   ctest --test-dir build --output-on-failure
 
 set(PITCHNET_TEST_SOURCES
-    AudioEngineBackingTests.cpp
+    AudioEngineLayerTests.cpp
     AudioEngineSwapTests.cpp
     AraRegionMergeTests.cpp
     AraRegionSliceTests.cpp
@@ -34,11 +34,14 @@ set(PITCHNET_TEST_SOURCES
     PluginStateArchiveTests.cpp
     ProjectModificationRangeTests.cpp
     RecordingChangeTests.cpp
+    ReferenceAudioTests.cpp
     HighBandRestoreTests.cpp
     FryDetectorTests.cpp
     FryNoteCutsTests.cpp
     RenderMarksTests.cpp
     RubberBandShiftTests.cpp
+    SessionSaveTests.cpp
+    SessionTests.cpp
     TiltPivotTests.cpp
     TimelineCoordinateTests.cpp
     UndoNoteRefTests.cpp
@@ -109,6 +112,26 @@ add_executable(MixerPanelTests MixerPanelTests.cpp)
 target_link_libraries(MixerPanelTests PRIVATE pitchnet_ui)
 target_compile_features(MixerPanelTests PRIVATE cxx_std_17)
 add_test(NAME MixerPanelTests COMMAND MixerPanelTests)
+
+add_executable(TrackDropTests TrackDropTests.cpp)
+target_link_libraries(TrackDropTests PRIVATE pitchnet_ui)
+target_compile_features(TrackDropTests PRIVATE cxx_std_17)
+add_test(NAME TrackDropTests COMMAND TrackDropTests)
+
+add_executable(UiScaleTests UiScaleTests.cpp)
+target_link_libraries(UiScaleTests PRIVATE pitchnet_ui)
+target_compile_features(UiScaleTests PRIVATE cxx_std_17)
+add_test(NAME UiScaleTests COMMAND UiScaleTests)
+
+add_executable(ExportTests ExportTests.cpp)
+target_link_libraries(ExportTests PRIVATE pitchnet_ui)
+target_compile_features(ExportTests PRIVATE cxx_std_17)
+add_test(NAME ExportTests COMMAND ExportTests)
+
+add_executable(SessionMixerTests SessionMixerTests.cpp)
+target_link_libraries(SessionMixerTests PRIVATE pitchnet_ui)
+target_compile_features(SessionMixerTests PRIVATE cxx_std_17)
+add_test(NAME SessionMixerTests COMMAND SessionMixerTests)
 
 add_executable(WizardOverlayTests WizardOverlayTests.cpp)
 target_link_libraries(WizardOverlayTests PRIVATE pitchnet_ui)
