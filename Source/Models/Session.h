@@ -2,6 +2,7 @@
 
 #include "../JuceHeader.h"
 #include "SongKey.h"
+#include "SongSettings.h"
 
 #include <algorithm>
 #include <vector>
@@ -216,6 +217,10 @@ public:
     const SongKey& getKey() const { return key; }
     void setKey(SongKey newKey) { key = std::move(newKey); }
 
+    /** The A4 reference, tempo, time signature and grid: one for every lead. */
+    const SongSettings& getSettings() const { return settings; }
+    void setSettings(SongSettings newSettings) { settings = newSettings; }
+
     /** The lead edited last: what the file opens on. Only an editable track
      *  of this session can be it; an empty id says none. */
     bool setActiveTrack(const juce::String& id)
@@ -241,7 +246,8 @@ public:
      *  session is saved, nor which lead was edited last. */
     bool sameContentAs(const Session& other) const
     {
-        return tracks == other.tracks && instrumentalId == other.instrumentalId && key == other.key;
+        return tracks == other.tracks && instrumentalId == other.instrumentalId && key == other.key &&
+               settings == other.settings;
     }
 
 private:
@@ -279,5 +285,6 @@ private:
     juce::String instrumentalId;
     juce::String activeTrackId;
     SongKey key;
+    SongSettings settings;
     juce::File file;
 };

@@ -4,6 +4,7 @@
 #include "../../Models/SessionSave.h"
 #include "../../Undo/SongActions.h"
 #include "../../Undo/SongKeyEdits.h"
+#include "../../Undo/SongSettingsSync.h"
 
 #include <algorithm>
 
@@ -200,12 +201,28 @@ songkey::Followed LeadTracks::syncKeyFromCanvas()
     return followed;
 }
 
+bool LeadTracks::syncSettingsFromCanvas()
+{
+    auto* shown = canvas.shown();
+    if (shown == nullptr || shown != keyMet || !sessionsave::hasContent(*shown))
+        return false;
+    const auto candidate = songsettings::fromProject(*shown);
+    if (songsettings::same(session.getSettings(), candidate))
+        return false;
+    session.setSettings(candidate);
+    for (auto& [id, aside] : entries)
+        if (id != active && aside.project != nullptr && sessionsave::hasContent(*aside.project))
+            songsettings::applyTo(candidate, *aside.project);
+    return true;
+}
+
 bool LeadTracks::activate(const juce::String& id)
 {
     if (!isLead(id) || id == active)
         return false;
 
     syncKeyFromCanvas();
+    syncSettingsFromCanvas();
 
     // The lead going: put aside, as it is.
     const auto going = active;
@@ -231,7 +248,10 @@ bool LeadTracks::activate(const juce::String& id)
     if (project == nullptr)
         project = std::make_unique<Project>();
     else
+    {
         songkey::applyTo(session.getKey(), *project);
+        songsettings::applyTo(session.getSettings(), *project);
+    }
     canvas.show(std::move(project), *coming.history);
     metCanvas();
     changed();
@@ -253,6 +273,13 @@ void LeadTracks::shownProjectReplaced(bool savedOnDisk)
         songkey::adopt(session, *lead);
         if (!(session.getKey() == before))
             keyToLeadsAside();
+        // The A4 reference, tempo and grid: the session's if it has them.
+        const bool hadSettings = session.getSettings().set;
+        songsettings::adopt(session, *lead);
+        if (!hadSettings)
+            for (auto& [id, aside] : entries)
+                if (id != active && aside.project != nullptr && sessionsave::hasContent(*aside.project))
+                    songsettings::applyTo(session.getSettings(), *aside.project);
     }
     keyAtLastStep = session.getKey(); // a key met on opening is no step
     metCanvas();

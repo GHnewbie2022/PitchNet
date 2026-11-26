@@ -24,7 +24,9 @@ public:
     // wizard's accompaniment ("instrumental").
     // 2: the song's key ("key": root, mode, confirmed, changes in seconds on
     // the timeline; not written while no track has given one) and the lead
-    // edited last ("activeTrack"). A format 1 file reads with no key.
+    // edited last ("activeTrack"); the A4 reference, tempo, time signature,
+    // grid and ruler's count ("settings", written once a lead has given
+    // them). A format 1 file reads with neither.
     static constexpr int FORMAT_VERSION = 2;
 
     /** The session file's extension, without the dot. */

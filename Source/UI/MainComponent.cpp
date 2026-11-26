@@ -1956,6 +1956,10 @@ void MainComponent::timerCallback()
   {
     leadScriptTicks = 0;
     runLeadScript();
+    // The A4 reference, tempo, time signature and grid are the song's: the
+    // panel and the ruler set them on the lead on the canvas.
+    if (!isPluginMode())
+      leadTracks.syncSettingsFromCanvas();
   }
   dispatchPendingDragAudition();
 
@@ -3534,6 +3538,8 @@ void MainComponent::onZoomChanged(float pixelsPerSecond)
 void MainComponent::notifyProjectDataChanged()
 {
   followSongKey();
+  if (!isPluginMode())
+    leadTracks.syncSettingsFromCanvas();
   if (onProjectDataChanged)
     onProjectDataChanged();
 }

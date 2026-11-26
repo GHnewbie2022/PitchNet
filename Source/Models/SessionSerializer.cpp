@@ -41,6 +41,44 @@ juce::var keyToJson(const SongKey& key)
     return juce::var(object);
 }
 
+juce::var settingsToJson(const SongSettings& settings)
+{
+    auto* object = new juce::DynamicObject();
+    object->setProperty("pitchReferenceHz", settings.pitchReferenceHz);
+    object->setProperty("tempoBpm", settings.tempoBpm);
+    object->setProperty("beatNumerator", settings.beatNumerator);
+    object->setProperty("beatDenominator", settings.beatDenominator);
+    object->setProperty("gridDivision", static_cast<int>(settings.gridDivision));
+    object->setProperty("displayMode", static_cast<int>(settings.displayMode));
+    return juce::var(object);
+}
+
+// Read back through a Project's own setters, which keep each in its range.
+SongSettings settingsFromJson(const juce::var& json)
+{
+    SongSettings settings;
+    if (!json.isObject())
+        return settings;
+    Project bounds;
+    bounds.setPitchReferenceHz(static_cast<int>(json.getProperty("pitchReferenceHz", 440)));
+    bounds.setTimelineTempoBpm(static_cast<double>(json.getProperty("tempoBpm", 120.0)));
+    bounds.setTimelineBeatSignature(static_cast<int>(json.getProperty("beatNumerator", 4)),
+                                    static_cast<int>(json.getProperty("beatDenominator", 4)));
+    bounds.setTimelineGridDivision(static_cast<TimelineGridDivision>(
+        static_cast<int>(json.getProperty("gridDivision", static_cast<int>(TimelineGridDivision::Quarter)))));
+    bounds.setTimelineDisplayMode(static_cast<int>(json.getProperty("displayMode", 0)) == 1
+                                      ? TimelineDisplayMode::Time
+                                      : TimelineDisplayMode::Beats);
+    settings.set = true;
+    settings.pitchReferenceHz = bounds.getPitchReferenceHz();
+    settings.tempoBpm = bounds.getTimelineTempoBpm();
+    settings.beatNumerator = bounds.getTimelineBeatNumerator();
+    settings.beatDenominator = bounds.getTimelineBeatDenominator();
+    settings.gridDivision = bounds.getTimelineGridDivision();
+    settings.displayMode = bounds.getTimelineDisplayMode();
+    return settings;
+}
+
 // No "key" (format 1, or none given yet): not set.
 SongKey keyFromJson(const juce::var& json)
 {
@@ -122,6 +160,8 @@ juce::var SessionSerializer::toJson(const Session& session, const juce::File& fo
     root->setProperty("instrumental", session.getInstrumentalId());
     if (session.getKey().set)
         root->setProperty("key", keyToJson(session.getKey()));
+    if (session.getSettings().set)
+        root->setProperty("settings", settingsToJson(session.getSettings()));
     root->setProperty("activeTrack", session.getActiveTrackId());
     return juce::var(root);
 }
@@ -176,6 +216,7 @@ bool SessionSerializer::fromJson(Session& session, const juce::var& json, const 
                           [](const SessionTrack& track) { return track.isEditable(); });
     read.setInstrumental(json.getProperty("instrumental", "").toString()); // one that is not there: none
     read.setKey(keyFromJson(json.getProperty("key", juce::var())));
+    read.setSettings(settingsFromJson(json.getProperty("settings", juce::var())));
     read.setActiveTrack(json.getProperty("activeTrack", "").toString()); // not a lead of this session: none
 
     read.setFile(session.getFile());

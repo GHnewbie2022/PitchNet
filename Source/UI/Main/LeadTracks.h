@@ -149,6 +149,11 @@ public:
      *  its changes of key back where the song has them instead). */
     songkey::Followed syncKeyFromCanvas();
 
+    /** The song's A4 reference, tempo, time signature and grid from the
+     *  lead on the canvas, given to every lead put aside (section 2.11).
+     *  Whether the session's changed. */
+    bool syncSettingsFromCanvas();
+
     /** The canvas's Project is about to be replaced whole: nothing follows
      *  the song's key until the new one has met it (shownProjectReplaced). */
     void canvasReplacing() { keyMet = nullptr; }
