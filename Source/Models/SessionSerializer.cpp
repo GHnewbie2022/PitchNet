@@ -162,6 +162,8 @@ juce::var SessionSerializer::toJson(const Session& session, const juce::File& fo
         root->setProperty("key", keyToJson(session.getKey()));
     if (session.getSettings().set)
         root->setProperty("settings", settingsToJson(session.getSettings()));
+    if (session.getLengthSeconds() > 0.0)
+        root->setProperty("lengthSeconds", session.getLengthSeconds());
     root->setProperty("activeTrack", session.getActiveTrackId());
     return juce::var(root);
 }
@@ -217,6 +219,7 @@ bool SessionSerializer::fromJson(Session& session, const juce::var& json, const 
     read.setInstrumental(json.getProperty("instrumental", "").toString()); // one that is not there: none
     read.setKey(keyFromJson(json.getProperty("key", juce::var())));
     read.setSettings(settingsFromJson(json.getProperty("settings", juce::var())));
+    read.setLengthSeconds(static_cast<double>(json.getProperty("lengthSeconds", 0.0)));
     read.setActiveTrack(json.getProperty("activeTrack", "").toString()); // not a lead of this session: none
 
     read.setFile(session.getFile());

@@ -13,6 +13,7 @@
 // --snapshot draws the piano roll in the Warp and Timing tools to
 // <prefix>_*.png, with a drag of the first anchor pushed past its limit.
 #include "../../Source/Audio/SourceAudio.h"
+#include "../../Source/Audio/TailPad.h"
 #include "../../Source/Audio/AudioEngine.h"
 #include "../../Source/Audio/KeyFinder/KeyFinder.h"
 #include "../../Source/Audio/KeyFinder/ScaleTone.h"
@@ -5399,6 +5400,16 @@ int main(int argc, char **argv)
                   project.getFilePath().getFullPathName().toRawUTF8());
     else
       std::fprintf(stderr, "recording not found\n");
+    // PITCHNET_TAIL_PAD=<frames>: that much silence after the recording
+    // (TailPad.h), as the standalone holds a lead at a longer project's
+    // length - to compare what it renders with the recording unpadded.
+    if (const char *pad = std::getenv("PITCHNET_TAIL_PAD"))
+    {
+      tailpad::setEnabled(true);
+      const int before = audioData.getNumFrames();
+      const bool padded = tailpad::setTimelineFrames(project, before + juce::String(pad).getIntValue());
+      std::printf("tail pad %s: %d -> %d frames\n", padded ? "done" : "none", before, audioData.getNumFrames());
+    }
 
     // --resynth from:to (seconds): render every edited note in the range
     // again from the original, as a fresh edit would.

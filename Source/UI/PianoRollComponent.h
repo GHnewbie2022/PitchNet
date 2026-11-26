@@ -173,6 +173,12 @@ public:
   // piano roll's history as a KeyChangeAction (the plug-in).
   std::function<void(const KeyState &before, const KeyState &after, const juce::String &name)>
       onKeyEditCommitted;
+
+  // The project's end on the ruler (the standalone's project length): drawn,
+  // and dragged, only once shown. Let go, the seconds it was dragged to.
+  void setProjectEnd(double seconds, bool shown);
+  std::function<void(double seconds)> onProjectEndDragged;
+  bool isProjectEndDragging() const { return projectEndDragging; }
   std::function<void()> onLockChanged;
 
   // A note locked: the wizard leaves it as it is (spec section 15). The
@@ -563,6 +569,16 @@ private:
   Button lockButton;
   int lockButtonWidth = 28;
   int lockButtonHeight = 28;
+  // The project's end on the ruler (PianoRollProjectEnd.cpp).
+  double projectEndSeconds = 0.0;
+  bool projectEndShown = false;
+  bool projectEndDragging = false;
+  double projectEndDragSeconds = 0.0;
+  float projectEndX() const;
+  void drawProjectEnd(juce::Graphics &g);
+  bool projectEndMouseDown(const juce::MouseEvent &e);
+  void projectEndMouseDrag(const juce::MouseEvent &e);
+  void projectEndMouseUp();
   // The flags on the ruler.
   void drawKeyFlags(juce::Graphics &g);
   bool keyFlagMouseDown(const juce::MouseEvent &e);

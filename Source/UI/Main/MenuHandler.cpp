@@ -59,6 +59,7 @@ juce::PopupMenu MenuHandler::getMenuForIndex(int menuIndex, const juce::String& 
                 menu.addCommandItem(commandManager, CommandIDs::saveProject);
                 menu.addCommandItem(commandManager, CommandIDs::saveProjectAs);
                 menu.addCommandItem(commandManager, CommandIDs::relinkRecording);
+                menu.addCommandItem(commandManager, CommandIDs::projectLength);
                 menu.addSeparator();
                 menu.addCommandItem(commandManager, CommandIDs::showWizard);
                 menu.addSeparator();

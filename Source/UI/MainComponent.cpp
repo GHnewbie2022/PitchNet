@@ -1,4 +1,5 @@
 #include "../Audio/SourceAudio.h"
+#include "../Audio/TailPad.h"
 #include "MainComponent.h"
 #include "GpuDeviceList.h"
 #include "Main/ExportHelper.h"
@@ -664,6 +665,14 @@ MainComponent::MainComponent(bool enableAudioDevice)
       pianoRoll.repaint();
     };
     leadTracks.songHistory().onHistoryChanged = [this]() { refreshUndoButtons(); };
+    // A lead can be longer than its recording, up to the project's length.
+    tailpad::setEnabled(true);
+    leadTracks.onCanvasAudioChanged = [this]() { reloadCanvasAudio(); };
+    pianoRoll.onProjectEndDragged = [this](double seconds)
+    {
+      leadTracks.setProjectLength(seconds, TR("command.project_length"));
+      refreshProjectEnd();
+    };
     wireDebugJournal(&leadTracks.songHistory());
   }
   commandManager = std::make_unique<juce::ApplicationCommandManager>();
@@ -4426,6 +4435,7 @@ void MainComponent::getAllCommands(juce::Array<juce::CommandID> &commands)
       CommandIDs::saveProjectAs,
       CommandIDs::relinkRecording,
       CommandIDs::showWizard,
+      CommandIDs::projectLength,
       CommandIDs::exportAudio,
       CommandIDs::exportMidi,
       CommandIDs::quit,
@@ -4505,6 +4515,10 @@ void MainComponent::getCommandInfo(juce::CommandID commandID,
     // The plug-in's recording is the host's.
     result.setActive(project != nullptr && !isPluginMode() &&
                      project->getRecordingFingerprint().isValid());
+    break;
+  case CommandIDs::projectLength:
+    result.setInfo(TR("command.project_length"), TR("command.project_length.desp"), TR("menu.file"), 0);
+    result.setActive(!isPluginMode() && !isLoadingAudio.load() && hasAnalyzedProject());
     break;
   case CommandIDs::showWizard:
     result.setInfo(TR("command.wizard"), TR("command.wizard.desp"), TR("menu.file"), 0);
@@ -4751,6 +4765,10 @@ bool MainComponent::perform(const ApplicationCommandTarget::InvocationInfo &info
 
   case CommandIDs::relinkRecording:
     relinkProjectRecording();
+    return true;
+
+  case CommandIDs::projectLength:
+    askProjectLength();
     return true;
 
   case CommandIDs::showWizard:

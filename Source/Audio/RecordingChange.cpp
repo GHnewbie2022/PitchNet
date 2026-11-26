@@ -1,4 +1,5 @@
 #include "RecordingChange.h"
+#include "TailPad.h"
 
 #include "BreathSibilanceAnalysis.h"
 #include "NoteTiming.h"
@@ -314,6 +315,11 @@ bool hydrate(Project &project)
   if (audioData.originalWaveform.getNumSamples() <= 0)
     return false;
   computeMel(audioData);
+  // A lead saved longer than its recording (TailPad.h): silence after its
+  // end up to the length its map was saved with, before the map is fitted
+  // to the mel and the edits laid back - or the anchors and pieces past
+  // the recording's end would go.
+  tailpad::padToSavedLength(project);
   // The map takes the mel's length; then the reference at both rates.
   warp::rebuildReference(audioData);
   const auto &reference = warp::reference(audioData);
@@ -358,8 +364,19 @@ int settle(Project &project, bool cutNotes)
 Update apply(Project &project, const recording::Fingerprint &saved, const Detect &detect)
 {
   const auto &audioData = project.getAudioData();
-  return apply(project, saved, fingerprint(audioData.sourceAudio, audioData.sourceSampleRate),
-               detect);
+  // Of the recording itself: not of the silence padded after it (TailPad.h).
+  const auto &source = audioData.sourceAudio;
+  const int recorded = audioData.recordedSourceSamples > 0
+                           ? static_cast<int>(std::min<juce::int64>(audioData.recordedSourceSamples,
+                                                                    source.getNumSamples()))
+                           : source.getNumSamples();
+  if (recorded != source.getNumSamples())
+  {
+    const juce::AudioBuffer<float> own(const_cast<float *const *>(source.getArrayOfReadPointers()),
+                                       source.getNumChannels(), recorded);
+    return apply(project, saved, fingerprint(own, audioData.sourceSampleRate), detect);
+  }
+  return apply(project, saved, fingerprint(source, audioData.sourceSampleRate), detect);
 }
 
 Update apply(Project &project, const recording::Fingerprint &saved,
@@ -653,7 +670,11 @@ Opened openLinked(Project &project, const juce::File &file, const Detect &detect
     return opened;
   }
   auto &audioData = project.getAudioData();
-  if (!sourceaudio::load(audioData, file) || !hydrate(project))
+  if (!sourceaudio::load(audioData, file))
+    return opened;
+  // The recording's fingerprint as read, before hydrate may pad it (TailPad.h).
+  const auto now = fingerprint(audioData.sourceAudio, audioData.sourceSampleRate);
+  if (!hydrate(project))
     return opened;
   project.setFilePath(file);
   opened.result = Opened::Result::opened;
@@ -664,7 +685,7 @@ Opened openLinked(Project &project, const juce::File &file, const Detect &detect
   // and by the hash alone the next open found nothing changed. A file
   // rewritten with the same samples (only its header or markers changed)
   // still changes nothing.
-  opened.update = apply(project, saved, detect);
+  opened.update = apply(project, saved, now, detect);
   // The pitch detected again can start a word in fry where it did not: the
   // note there is cut as hydrate() cut the others (FryNoteCuts.h). Here and
   // not in apply(): the plug-in applies a changed recording to a project

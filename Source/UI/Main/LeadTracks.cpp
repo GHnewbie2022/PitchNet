@@ -1,12 +1,15 @@
 #include "LeadTracks.h"
 
 #include "../../Audio/SourceAudio.h"
+#include "../../Audio/TailPad.h"
+#include "../../Utils/Constants.h"
 #include "../../Models/SessionSave.h"
 #include "../../Undo/SongActions.h"
 #include "../../Undo/SongKeyEdits.h"
 #include "../../Undo/SongSettingsSync.h"
 
 #include <algorithm>
+#include <cmath>
 
 LeadTracks::LeadTracks(Session& sessionToUse, SessionMixer& mixerToUse, Canvas& canvasToUse)
     : session(sessionToUse), mixer(mixerToUse), canvas(canvasToUse),
@@ -65,6 +68,72 @@ LeadTracks::HistoryStep LeadTracks::redoTarget() const
         if (lead.history != nullptr && isLead(id))
             consider(*lead.history, id);
     return best;
+}
+
+int LeadTracks::contentFrames() const
+{
+    int frames = 0;
+    for (const auto& id : session.editableIds())
+        if (const auto* project = projectOf(id); project != nullptr && sessionsave::hasContent(*project))
+            frames = std::max(frames, tailpad::minimumFrames(*project));
+    if (const auto* band = session.instrumental(); band != nullptr && band->sampleRate > 0 && band->samples > 0)
+        frames = std::max(frames, static_cast<int>(std::ceil(static_cast<double>(band->samples) / band->sampleRate *
+                                                             SAMPLE_RATE / HOP_SIZE)));
+    return frames;
+}
+
+int LeadTracks::timelineFrames() const
+{
+    const int set = static_cast<int>(std::ceil(session.getLengthSeconds() * SAMPLE_RATE / HOP_SIZE));
+    return std::max(contentFrames(), set);
+}
+
+void LeadTracks::fitLengths()
+{
+    if (!tailpad::isEnabled())
+        return;
+    const int frames = timelineFrames();
+    bool canvasChanged = false;
+    for (const auto& id : session.editableIds())
+    {
+        auto* project = projectOf(id);
+        // A project just put on the canvas gives its own length first
+        // (shownProjectReplaced): until then it is not fitted.
+        if (id == active && project != keyMet)
+            continue;
+        if (project == nullptr || !sessionsave::hasContent(*project) || !tailpad::setTimelineFrames(*project, frames))
+            continue;
+        if (id == active)
+            canvasChanged = true;
+        else
+            giveLayer(id);
+    }
+    if (canvasChanged)
+    {
+        metCanvas(); // its warp map changed with its length: not a stretch
+        if (onCanvasAudioChanged)
+            onCanvasAudioChanged();
+    }
+}
+
+void LeadTracks::applyLength(double seconds)
+{
+    session.setLengthSeconds(seconds);
+    fitLengths();
+    changed();
+}
+
+void LeadTracks::setProjectLength(double seconds, const juce::String& name)
+{
+    const double content = contentFrames() * static_cast<double>(HOP_SIZE) / SAMPLE_RATE;
+    // Shorter than what is in it is not cut: it is as long as its content.
+    const double after = seconds <= content ? 0.0 : seconds;
+    const double before = session.getLengthSeconds();
+    if (after == before)
+        return;
+    song->addAction(std::make_unique<ProjectLengthAction>([this](double s) { applyLength(s); }, before, after,
+                                                          name));
+    applyLength(after);
 }
 
 void LeadTracks::recordSongKeyStep(const juce::String& name)
@@ -251,6 +320,8 @@ bool LeadTracks::activate(const juce::String& id)
     {
         songkey::applyTo(session.getKey(), *project);
         songsettings::applyTo(session.getSettings(), *project);
+        if (tailpad::isEnabled())
+            tailpad::setTimelineFrames(*project, timelineFrames());
     }
     canvas.show(std::move(project), *coming.history);
     metCanvas();
@@ -264,6 +335,17 @@ void LeadTracks::shownProjectReplaced(bool savedOnDisk)
     shown.missing = false;
     shown.missingFile = juce::File();
     shown.history->clear();
+    if (auto* lead = canvas.shown(); tailpad::isEnabled() && lead != nullptr && sessionsave::hasContent(*lead))
+    {
+        // Saved longer than what is in it (a track file alone keeps the
+        // project's length as its own): that is the project's length.
+        const int own = lead->getAudioData().getNumFrames();
+        if (session.getLengthSeconds() <= 0.0 && own > contentFrames())
+            session.setLengthSeconds(own * static_cast<double>(HOP_SIZE) / SAMPLE_RATE);
+        // Held at the project's length as it is opened: no change of its own.
+        if (tailpad::setTimelineFrames(*lead, timelineFrames()) && onCanvasAudioChanged)
+            onCanvasAudioChanged();
+    }
     const auto* project = canvas.shown();
     shown.savedSnapshot =
         savedOnDisk && project != nullptr ? sessionsave::trackSnapshot(*project) : juce::String();
@@ -282,6 +364,7 @@ void LeadTracks::shownProjectReplaced(bool savedOnDisk)
                     songsettings::applyTo(session.getSettings(), *aside.project);
     }
     keyAtLastStep = session.getKey(); // a key met on opening is no step
+    fitLengths(); // a longer lead makes the others as long
     metCanvas();
     changed();
 }

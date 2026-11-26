@@ -26,7 +26,9 @@ public:
     // the timeline; not written while no track has given one) and the lead
     // edited last ("activeTrack"); the A4 reference, tempo, time signature,
     // grid and ruler's count ("settings", written once a lead has given
-    // them). A format 1 file reads with neither.
+    // them); the project's length as the user set it ("lengthSeconds", not
+    // written while it follows the content). A format 1 file reads with
+    // none of these.
     static constexpr int FORMAT_VERSION = 2;
 
     /** The session file's extension, without the dot. */

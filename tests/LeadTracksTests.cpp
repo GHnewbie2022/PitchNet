@@ -7,6 +7,7 @@
 #include "../Source/UI/Main/LeadTracks.h"
 #include "../Source/Models/SessionSave.h"
 #include "../Source/Undo/SongKeyEdits.h"
+#include "../Source/Audio/TailPad.h"
 #include "../Source/Utils/PitchCurveProcessor.h"
 #include "TestAssert.h"
 
@@ -315,6 +316,54 @@ void stretchedOnTheCanvas()
     CHECK(rig.leads.syncKeyFromCanvas() == songkey::Followed::leadReplaced);
     CHECK(rig.canvas.project->getKeyChanges()[0].sourceFrame != 200);
 }
+
+// 14. The project's length (TailPad.h on): a lead opened padded longer than
+// its content gives the project its length; an accompaniment longer than
+// every lead pads them all; set by the user, a step of the song's history.
+void projectLength()
+{
+    tailpad::setEnabled(true);
+    Rig rig; // A: 400 frames
+    CHECK(rig.leads.timelineFrames() == 400);
+    // B opened as saved 600 frames long. Fitted before it gave its length
+    // (the panel refreshed while the session is set up): left alone.
+    rig.leads.activate(rig.b);
+    auto b = lead(330.0);
+    CHECK(tailpad::setTimelineFrames(*b, 600));
+    rig.leads.canvasReplacing();
+    rig.canvas.show(std::move(b), rig.leads.historyOf(rig.b));
+    rig.leads.fitLengths();
+    CHECK(rig.canvas.project->getAudioData().getNumFrames() == 600);
+    rig.leads.shownProjectReplaced(true);
+    CHECK(rig.canvas.project->getAudioData().getNumFrames() == 600);
+    CHECK(rig.leads.timelineFrames() == 600);
+    CHECK(rig.leads.projectOf(rig.a)->getAudioData().getNumFrames() == 600); // A as long
+    CHECK(!rig.leads.isDirty(rig.b));                                        // as opened
+
+    // Set by the user: longer, then undone.
+    rig.leads.setProjectLength(800 * static_cast<double>(HOP_SIZE) / SAMPLE_RATE, "length");
+    CHECK(rig.leads.timelineFrames() == 800);
+    CHECK(rig.canvas.project->getAudioData().getNumFrames() == 800 &&
+          rig.leads.projectOf(rig.a)->getAudioData().getNumFrames() == 800);
+    CHECK(rig.leads.undoTarget().history == &rig.leads.songHistory());
+    rig.leads.songHistory().undo();
+    CHECK(rig.leads.timelineFrames() == 600 && rig.canvas.project->getAudioData().getNumFrames() == 600);
+    // Shorter than the content: as long as the content.
+    rig.leads.setProjectLength(1.0, "length");
+    CHECK(rig.session.getLengthSeconds() == 0.0 && rig.leads.timelineFrames() >= 400);
+
+    // An accompaniment longer than every lead.
+    auto* band = rig.session.find(rig.band);
+    band->sampleRate = 48000;
+    band->samples = 48000 * 12; // 12 s: 1034 frames
+    rig.session.setInstrumental(rig.band);
+    rig.leads.fitLengths();
+    const int frames = static_cast<int>(std::ceil(12.0 * SAMPLE_RATE / HOP_SIZE));
+    CHECK(rig.leads.timelineFrames() == frames);
+    CHECK(rig.canvas.project->getAudioData().getNumFrames() == frames);
+    CHECK(rig.leads.projectOf(rig.a)->getAudioData().getNumFrames() == frames);
+    tailpad::setEnabled(false);
+}
 } // namespace
 
 int main()
@@ -331,6 +380,7 @@ int main()
     layersAgain();
     notMetYet();
     stretchedOnTheCanvas();
+    projectLength();
     std::printf("LeadTracksTests: all passed\n");
     return 0;
 }

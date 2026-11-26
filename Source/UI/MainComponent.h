@@ -439,6 +439,12 @@ private:
   void useUndoManager(PitchUndoManager *manager);
   // A lead onto the canvas (LeadCanvas::show).
   void showLead(std::unique_ptr<Project> project, PitchUndoManager &history);
+  // The project's length (multi-lead plan, section 2.10; standalone): the
+  // canvas's lead padded or unpadded is given to the engine again; the
+  // ruler's end mark follows; the File menu asks for it.
+  void reloadCanvasAudio();
+  void refreshProjectEnd();
+  void askProjectLength();
   // The loading window's title: "(2/3)" while a session's leads are opened.
   juce::String loadingProjectTitle() const;
   // Debug recording (DebugJournal.h).

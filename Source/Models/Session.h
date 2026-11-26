@@ -221,6 +221,11 @@ public:
     const SongSettings& getSettings() const { return settings; }
     void setSettings(SongSettings newSettings) { settings = newSettings; }
 
+    /** The project's length in seconds on the timeline, as the user set it;
+     *  0: as long as what is in it (the accompaniment, the leads). */
+    double getLengthSeconds() const { return lengthSeconds; }
+    void setLengthSeconds(double seconds) { lengthSeconds = std::max(0.0, seconds); }
+
     /** The lead edited last: what the file opens on. Only an editable track
      *  of this session can be it; an empty id says none. */
     bool setActiveTrack(const juce::String& id)
@@ -247,7 +252,7 @@ public:
     bool sameContentAs(const Session& other) const
     {
         return tracks == other.tracks && instrumentalId == other.instrumentalId && key == other.key &&
-               settings == other.settings;
+               settings == other.settings && lengthSeconds == other.lengthSeconds;
     }
 
 private:
@@ -286,5 +291,6 @@ private:
     juce::String activeTrackId;
     SongKey key;
     SongSettings settings;
+    double lengthSeconds = 0.0;
     juce::File file;
 };

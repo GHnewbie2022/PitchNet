@@ -113,6 +113,12 @@ struct AudioData
     // the map is first edited or laid out (WarpLayer.h).
     warp::WarpMap compositeMap;
     bool compositeMapKnown = false;
+    // The recording held with silence after its end (TailPad.h): its own
+    // length at the analysis grid, at 44.1 kHz and at its own rate. 0: not
+    // padded - everything is the recording's.
+    int recordedFrames = 0;
+    int recordedAnalysisSamples = 0;
+    juce::int64 recordedSourceSamples = 0;
     std::vector<std::pair<int, int>> segmentChunkRanges; // [N] GAME slicer chunks in frame range [start, end)
     std::vector<SegmentDebugChunk> segmentDebugChunks;   // raw GAME outputs for debug visualization
 

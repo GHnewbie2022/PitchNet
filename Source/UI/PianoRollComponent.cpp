@@ -807,6 +807,7 @@ void PianoRollComponent::paint(juce::Graphics &g)
   drawTimeline(g);
   drawLoopTimeline(g);
   drawKeyFlags(g);
+  drawProjectEnd(g);
   drawPlayheadMarker(g);
 
   {
@@ -2482,6 +2483,9 @@ void PianoRollComponent::mouseDown(const juce::MouseEvent &e)
     return;
   }
 
+  // The project's end, dragged (the standalone).
+  if (projectEndMouseDown(e))
+    return;
   // A flag on the ruler (a change of key) is dragged, and has a menu; so
   // has the bare ruler, to add one.
   if (keyFlagMouseDown(e))
@@ -2600,6 +2604,11 @@ void PianoRollComponent::mouseDrag(const juce::MouseEvent &e)
   if (trackGestureActive) { updateTrackGesture(e); return; }
   if (e.mods.isPopupMenu())
     return;
+  if (projectEndDragging)
+  {
+    projectEndMouseDrag(e);
+    return;
+  }
   if (keyFlagDragIndex >= 0)
   {
     keyFlagMouseDrag(e);
@@ -2666,6 +2675,11 @@ void PianoRollComponent::mouseUp(const juce::MouseEvent &e)
   if (trackGestureActive) { finishTrackGesture(); return; }
   if (e.mods.isPopupMenu())
     return;
+  if (projectEndDragging)
+  {
+    projectEndMouseUp();
+    return;
+  }
   if (keyFlagDragIndex >= 0)
   {
     keyFlagMouseUp();

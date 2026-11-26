@@ -18,6 +18,7 @@ namespace CommandIDs
         saveProjectAs       = 0x2006,
         relinkRecording     = 0x2007,
         showWizard          = 0x2008,
+        projectLength       = 0x2009,
         exportAudio         = 0x2003,
         exportMidi          = 0x2004,
         quit                = 0x2005,

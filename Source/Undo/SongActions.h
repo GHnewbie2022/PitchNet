@@ -11,6 +11,29 @@
  * a function it is given (LeadTracks), not the window.
  */
 
+/** The project's length (seconds; 0: as long as its content): every lead
+ *  padded to it again. Changes what plays, not what is rendered. */
+class ProjectLengthAction final : public UndoableAction
+{
+public:
+    using Apply = std::function<void(double)>;
+
+    ProjectLengthAction(Apply applyLength, double secondsBefore, double secondsAfter, juce::String actionName)
+        : apply(std::move(applyLength)), before(secondsBefore), after(secondsAfter), name(std::move(actionName))
+    {
+    }
+
+    void undo() override { apply(before); }
+    void redo() override { apply(after); }
+    juce::String getName() const override { return name; }
+    bool requiresAudioResynthesis() const override { return false; }
+
+private:
+    Apply apply;
+    double before, after;
+    juce::String name;
+};
+
 /** The song's key: the session's and every lead's copy. No audio changes. */
 class SongKeyAction final : public UndoableAction
 {

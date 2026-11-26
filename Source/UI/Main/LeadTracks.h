@@ -154,6 +154,26 @@ public:
      *  Whether the session's changed. */
     bool syncSettingsFromCanvas();
 
+    /** The project's length (section 2.10), in frames of the timeline: as
+     *  the user set it, but never shorter than its content - the
+     *  accompaniment and where every lead's recording ends now. */
+    int contentFrames() const;
+    int timelineFrames() const;
+
+    /** Every lead held at the project's length (tailpad; nothing while the
+     *  switch is off): padded with silence after its recording, or that
+     *  taken back. The leads put aside are given to the mixer again; the
+     *  canvas's change is told (onCanvasAudioChanged). */
+    void fitLengths();
+
+    /** The project's length set by the user (seconds; 0: as long as its
+     *  content), as a step of the song's history. Held to the content. */
+    void setProjectLength(double seconds, const juce::String& name);
+
+    /** The canvas's lead was padded or had padding taken back: the window
+     *  gives the engine its audio again. */
+    std::function<void()> onCanvasAudioChanged;
+
     /** The canvas's Project is about to be replaced whole: nothing follows
      *  the song's key until the new one has met it (shownProjectReplaced). */
     void canvasReplacing() { keyMet = nullptr; }
@@ -191,6 +211,7 @@ private:
     void giveLayer(const juce::String& id);
     void keyToLeadsAside();
     void metCanvas();
+    void applyLength(double seconds);
     void changed();
 
     Session& session;

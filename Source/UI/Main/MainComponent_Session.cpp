@@ -17,6 +17,7 @@
 #include "../../Models/ProjectSerializer.h"
 #include "../../Models/SessionSerializer.h"
 #include "../../Undo/SongKeyEdits.h"
+#include "../../Utils/Constants.h"
 #include "../../Utils/AudioFileTypes.h"
 #include "../../Utils/Localization.h"
 
@@ -455,6 +456,66 @@ void MainComponent::activatePending() {
     historyStep(step == 1);
 }
 
+void MainComponent::reloadCanvasAudio() {
+  auto *project = getProject();
+  if (project == nullptr || isPluginMode())
+    return;
+  if (auto *engine = editorController != nullptr ? editorController->getAudioEngine() : nullptr) {
+    try {
+      engine->loadProjectAudio(project->getAudioData(), true);
+    } catch (...) {
+    }
+  }
+  toolbar.setTotalTime(project->getAudioData().getDuration());
+  pianoRoll.invalidateWaveformCache();
+  pianoRollView.refreshOverview();
+  refreshProjectEnd();
+  repaint();
+}
+
+void MainComponent::refreshProjectEnd() {
+  if (isPluginMode())
+    return;
+  const auto *project = getProject();
+  pianoRoll.setProjectEnd(leadTracks.timelineFrames() * static_cast<double>(HOP_SIZE) / SAMPLE_RATE,
+                          project != nullptr && sessionsave::hasContent(*project));
+}
+
+void MainComponent::askProjectLength() {
+  if (isPluginMode() || !hasAnalyzedProject())
+    return;
+  const auto set = [this](const juce::String &text) {
+    // Seconds, or minutes:seconds.
+    const auto trimmed = text.trim();
+    double seconds = trimmed.containsChar(':')
+                         ? trimmed.upToFirstOccurrenceOf(":", false, false).getDoubleValue() * 60.0 +
+                               trimmed.fromFirstOccurrenceOf(":", false, false).getDoubleValue()
+                         : trimmed.getDoubleValue();
+    if (!(seconds >= 0.0))
+      return;
+    leadTracks.setProjectLength(seconds, TR("command.project_length"));
+    refreshProjectEnd();
+  };
+  // UI tests only: PITCHNET_PROJECT_LENGTH gives the answer (the window's
+  // text box cannot be typed into in the background).
+  if (const char *answer = std::getenv("PITCHNET_PROJECT_LENGTH")) {
+    set(juce::String::fromUTF8(answer));
+    return;
+  }
+  const double now = leadTracks.timelineFrames() * static_cast<double>(HOP_SIZE) / SAMPLE_RATE;
+  auto *window = new juce::AlertWindow(TR("dialog.project_length_title"), TR("dialog.project_length_prompt"),
+                                       juce::MessageBoxIconType::NoIcon, this);
+  window->addTextEditor("length", juce::String(now, 2));
+  window->addButton(TR("dialog.ok"), 1, juce::KeyPress(juce::KeyPress::returnKey));
+  window->addButton(TR("dialog.cancel"), 0, juce::KeyPress(juce::KeyPress::escapeKey));
+  juce::Component::SafePointer<MainComponent> safeThis(this);
+  window->enterModalState(true, juce::ModalCallbackFunction::create([safeThis, window, set](int result) {
+                            if (safeThis != nullptr && result == 1)
+                              set(window->getTextEditorContents("length"));
+                          }),
+                          true);
+}
+
 void MainComponent::runLeadScript() {
   static const auto path = juce::SystemStats::getEnvironmentVariable("PITCHNET_LEAD_SCRIPT", {});
   if (path.isEmpty() || isPluginMode())
@@ -546,6 +607,9 @@ void MainComponent::continueLeadLoad() {
 void MainComponent::refreshMixerPanel() {
   if (isPluginMode())
     return;
+  // An accompaniment come or gone changes the project's length.
+  leadTracks.fitLengths();
+  refreshProjectEnd();
   // The selected track is one of the session's: the editable one when the
   // one that was selected is gone.
   if (session.find(selectedTrackId) == nullptr)
