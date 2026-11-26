@@ -196,6 +196,20 @@ void ReferenceAudioLoader::run()
         }
         else
             job.result = std::make_shared<referenceaudio::Loaded>(referenceaudio::read(job.file, job.targetRate));
+        // How full it is, for picking the accompaniment (AccompanimentPick.h).
+        if (job.result->ok())
+        {
+            const auto& audio = job.result->audio;
+            double sum = 0.0;
+            for (int ch = 0; ch < audio.getNumChannels(); ++ch)
+            {
+                const float* data = audio.getReadPointer(ch);
+                for (int i = 0; i < audio.getNumSamples(); ++i)
+                    sum += static_cast<double>(data[i]) * data[i];
+            }
+            const double count = static_cast<double>(audio.getNumChannels()) * audio.getNumSamples();
+            job.result->rms = count > 0.0 ? std::sqrt(sum / count) : 0.0;
+        }
 
         {
             const juce::ScopedLock sl(lock);

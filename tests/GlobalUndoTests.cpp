@@ -243,6 +243,50 @@ void theKeyStep()
     rig.leads.songHistory().redo();
     CHECK(rig.session.getKey().changes.size() == 1 && rig.leads.projectOf(rig.b)->getKeyChanges().size() == 1);
 }
+
+// 7. A lead removed, then undone: the same Project object back where it
+// was, its own history still able to undo; while it is away, its history is
+// not one undo can take from.
+void aLeadRemovedAndBack()
+{
+    Rig rig;
+    openB(rig);
+    rig.leads.activate(rig.b);
+    edit(rig.canvas, 71.0f);
+    auto* bProject = rig.canvas.project.get();
+    rig.leads.activate(rig.a);
+    const int index = rig.session.indexOf(rig.b);
+    CHECK(rig.leads.removeAsStep(rig.b, "remove"));
+    CHECK(rig.session.find(rig.b) == nullptr && !rig.engine.hasLayer(rig.b));
+    CHECK(rig.leads.projectOf(rig.b) == nullptr);
+    // B's own step is not taken while B is away: the song's (the removal) is.
+    CHECK(rig.leads.undoTarget().history == &rig.leads.songHistory());
+    rig.leads.songHistory().undo();
+    CHECK(rig.session.indexOf(rig.b) == index && rig.leads.projectOf(rig.b) == bProject);
+    CHECK(rig.engine.hasLayer(rig.b));
+    // Its own history: undo goes there next (switching to it).
+    CHECK(undo(rig).leadId == rig.b);
+    CHECK(rig.canvas.project.get() == bProject && bProject->getNotes()[0].getMidiNote() == 65.0f);
+    // The last lead never goes.
+    CHECK(rig.leads.removeAsStep(rig.b, "remove"));
+    CHECK(rig.session.editableCount() == 1 && !rig.leads.removeAsStep(rig.a, "remove"));
+    CHECK(rig.session.find(rig.a) != nullptr);
+}
+
+// 8. A lead added, as a step: undone it goes, done again it is back (with
+// its history).
+void aLeadAdded()
+{
+    Rig rig;
+    const int leads = rig.session.editableCount();
+    const auto c = rig.leads.addLeadAsStep("add");
+    CHECK(rig.session.editableCount() == leads + 1 && rig.session.find(c)->isEditable());
+    CHECK(rig.leads.undoTarget().history == &rig.leads.songHistory());
+    rig.leads.songHistory().undo();
+    CHECK(rig.session.find(c) == nullptr && rig.session.editableCount() == leads);
+    rig.leads.songHistory().redo();
+    CHECK(rig.session.find(c) != nullptr && rig.session.editableCount() == leads + 1);
+}
 } // namespace
 
 int main()
@@ -252,6 +296,8 @@ int main()
     aNewStepLetsGo();
     unnumbered();
     theKeyStep();
+    aLeadRemovedAndBack();
+    aLeadAdded();
     std::printf("GlobalUndoTests: all passed\n");
     return 0;
 }

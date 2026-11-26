@@ -23,6 +23,12 @@ SessionMixer::Status SessionMixer::status(const juce::String& id) const
     return found != entries.end() ? found->second.status : Status::none;
 }
 
+double SessionMixer::rmsOf(const juce::String& id) const
+{
+    const auto found = entries.find(id);
+    return found != entries.end() ? found->second.rms : 0.0;
+}
+
 bool SessionMixer::isReading() const
 {
     return std::any_of(entries.begin(), entries.end(),
@@ -313,6 +319,7 @@ void SessionMixer::answered(const juce::String& id, const juce::File& file, Read
             track->aligned = false;
     }
     const int rate = loaded->rate;
+    entry.rms = loaded->rms;
     engine->setLayer(id, std::move(loaded->audio), rate);
     engine->setLayerGainDb(id, track->gainDb);
     engine->setLayerAudible(id, heard(*track));

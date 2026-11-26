@@ -116,6 +116,9 @@ public:
     void deviceRateChanged();
 
     Status status(const juce::String& id) const;
+    /** How full a reference track's audio read (RMS of the whole file); 0
+     *  until it is read. */
+    double rmsOf(const juce::String& id) const;
     bool isReading() const;
 
     /** A track's status changed, or a track came or went: show it. Not told
@@ -136,6 +139,7 @@ private:
         Status status = Status::none;
         juce::File file;       // what the engine holds, or what could not be read
         bool missingTold = false;
+        double rms = 0.0;
     };
 
     struct Lead

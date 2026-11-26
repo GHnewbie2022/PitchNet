@@ -27,6 +27,7 @@ struct Loaded
     int fileRate = 0;
     int fileChannels = 0;
     juce::int64 fileSamples = 0;
+    double rms = 0.0; // of the whole read, every channel (how full it is)
 
     bool ok() const { return audio.getNumSamples() > 0 && rate > 0; }
 };

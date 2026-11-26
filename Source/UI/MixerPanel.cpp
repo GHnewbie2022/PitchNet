@@ -146,6 +146,14 @@ public:
             if (owner.onLocateFile)
                 owner.onLocateFile(row.id);
         };
+        notes.onClick = [this]
+        {
+            if (applying)
+                return;
+            row.showNotes = notes.getToggleState();
+            if (owner.onShowNotesChanged)
+                owner.onShowNotesChanged(row.id, row.showNotes);
+        };
         editor.setFont(AppFont::getFont(15.0f));
         editor.setColour(juce::TextEditor::backgroundColourId, juce::Colour(0xFF1E1E1Eu));
         editor.setColour(juce::TextEditor::textColourId, titleColour);
@@ -155,7 +163,7 @@ public:
         editor.onReturnKey = [this] { endRename(true); };
         editor.onEscapeKey = [this] { endRename(false); };
         editor.onFocusLost = [this] { endRename(true); };
-        for (auto* child : std::initializer_list<juce::Component*>{&slider, &mute, &solo, &remove, &locate})
+        for (auto* child : std::initializer_list<juce::Component*>{&slider, &mute, &solo, &remove, &locate, &notes})
         {
             addAndMakeVisible(child);
             child->addMouseListener(&hoverWatcher, false);
@@ -165,7 +173,7 @@ public:
 
     ~TrackRow() override
     {
-        for (auto* child : std::initializer_list<juce::Component*>{&slider, &mute, &solo, &remove, &locate})
+        for (auto* child : std::initializer_list<juce::Component*>{&slider, &mute, &solo, &remove, &locate, &notes})
             child->removeMouseListener(&hoverWatcher);
     }
 
@@ -181,6 +189,7 @@ public:
         slider.setValue(row.gainDb, juce::dontSendNotification);
         mute.setToggleState(row.muted, juce::dontSendNotification);
         solo.setToggleState(row.solo, juce::dontSendNotification);
+        notes.setToggleState(row.showNotes, juce::dontSendNotification);
         applying = false;
 
         const bool playable = row.hasContent && row.status == Status::ready;
@@ -190,8 +199,10 @@ public:
         solo.setVisible(row.hasContent);
         mute.setEnabled(playable);
         solo.setEnabled(playable);
-        // The track that is tuned stays: the canvas edits it.
-        remove.setVisible(!row.editable);
+        // A reference can go; a lead, while another lead is beside it.
+        remove.setVisible(showsRemove());
+        notes.setVisible(row.hasContent && row.notesToggle);
+        notes.setTooltip(TR("mixer.show_notes"));
         locate.setVisible(row.hasContent && row.status == Status::missing);
         locate.setButtonText(TR("mixer.locate"));
         mute.setTooltip(TR("mixer.mute"));
@@ -209,8 +220,8 @@ public:
     {
         auto line = juce::Rectangle<int>(kInsetX, kLineOneY, getWidth() - kInsetX - kPadRight, kLineOneHeight);
         if (row.hasContent)
-            line.removeFromRight(2 * kMarkWidth + kMarkGap + 6);
-        if (!row.editable)
+            line.removeFromRight(marksWidth() + 6);
+        if (showsRemove())
             line.removeFromRight(kCloseSize + 2);
         line.removeFromRight(tagsWidth());
         return line;
@@ -221,13 +232,17 @@ public:
         auto line = juce::Rectangle<int>(kInsetX, kLineOneY, getWidth() - kInsetX - kPadRight, kLineOneHeight);
         if (row.hasContent)
         {
-            const auto marks = line.removeFromRight(2 * kMarkWidth + kMarkGap).withSizeKeepingCentre(
-                2 * kMarkWidth + kMarkGap, kMarkHeight);
+            auto marks = line.removeFromRight(marksWidth()).withSizeKeepingCentre(marksWidth(), kMarkHeight);
+            if (row.notesToggle)
+            {
+                notes.setBounds(marks.removeFromLeft(kMarkWidth));
+                marks.removeFromLeft(kMarkGap);
+            }
             mute.setBounds(marks.withWidth(kMarkWidth));
             solo.setBounds(marks.withTrimmedLeft(kMarkWidth + kMarkGap));
             line.removeFromRight(6);
         }
-        if (!row.editable)
+        if (showsRemove())
             remove.setBounds(line.removeFromRight(kCloseSize).withSizeKeepingCentre(kCloseSize, kCloseSize));
 
         auto second = juce::Rectangle<int>(kInsetX, kLineTwoY, getWidth() - kInsetX - kPadRight, kLineTwoHeight);
@@ -255,7 +270,7 @@ public:
             g.setColour(colour.withAlpha(0.8f));
             g.fillRoundedRectangle(5.0f, 9.0f, 3.0f, static_cast<float>(getHeight()) - 18.0f, 1.5f);
             auto text = getLocalBounds().withTrimmedLeft(kInsetX).withTrimmedRight(
-                kPadRight + (row.editable ? 0 : kCloseSize + 2));
+                kPadRight + (showsRemove() ? kCloseSize + 2 : 0));
             g.setFont(AppFont::getFont(15.0f));
             g.setColour(titleColour);
             g.drawText(shownName(row, place), text.removeFromTop(kLineOneY + kLineOneHeight).withTrimmedTop(kLineOneY),
@@ -288,22 +303,32 @@ public:
             g.drawText(shownName(row, place), nameArea(), juce::Justification::centredLeft, true);
         }
         int tagX = nameArea().getRight();
-        const auto tag = [&](const juce::String& text)
+        const auto tag = [&](const juce::String& text, bool filled)
         {
             const auto font = AppFont::getFont(12.0f);
             const int width = widthOf(font, text) + 2 * kTagPad;
             const auto box = juce::Rectangle<int>(tagX + 4, kLineOneY + 2, width, kLineOneHeight - 4).toFloat();
-            g.setColour(colour.withAlpha(0.55f));
-            g.drawRoundedRectangle(box.reduced(0.5f), 4.0f, 1.0f);
-            g.setColour(colour.withAlpha(0.9f));
+            if (filled)
+            {
+                g.setColour(colour.withAlpha(0.85f));
+                g.fillRoundedRectangle(box.reduced(0.5f), 4.0f);
+                g.setColour(juce::Colour(0xFF101418u));
+            }
+            else
+            {
+                g.setColour(colour.withAlpha(0.55f));
+                g.drawRoundedRectangle(box.reduced(0.5f), 4.0f, 1.0f);
+                g.setColour(colour.withAlpha(0.9f));
+            }
             g.setFont(font);
             g.drawText(text, box, juce::Justification::centred, false);
             tagX += width + 4;
         };
+        // The lead on the canvas "Editing" (filled); the others "Tuned".
         if (row.editable)
-            tag(TR("mixer.tag_editable"));
+            tag(TR(row.editing ? "mixer.tag_editing" : "mixer.tag_editable"), row.editing);
         if (row.instrumental)
-            tag(TR("mixer.tag_instrumental"));
+            tag(TR("mixer.tag_instrumental"), false);
 
         // The second line: the level beside the fader, or what is the matter with the file.
         auto second = juce::Rectangle<int>(kInsetX, kLineTwoY, getWidth() - kInsetX - kPadRight, kLineTwoHeight);
@@ -394,6 +419,10 @@ public:
     MarkButton mute{"M", juce::Colour(0xFFE8A33Du)}, solo{"S", juce::Colour(0xFFE9DC5Au)};
     CloseButton remove;
     CompactSelectionButton locate;
+    MarkButton notes{juce::String::fromUTF8("\xe2\x99\xaa"), juce::Colour(0xFF8FC7FFu)};
+
+    bool showsRemove() const { return !row.editable || row.removable; }
+    int marksWidth() const { return (row.notesToggle ? 3 : 2) * kMarkWidth + (row.notesToggle ? 2 : 1) * kMarkGap; }
 
 private:
     int tagsWidth() const
@@ -401,7 +430,7 @@ private:
         const auto font = AppFont::getFont(12.0f);
         int width = 0;
         if (row.editable)
-            width += widthOf(font, TR("mixer.tag_editable")) + 2 * kTagPad + 4;
+            width += widthOf(font, TR(row.editing ? "mixer.tag_editing" : "mixer.tag_editable")) + 2 * kTagPad + 4;
         if (row.instrumental)
             width += widthOf(font, TR("mixer.tag_instrumental")) + 2 * kTagPad + 4;
         return width > 0 ? width + 4 : 0;
@@ -432,24 +461,28 @@ private:
 class MixerPanel::AddRow final : public juce::Button
 {
 public:
-    explicit AddRow(MixerPanel& ownerPanel) : juce::Button("add"), owner(ownerPanel)
+    AddRow(MixerPanel& ownerPanel, juce::String labelKey, juce::String targetName)
+        : juce::Button("add"), owner(ownerPanel), label(std::move(labelKey)), target(std::move(targetName))
     {
         setMouseCursor(juce::MouseCursor::PointingHandCursor);
     }
 
     void paintButton(juce::Graphics& g, bool highlighted, bool) override
     {
-        const bool dropHere = owner.dropTarget == "+";
+        const bool dropHere = owner.dropTarget == target;
         dashedRound(g, getLocalBounds().toFloat().reduced(kBorder * 0.5f),
                     dropHere ? dropColour : highlighted ? titleColour.withAlpha(0.7f) : dashColour);
         g.setFont(AppFont::getFont(15.0f));
         g.setColour(dropHere || highlighted ? titleColour : APP_COLOR_TEXT_MUTED);
-        g.drawFittedText(juce::String::fromUTF8("\xef\xbc\x8b ") + TR("mixer.add_track"),
-                         getLocalBounds().reduced(kInsetX, 0), juce::Justification::centredLeft, 1, 0.8f);
+        g.drawFittedText(juce::String::fromUTF8("\xef\xbc\x8b ") + TR(label),
+                         getLocalBounds().reduced(kInsetX / 2, 0), juce::Justification::centred, 1, 0.7f);
     }
+
+    const juce::String& getLabelKey() const { return label; }
 
 private:
     MixerPanel& owner;
+    juce::String label, target;
 };
 
 // ---------------------------------------------------------------------------
@@ -458,13 +491,20 @@ private:
 MixerPanel::MixerPanel()
 {
     setOpaque(false);
-    addRow = std::make_unique<AddRow>(*this);
-    addRow->onClick = [this]
+    addLeadRow = std::make_unique<AddRow>(*this, "mixer.add_lead", "+lead");
+    addLeadRow->onClick = [this]
     {
-        if (onAddTrack)
-            onAddTrack();
+        if (onAddLead)
+            onAddLead();
     };
-    addAndMakeVisible(*addRow);
+    addAndMakeVisible(*addLeadRow);
+    addReferenceRow = std::make_unique<AddRow>(*this, "mixer.add_reference", "+");
+    addReferenceRow->onClick = [this]
+    {
+        if (onAddReference)
+            onAddReference();
+    };
+    addAndMakeVisible(*addReferenceRow);
     wizardButton.onClick = [this]
     {
         if (onOpenWizard)
@@ -497,7 +537,8 @@ juce::String MixerPanel::shownName(const Row& row, int place)
 void MixerPanel::refreshLocalisedText()
 {
     wizardButton.setButtonText(TR("mixer.wizard"));
-    addRow->setTitle(TR("mixer.add_track"));
+    addLeadRow->setTitle(TR("mixer.add_lead"));
+    addReferenceRow->setTitle(TR("mixer.add_reference"));
     for (size_t i = 0; i < rows.size() && i < state.rows.size(); ++i)
         rows[i]->set(state.rows[i], static_cast<int>(i) + 1, state.rows[i].id == state.selectedId);
     repaint();
@@ -525,7 +566,7 @@ void MixerPanel::applyState(bool rebuilt)
     }
     for (size_t i = 0; i < rows.size(); ++i)
         rows[i]->set(state.rows[i], static_cast<int>(i) + 1, state.rows[i].id == state.selectedId);
-    if (dropTarget.isNotEmpty() && dropTarget != "+" && find(dropTarget) == nullptr)
+    if (dropTarget.isNotEmpty() && dropTarget != "+" && dropTarget != "+lead" && find(dropTarget) == nullptr)
         dropTarget.clear();
     resized();
     repaint();
@@ -551,7 +592,10 @@ void MixerPanel::resized()
         row->setBounds(0, y, getWidth(), kRowHeight);
         y += kRowHeight + kRowGap;
     }
-    addRow->setBounds(0, y, getWidth(), kAddHeight);
+    // "+ Lead" and "+ Reference" side by side.
+    const int half = (getWidth() - kRowGap) / 2;
+    addLeadRow->setBounds(0, y, half, kAddHeight);
+    addReferenceRow->setBounds(getWidth() - half, y, half, kAddHeight);
     wizardButton.setBounds(0, y + kAddHeight + kCardGap, getWidth(), kButtonHeight);
 }
 
@@ -631,7 +675,14 @@ juce::TextEditor* MixerPanel::renameEditor(const juce::String& id)
     return row != nullptr ? row->editorIfShown() : nullptr;
 }
 
-juce::Button& MixerPanel::addTrackButton() { return *addRow; }
+juce::Button& MixerPanel::addLeadButton() { return *addLeadRow; }
+juce::Button& MixerPanel::addReferenceButton() { return *addReferenceRow; }
+
+juce::Button* MixerPanel::notesButton(const juce::String& id)
+{
+    auto* row = find(id);
+    return row != nullptr && row->notes.isVisible() ? &row->notes : nullptr;
+}
 
 void MixerPanel::showHover(const juce::String& id)
 {
@@ -652,8 +703,9 @@ void MixerPanel::showMenuFor(const juce::String& id)
     menu.addItem(2, TR("mixer.menu_change_file"));
     menu.addItem(3, TR("mixer.menu_reveal"), track.hasContent);
     if (!track.editable)
-    {
         menu.addItem(4, TR("mixer.menu_instrumental"), track.hasContent, track.instrumental);
+    if (!track.editable || track.removable)
+    {
         menu.addSeparator();
         menu.addItem(5, TR("mixer.delete_track"));
     }
@@ -687,7 +739,9 @@ MixerPanel::DropPlace MixerPanel::placeAt(juce::Point<int> point) const
 {
     for (const auto& row : rows)
         if (row->getBounds().contains(point))
-            return {true, row->get().id};
+            return {true, row->get().id, false};
+    if (addLeadRow->getBounds().contains(point))
+        return {false, {}, true};
     return {};
 }
 
@@ -698,7 +752,8 @@ void MixerPanel::setDropTarget(const juce::String& target)
     dropTarget = target;
     for (auto& row : rows)
         row->repaint();
-    addRow->repaint();
+    addLeadRow->repaint();
+    addReferenceRow->repaint();
 }
 
 bool MixerPanel::isInterestedInFileDrag(const juce::StringArray& files)
@@ -718,7 +773,7 @@ void MixerPanel::fileDragEnter(const juce::StringArray& files, int x, int y) { f
 void MixerPanel::fileDragMove(const juce::StringArray&, int x, int y)
 {
     const auto place = placeAt({x, y});
-    setDropTarget(place.onRow ? place.rowId : "+");
+    setDropTarget(place.onRow ? place.rowId : place.onAddLead ? juce::String("+lead") : juce::String("+"));
 }
 
 void MixerPanel::fileDragExit(const juce::StringArray&) { setDropTarget({}); }

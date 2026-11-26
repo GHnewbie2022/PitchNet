@@ -33,6 +33,7 @@
 #include <cstdint>
 #include <cmath>
 #include <thread>
+#include <map>
 #include <vector>
 
 class PolyLabWindow;
@@ -572,9 +573,26 @@ private:
   void continueLeadLoad();
   std::vector<juce::String> leadLoadQueue;
   juce::String leadLoading;          // the lead whose track file is being opened
-  const Project *leadLoadPlaceholder = nullptr; // what its canvas held before
+  // Projects shown on the canvas so far (adoptSessionForShownProject): a
+  // lead's file is in once this has moved on. (Not the Project's address:
+  // the one shown before is freed while loading, and the new one can take
+  // its place in memory.)
+  int shownProjects = 0;
+  int leadLoadShownBefore = 0;
   juce::String leadLoadFinallyActive;
   int leadLoadTotal = 0;
+  std::map<juce::String, juce::File> leadLoadFiles; // a file to put into a lead (else its track file)
+  bool leadLoadIsSession = false; // opening a session (else leads added): saved once all are in
+  // Leads added for files (on "+ Lead"): each analysed or opened in turn.
+  void addLeadsFor(const juce::Array<juce::File> &files);
+  void addLead();
+  // The memory the leads hold, warned of once past half the machine's.
+  void warnOfMemory();
+  bool memoryWarned = false;
+  // A batch of reference tracks being read while there is no accompaniment:
+  // once read, the longest and fullest becomes it (AccompanimentPick.h).
+  std::vector<juce::String> pickAccompanimentFrom;
+  void pickAccompanimentIfRead();
   std::vector<juce::String> leadLoadMissing;
   // Test switch PITCHNET_LEAD_SCRIPT=<file>: a lead's number written there
   // (1 is the first) is clicked in the list, by the road a click takes; the
@@ -612,7 +630,7 @@ private:
   void handleDroppedFiles(const juce::StringArray &files, trackdrop::Place place, const juce::String &rowId,
                           juce::Point<int> windowPoint);
   void performTrackDrop(const trackdrop::Action &action);
-  bool runTestDrop(); // UI tests only (PITCHNET_DROP_SCRIPT)
+  bool runTestDrop(bool onAddLead); // UI tests only (PITCHNET_DROP_SCRIPT)
   void putFileOnReference(const juce::String &id, const juce::File &file);
   // The editable track takes another recording or track file; the reference
   // tracks stay as they are.

@@ -14,11 +14,12 @@
  *      alone is opened, as Cmd+O does.
  *   2. A session file is opened, wherever it lands.
  *   3. While the wizard's files page shows, an audio file is the wizard's.
- *   4. On the row that adds a track, or the room under the list: a new
- *      reference track for each audio file.
- *   5. On a row: that track. Anywhere else: the selected track (the editable
- *      one when none is selected - so a recording dropped on an empty window
- *      is analysed, as it always was).
+ *   4. On "+ Reference", or the room under the list: a new reference track
+ *      for each audio file. On "+ Lead": a new lead for each audio file or
+ *      track file, analysed or opened one after another.
+ *   5. On a row: that track. Anywhere else: the selected track (the lead on
+ *      the canvas when none is selected - so a recording dropped on an empty
+ *      window is analysed, as it always was).
  *   6. A reference track takes audio only. The editable track takes audio
  *      (analysed as the voice) or a track file (opened); the reference
  *      tracks stay as they are either way.
@@ -31,7 +32,8 @@ namespace trackdrop
 enum class Place
 {
     row,      // on a track's row
-    addRow,   // on the row that adds a track, or the room under the list
+    addRow,     // on "+ Reference", or the room under the list
+    addLeadRow, // on "+ Lead"
     elsewhere // the canvas, the toolbar
 };
 
@@ -42,7 +44,8 @@ struct Input
     Place place = Place::elsewhere;
     juce::String rowId;              // Place::row
     juce::String selectedId;         // the track selected in the list, if any
-    bool editableHasContent = false; // a recording is open on the canvas
+    std::vector<juce::String> editableWithContent; // the leads that hold something
+    juce::String activeId;                         // the lead on the canvas (none: the first lead)
 };
 
 struct Action
@@ -55,7 +58,8 @@ struct Action
         toWizard,      // the audio file is for the wizard's files page
         addReferences, // a new reference track for each file
         setReference,  // the file is the reference track's
-        setEditable,   // the file is the editable track's: analysed, or (a track file) opened
+        setEditable,   // the file is that lead's: analysed, or (a track file) opened
+        addLeads,      // a new lead for each file
         refuse         // not audio, for a reference track
     };
 
@@ -113,6 +117,13 @@ inline Action decide(const Input& input, const Session& session, const juce::Str
         return action;
     }
 
+    if (input.place == Place::addLeadRow)
+    {
+        action.kind = Action::Kind::addLeads;
+        action.files = known; // recordings and track files, as dropped
+        return action;
+    }
+
     if (input.place == Place::addRow)
     {
         if (audio.isEmpty())
@@ -128,7 +139,9 @@ inline Action decide(const Input& input, const Session& session, const juce::Str
 
     const auto* track = session.find(input.place == Place::row ? input.rowId : input.selectedId);
     if (track == nullptr)
-        track = session.firstEditable();
+        track = session.find(input.activeId);
+    if (track == nullptr || !track->isEditable())
+        track = track != nullptr && track->isReference() ? track : session.firstEditable();
     if (track == nullptr)
         return action;
 
@@ -146,7 +159,9 @@ inline Action decide(const Input& input, const Session& session, const juce::Str
         return action;
     }
     action.kind = Action::Kind::setEditable;
-    action.replaces = input.editableHasContent;
+    // Asked first only when that lead itself holds something.
+    action.replaces = std::find(input.editableWithContent.begin(), input.editableWithContent.end(), track->id) !=
+                      input.editableWithContent.end();
     return action;
 }
 } // namespace trackdrop

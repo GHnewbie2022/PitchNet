@@ -366,6 +366,48 @@ void projectLength()
     tailpad::setEnabled(false);
 }
 
+// 16. A session opened, its leads read one after another (setOpening): A
+// was saved padded to 600 frames because B, read after it, is that long;
+// the length the user set is shorter. A is not cut while B is still to come
+// (cut and padded again, it would read as changed, and anything in its
+// padding would go); as all of them are read, nothing is unsaved. Opened
+// without B (its file not found): A is fitted when the opening ends.
+void openingLeadByLead()
+{
+    tailpad::setEnabled(true);
+    const auto paddedA = []
+    {
+        auto a = lead(220.0); // 400 frames recorded
+        CHECK(tailpad::setTimelineFrames(*a, 600));
+        a->setModified(false);
+        return a;
+    };
+    for (const bool withB : {true, false})
+    {
+        Rig rig;
+        rig.session.setLengthSeconds(secondsOf(450));
+        rig.leads.reset(rig.a);
+        rig.leads.setOpening(true);
+        rig.leads.canvasReplacing();
+        rig.canvas.show(paddedA(), rig.leads.historyOf(rig.a));
+        rig.leads.shownProjectReplaced(true);
+        CHECK(rig.canvas.project->getAudioData().getNumFrames() == 600);
+        if (withB)
+        {
+            rig.leads.activate(rig.b);
+            rig.leads.canvasReplacing();
+            rig.canvas.show(lead(330.0, 600), rig.leads.historyOf(rig.b));
+            rig.leads.shownProjectReplaced(true);
+        }
+        rig.leads.setOpening(false);
+        CHECK(rig.leads.projectOf(rig.a)->getAudioData().getNumFrames() == (withB ? 600 : 450));
+        CHECK(rig.leads.timelineFrames() == (withB ? 600 : 450));
+        CHECK(rig.leads.isDirty(rig.a) == !withB); // without B it is shorter than saved
+        CHECK(!rig.leads.isDirty(rig.b));
+    }
+    tailpad::setEnabled(false);
+}
+
 // 15. The left and right locators: set on A (its loop range), the session
 // and B have them; B shown, the same; there and back in the session file.
 void locatorsShared()
@@ -407,6 +449,7 @@ int main()
     stretchedOnTheCanvas();
     projectLength();
     locatorsShared();
+    openingLeadByLead();
     std::printf("LeadTracksTests: all passed\n");
     return 0;
 }

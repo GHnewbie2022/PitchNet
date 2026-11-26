@@ -16,6 +16,8 @@ const char* const kOther = "/tmp/pitchnet drop/other.flac";
 const char* const kTrackFile = "/tmp/pitchnet drop/lead.pitchnet";
 const char* const kSessionFile = "/tmp/pitchnet drop/song.pitchnetproj";
 
+juce::String lastVoice; // the lead of the last Tracks made: "has content" means it
+
 // A session with the editable track, a reference track that has a file and one that has none.
 struct Tracks
 {
@@ -27,6 +29,7 @@ struct Tracks
         voice = session.addTrack(SessionTrack::Kind::editable);
         full = session.addTrack(SessionTrack::Kind::reference, juce::File("/tmp/pitchnet drop/band.wav"));
         empty = session.addTrack(SessionTrack::Kind::reference);
+        lastVoice = voice;
     }
 };
 
@@ -37,7 +40,8 @@ trackdrop::Input at(Place place, const juce::String& rowId = {}, const juce::Str
     input.place = place;
     input.rowId = rowId;
     input.selectedId = selectedId;
-    input.editableHasContent = editableHasContent;
+    if (editableHasContent)
+        input.editableWithContent = {lastVoice};
     return input;
 }
 
@@ -177,6 +181,33 @@ void inThePlugIn()
         CHECK(trackdrop::decide(input, t.session, {kAudio}).kind == Kind::none);
     }
 }
+
+// 8. Several leads (multi-lead plan, stage 7).
+void severalLeads()
+{
+    Tracks t;
+    const auto second = t.session.addTrack(SessionTrack::Kind::editable, {}, "B");
+    // On the second lead's row: that lead; asked first only when it holds something.
+    auto input = at(Place::row, second);
+    input.editableWithContent = {t.voice};
+    CHECK(takes(trackdrop::decide(input, t.session, {kAudio}), Kind::setEditable, kAudio, second, false));
+    input.editableWithContent = {second};
+    CHECK(takes(trackdrop::decide(input, t.session, {kAudio}), Kind::setEditable, kAudio, second, true));
+    // Elsewhere: the selected reference track; nothing selected: the lead on the canvas.
+    auto elsewhere = at(Place::elsewhere, {}, t.empty);
+    elsewhere.activeId = second;
+    CHECK(takes(trackdrop::decide(elsewhere, t.session, {kAudio}), Kind::setReference, kAudio, t.empty));
+    elsewhere.selectedId = {};
+    CHECK(takes(trackdrop::decide(elsewhere, t.session, {kAudio}), Kind::setEditable, kAudio, second));
+    // On "+ Lead": a new lead for each recording or track file.
+    const auto leads = trackdrop::decide(at(Place::addLeadRow), t.session, {kAudio, kOther, kTrackFile});
+    CHECK(leads.kind == Kind::addLeads && leads.files.size() == 3);
+    // The plug-in: still a track file opened, wherever it lands.
+    auto plugin = at(Place::addLeadRow);
+    plugin.pluginMode = true;
+    CHECK(trackdrop::decide(plugin, t.session, {kTrackFile}).kind == Kind::openProject);
+    CHECK(trackdrop::decide(plugin, t.session, {kAudio}).kind == Kind::none);
+}
 } // namespace
 
 int main()
@@ -188,6 +219,7 @@ int main()
     aSessionFile();
     whileTheWizardAsks();
     inThePlugIn();
+    severalLeads();
     std::printf("TrackDropTests: all passed\n");
     return 0;
 }

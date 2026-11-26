@@ -167,6 +167,19 @@ public:
         return id;
     }
 
+    /** A track put back where it was (a removal undone): at `index` in the
+     *  list, the leads still first. Nothing if its id is taken. */
+    bool insertTrack(SessionTrack track, int index)
+    {
+        if (track.id.isEmpty() || indexOf(track.id) >= 0)
+            return false;
+        const int leads = editableCount();
+        int at = juce::jlimit(0, static_cast<int>(tracks.size()), index);
+        at = track.isEditable() ? std::min(at, leads) : std::max(at, leads);
+        tracks.insert(tracks.begin() + at, std::move(track));
+        return true;
+    }
+
     /** The track goes; the wizard's accompaniment with it, if it was that. */
     bool removeTrack(const juce::String& id)
     {

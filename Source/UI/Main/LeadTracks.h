@@ -141,6 +141,19 @@ public:
      *  the one after). The last lead stays. */
     void remove(const juce::String& id);
 
+    /** The same as a step of the song's history: what goes - its track, its
+     *  Project, its own history - is kept in the step, and comes back where
+     *  it was when the step is undone (its history able to undo again). */
+    bool removeAsStep(const juce::String& id, const juce::String& name);
+
+    /** A new lead (an empty one) as a step of the song's history. Its id. */
+    juce::String addLeadAsStep(const juce::String& name);
+
+    /** What the leads hold, roughly, in bytes: each lead's buffers (on the
+     *  canvas, put aside, or kept in the history after its removal) and the
+     *  layer each lead put aside plays as. For the memory warning. */
+    juce::int64 estimatedBytes() const;
+
     void setMissing(const juce::String& id, const juce::File& file);
     juce::File missingFile(const juce::String& id) const;
 
@@ -159,6 +172,13 @@ public:
      *  accompaniment and where every lead's recording ends now. */
     int contentFrames() const;
     int timelineFrames() const;
+
+    /** A session's leads are being read one after another: until it ends
+     *  (false), the project is never shorter than a lead already read is
+     *  (each was saved at the project's length; one read later may be what
+     *  made it that long), so nothing is cut to be padded again. Ending it
+     *  fits every lead to the length as all of them give it. */
+    void setOpening(bool opening);
 
     /** Every lead held at the project's length (tailpad; nothing while the
      *  switch is off): padded with silence after its recording, or that
@@ -204,6 +224,7 @@ public:
     std::function<void()> onAboutToChange;
 
 private:
+public:
     struct Entry
     {
         std::unique_ptr<Project> project; // put aside; empty for the lead on the canvas
@@ -212,6 +233,17 @@ private:
         bool missing = false;
         juce::File missingFile;
     };
+
+private:
+    struct Removed
+    {
+        SessionTrack track;
+        int index = 0;
+        Entry entry;
+    };
+    // Owned by the steps of the song's history that took them away: freed
+    // when a step drops out of it. Watched here for the memory estimate.
+    std::vector<std::weak_ptr<Removed>> removedHeld;
 
     Entry& entry(const juce::String& id);
     void numbered(PitchUndoManager& history);
@@ -233,6 +265,7 @@ private:
     SongKey keyAtLastStep;                  // the song's key as the history last left it
     warp::WarpMap keyLaidOutFor;       // the canvas lead's warp map when the key last met it
     const Project* keyMet = nullptr;   // the canvas Project the key last met
+    bool opening = false;              // a session's leads being read (setOpening)
 
     JUCE_DECLARE_NON_COPYABLE(LeadTracks)
 };

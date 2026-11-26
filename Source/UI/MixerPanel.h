@@ -47,6 +47,11 @@ public:
         bool heard = true;         // as every track's mute and solo leave it
         bool instrumental = false; // the wizard finds the key from it
         int colour = 1;            // 1..kColourCount
+        // The leads (multi-lead plan, section 2.6):
+        bool editing = false;     // the lead on the canvas ("Editing"; the others "Tuned")
+        bool removable = false;   // a lead with others beside it can go (a reference always can)
+        bool notesToggle = false; // a lead put aside: its faint notes can be hidden
+        bool showNotes = true;
     };
 
     struct State
@@ -58,8 +63,9 @@ public:
     /** Where files were dropped on the panel. */
     struct DropPlace
     {
-        bool onRow = false; // else on the row that adds a track, or the room around the rows
+        bool onRow = false; // else on a button that adds a track, or the room around the rows
         juce::String rowId;
+        bool onAddLead = false; // on "+ Lead"
     };
 
     static constexpr double kMinDb = -60.0, kMaxDb = 12.0, kStepDb = 0.5;
@@ -77,7 +83,9 @@ public:
     void resized() override;
 
     std::function<void(const juce::String& id)> onSelect;
-    std::function<void()> onAddTrack;
+    std::function<void()> onAddLead;      // "+ Lead"
+    std::function<void()> onAddReference; // "+ Reference"
+    std::function<void(const juce::String& id, bool shown)> onShowNotesChanged;
     std::function<void(const juce::String& id)> onRemoveTrack;
     std::function<void(const juce::String& id, const juce::String& name)> onRename;
     std::function<void(const juce::String& id, float dB)> onGainChanged; // while dragging too
@@ -120,7 +128,9 @@ public:
     juce::Button* removeButton(const juce::String& id);
     juce::Button* locateButton(const juce::String& id);
     juce::TextEditor* renameEditor(const juce::String& id); // null unless the name is being edited
-    juce::Button& addTrackButton();
+    juce::Button& addLeadButton();
+    juce::Button& addReferenceButton();
+    juce::Button* notesButton(const juce::String& id);
     juce::Button& wizardEntry() { return wizardButton; }
     /** The row files are held over: its id, "+" for the row that adds, or empty. */
     juce::String dropHighlight() const { return dropTarget; }
@@ -141,7 +151,7 @@ private:
 
     State state;
     std::vector<std::unique_ptr<TrackRow>> rows;
-    std::unique_ptr<AddRow> addRow;
+    std::unique_ptr<AddRow> addLeadRow, addReferenceRow;
     CompactSelectionButton wizardButton;
     juce::String dropTarget;
     int lastHeight = 0;

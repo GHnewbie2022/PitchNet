@@ -85,7 +85,21 @@ int LeadTracks::contentFrames() const
 int LeadTracks::timelineFrames() const
 {
     const int set = static_cast<int>(std::ceil(session.getLengthSeconds() * SAMPLE_RATE / HOP_SIZE));
-    return std::max(contentFrames(), set);
+    int frames = std::max(contentFrames(), set);
+    if (opening)
+        for (const auto& id : session.editableIds())
+            if (const auto* project = projectOf(id); project != nullptr && sessionsave::hasContent(*project))
+                frames = std::max(frames, project->getAudioData().getNumFrames());
+    return frames;
+}
+
+void LeadTracks::setOpening(bool on)
+{
+    if (opening == on)
+        return;
+    opening = on;
+    if (!on)
+        fitLengths();
 }
 
 void LeadTracks::fitLengths()
@@ -226,6 +240,8 @@ void LeadTracks::reset(const juce::String& firstId)
         onAboutToChange();
     entries.clear(); // what was put aside, with its history
     song->clear();
+    removedHeld.clear();
+    opening = false;
     keyAtLastStep = session.getKey();
     active = firstId;
     keyMet = nullptr;
@@ -444,6 +460,132 @@ void LeadTracks::remove(const juce::String& id)
     mixer.removeTrack(id);
     entries.erase(id);
     changed();
+}
+
+bool LeadTracks::removeAsStep(const juce::String& id, const juce::String& name)
+{
+    if (!isLead(id) || session.editableCount() <= 1)
+        return false;
+    if (onAboutToChange)
+        onAboutToChange();
+    if (id == active)
+    {
+        const auto ids = session.editableIds();
+        const auto at = std::find(ids.begin(), ids.end(), id) - ids.begin();
+        activate(at > 0 ? ids[static_cast<size_t>(at - 1)] : ids[static_cast<size_t>(at + 1)]);
+    }
+    auto removed = std::make_shared<Removed>();
+    removed->track = *session.find(id);
+    removed->index = session.indexOf(id);
+    removed->entry = std::move(entry(id));
+    entries.erase(id);
+    mixer.clearLeadAudio(id);
+    mixer.removeTrack(id);
+    const auto restore = [this, lead = removed]()
+    {
+        if (lead == nullptr || session.find(lead->track.id) != nullptr)
+            return;
+        if (onAboutToChange)
+            onAboutToChange();
+        session.insertTrack(lead->track, lead->index);
+        entries[lead->track.id] = std::move(lead->entry);
+        if (session.getActiveTrackId().isEmpty())
+            session.setActiveTrack(active);
+        mixer.sync();
+        giveLayer(lead->track.id);
+        changed();
+    };
+    const auto takeAgain = [this, lead = removed]()
+    {
+        if (lead == nullptr || session.find(lead->track.id) == nullptr)
+            return;
+        if (lead->track.id == active)
+            return; // shown again by then: left as it is
+        if (onAboutToChange)
+            onAboutToChange();
+        lead->track = *session.find(lead->track.id);
+        lead->index = session.indexOf(lead->track.id);
+        lead->entry = std::move(entry(lead->track.id));
+        entries.erase(lead->track.id);
+        mixer.clearLeadAudio(lead->track.id);
+        mixer.removeTrack(lead->track.id);
+        changed();
+    };
+    removedHeld.push_back(removed);
+    song->addAction(std::make_unique<SongStepAction>(restore, takeAgain, name));
+    changed();
+    return true;
+}
+
+juce::String LeadTracks::addLeadAsStep(const juce::String& name)
+{
+    const auto id = session.addTrack(SessionTrack::Kind::editable);
+    entry(id);
+    auto added = std::make_shared<Removed>();
+    removedHeld.push_back(added);
+    const auto takeAway = [this, id, lead = added]()
+    {
+        if (lead == nullptr || session.find(id) == nullptr || session.editableCount() <= 1)
+            return;
+        if (onAboutToChange)
+            onAboutToChange();
+        if (id == active)
+        {
+            const auto ids = session.editableIds();
+            const auto at = std::find(ids.begin(), ids.end(), id) - ids.begin();
+            activate(at > 0 ? ids[static_cast<size_t>(at - 1)] : ids[static_cast<size_t>(at + 1)]);
+        }
+        lead->track = *session.find(id);
+        lead->index = session.indexOf(id);
+        lead->entry = std::move(entry(id));
+        entries.erase(id);
+        mixer.clearLeadAudio(id);
+        mixer.removeTrack(id);
+        changed();
+    };
+    const auto putBack = [this, id, lead = added]()
+    {
+        if (lead == nullptr || session.find(id) != nullptr || lead->track.id.isEmpty())
+            return;
+        if (onAboutToChange)
+            onAboutToChange();
+        session.insertTrack(lead->track, lead->index);
+        entries[id] = std::move(lead->entry);
+        mixer.sync();
+        giveLayer(id);
+        changed();
+    };
+    song->addAction(std::make_unique<SongStepAction>(takeAway, putBack, name));
+    changed();
+    return id;
+}
+
+juce::int64 LeadTracks::estimatedBytes() const
+{
+    const auto bytesOf = [](const Project& project)
+    {
+        const auto& a = project.getAudioData();
+        const auto buffer = [](const juce::AudioBuffer<float>& b)
+        { return static_cast<juce::int64>(b.getNumChannels()) * b.getNumSamples() * 4; };
+        juce::int64 bytes = buffer(a.waveform) + buffer(a.originalWaveform) + buffer(a.sourceAudio) +
+                            buffer(a.warpedOriginal) + buffer(a.warpedSourceAudio);
+        bytes += static_cast<juce::int64>(a.melSpectrogram.size()) * (NUM_MELS * 4 + 24);
+        bytes += static_cast<juce::int64>(a.f0.size()) * 4 * 8;
+        return bytes;
+    };
+    juce::int64 total = 0;
+    for (const auto& id : session.editableIds())
+        if (const auto* project = projectOf(id); project != nullptr && sessionsave::hasContent(*project))
+        {
+            total += bytesOf(*project);
+            if (id != active) // its layer: the recording with its edits, at the device's rate
+                total += static_cast<juce::int64>(project->getAudioData().sourceAudio.getNumChannels()) *
+                         project->getAudioData().sourceAudio.getNumSamples() * 4;
+        }
+    for (const auto& kept : removedHeld)
+        if (const auto held = kept.lock(); held != nullptr && held->entry.project != nullptr)
+            total += bytesOf(*held->entry.project);
+    return total;
 }
 
 void LeadTracks::setMissing(const juce::String& id, const juce::File& file)

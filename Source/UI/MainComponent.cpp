@@ -1332,7 +1332,10 @@ MainComponent::MainComponent(bool enableAudioDevice)
 
     // The session's tracks are played by this engine (SessionMixer).
     sessionMixer.setEngine(audioEngine);
-    sessionMixer.onChanged = [this]() { refreshMixerPanel(); };
+    sessionMixer.onChanged = [this]() {
+      refreshMixerPanel();
+      pickAccompanimentIfRead(); // a batch read with no accompaniment yet
+    };
     refreshMixerPanel();
     sessionMixer.onUnreadable = [this](const juce::File &file)
     {
@@ -2137,7 +2140,6 @@ void MainComponent::requestClose(std::function<void()> onClose)
     onClose();
     return;
   }
-
   closePromptActive = true;
   juce::Component::SafePointer<MainComponent> safeThis(this);
   auto handleResult = [safeThis, onClose = std::move(onClose)](int result) {
