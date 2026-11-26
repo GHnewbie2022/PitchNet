@@ -20,6 +20,12 @@
  * did and is told when there is something to show, so that all of this is
  * tested with the calls the App makes.
  *
+ * The leads (editable tracks): the one on the canvas is the engine's own
+ * voice (its project's audio, the window's to give); every other lead the
+ * window has put aside is given here as audio and played as a layer under
+ * its track's id, at its track's level plus its project's own volume - so a
+ * lead sounds the same edited or not (multi-lead plan, section 2.4).
+ *
  * A file the session links is read as it is opened; one not found leaves
  * its track in place, marked missing. A file the user chooses is the
  * track's only once it has been read: one that cannot be read changes
@@ -32,8 +38,8 @@ class SessionMixer
 public:
     enum class Status
     {
-        none,    // no file (or an editable track: its audio is the project's)
-        loading, // being read
+        none,    // no file; a lead with no layer (the one on the canvas, or one not given)
+        loading, // being read (a lead: brought to the device's rate)
         ready,   // the engine has it
         missing  // linked, and could not be read
     };
@@ -73,6 +79,24 @@ public:
 
     void removeTrack(const juce::String& id);
 
+    /** Which lead is the engine's voice (the one on the canvas): its level,
+     *  mute and solo are the voice's. None given: the first lead. */
+    void setVoiceTrack(const juce::String& id);
+    const juce::String& getVoiceTrack() const { return voiceTrackId; }
+
+    /** A lead put aside: its audio (the recording with its edits, at the
+     *  recording's rate), played as a layer. `projectVolumeDb` is its
+     *  project's own volume, added to the track's level. At another rate
+     *  than the device's it is brought to it on the loader's thread first,
+     *  and not heard until then. */
+    void setLeadAudio(const juce::String& id, juce::AudioBuffer<float> audio, int rate, float projectVolumeDb);
+    /** The lead's layer goes (it is on the canvas now, or gone). */
+    void clearLeadAudio(const juce::String& id);
+
+    /** The leads put aside have to be given again (the device changed rate):
+     *  the window gives each its audio (setLeadAudio). */
+    std::function<void()> onLeadAudioNeeded;
+
     void setGainDb(const juce::String& id, float dB);
     void setMuted(const juce::String& id, bool muted);
     void setSolo(const juce::String& id, bool solo);
@@ -80,7 +104,8 @@ public:
     /**
      * Heard for the moment as the wizard's key check asks, whatever the
      * tracks' mute and solo say: of the reference tracks the one named alone
-     * (none, with an empty id), each at its own level; the voice or not.
+     * (none, with an empty id), each at its own level; the voice and every
+     * lead put aside, or none of them.
      * The session is not touched. endAudition() puts back what it says.
      */
     void audition(const juce::String& onlyReferenceId, bool voiceToo);
@@ -113,7 +138,15 @@ private:
         bool missingTold = false;
     };
 
+    struct Lead
+    {
+        Status status = Status::none;
+        float projectVolumeDb = 0.0f;
+    };
+
     void read(const juce::String& id, const juce::File& file, Reading how, Done done);
+    void leadConverted(const juce::String& id, std::shared_ptr<referenceaudio::Loaded> loaded);
+    const SessionTrack* voiceTrack() const;
     void answered(const juce::String& id, const juce::File& file, Reading how, const Done& done,
                   std::shared_ptr<referenceaudio::Loaded> loaded);
     void applyLevels();
@@ -127,6 +160,8 @@ private:
     juce::String auditionId;
     bool auditionVoice = true;
     std::map<juce::String, Entry> entries;
+    std::map<juce::String, Lead> leads; // the leads put aside
+    juce::String voiceTrackId;
     ReferenceAudioLoader loader; // last: its thread ends before the rest goes
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(SessionMixer)

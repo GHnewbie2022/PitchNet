@@ -519,6 +519,168 @@ void withNoEngine()
     mixer.setGainDb(id, -3.0f);
     CHECK(session.find(id)->gainDb == -3.0f); // the session still takes what is set
 }
+
+// --- Leads put aside (multi-lead plan, stage 3) ----------------------------
+
+// A second lead beside the rig's voice.
+juce::String secondLead(Rig& rig)
+{
+    const auto id = rig.session.addTrack(Kind::editable, {}, "B");
+    rig.mixer.sync();
+    return id;
+}
+
+bool sameAudio(const juce::AudioBuffer<float>& a, const juce::AudioBuffer<float>& b)
+{
+    if (a.getNumChannels() != b.getNumChannels() || a.getNumSamples() != b.getNumSamples())
+        return false;
+    for (int ch = 0; ch < a.getNumChannels(); ++ch)
+        for (int i = 0; i < a.getNumSamples(); ++i)
+            if (a.getSample(ch, i) != b.getSample(ch, i))
+                return false;
+    return true;
+}
+
+// 9. A lead put aside at the device's rate: a layer at once, at its level
+// plus its project's own volume; as heard as its track says.
+void aLeadAtTheDeviceRate()
+{
+    Rig rig;
+    const auto b = secondLead(rig);
+    rig.mixer.setGainDb(b, -4.0f);
+    const auto audio = tone(1, kRate, 440.0, 0.2);
+    rig.mixer.setLeadAudio(b, audio, kRate, -2.5f);
+    CHECK(rig.engine.hasLayer(b) && rig.engine.getLayerRate(b) == kRate);
+    CHECK(rig.mixer.status(b) == Status::ready);
+    CHECK(std::abs(rig.engine.getLayerGainDb(b) - (-4.0f - 2.5f)) < 1.0e-4f);
+    CHECK(rig.engine.isLayerAudible(b));
+    rig.mixer.setMuted(b, true);
+    CHECK(!rig.engine.isLayerAudible(b) && rig.engine.isVoiceAudible());
+
+    // The lead on the canvas is never a layer.
+    const auto voice = rig.session.firstEditable()->id;
+    rig.mixer.setLeadAudio(voice, audio, kRate, 0.0f);
+    CHECK(!rig.engine.hasLayer(voice) && rig.mixer.status(voice) == Status::none);
+
+    // A sync keeps the lead's layer; the track taken away takes it.
+    rig.mixer.sync();
+    CHECK(rig.engine.hasLayer(b));
+    rig.mixer.removeTrack(b);
+    CHECK(!rig.engine.hasLayer(b) && rig.mixer.status(b) == Status::none);
+}
+
+// 10. At another rate: brought to the device's on the loader's thread, not
+// heard until then, the same as converting it directly.
+void aLeadAtAnotherRate()
+{
+    Rig rig;
+    const auto b = secondLead(rig);
+    const auto audio = tone(1, 44100, 440.0, 0.2, 44100);
+    rig.mixer.setLeadAudio(b, audio, 44100, 0.0f);
+    CHECK(rig.mixer.status(b) == Status::loading && !rig.engine.hasLayer(b) && rig.mixer.isReading());
+    wait(rig.mixer);
+    CHECK(rig.mixer.status(b) == Status::ready && rig.engine.getLayerRate(b) == kRate);
+    rig.mixer.setGainDb(b, 0.0f);
+    rig.engine.setVoiceAudible(false); // after: a level set applies the voice's too
+    rig.engine.seek(0.0);
+    rig.engine.play();
+    const auto out = playBlocks(rig.engine, 10);
+    rig.engine.stop();
+    const auto expected = referenceaudio::toRate(audio, 44100, kRate);
+    for (int i = 0; i < out.getNumSamples(); ++i)
+        CHECK(std::abs(out.getSample(0, i) - expected.getSample(0, i)) < 1.0e-6f);
+}
+
+// 11. The other lead becomes the voice: the engine's voice takes its level,
+// mute and solo; the lead put aside its own.
+void theVoiceChanges()
+{
+    Rig rig;
+    const auto a = rig.session.firstEditable()->id;
+    const auto b = secondLead(rig);
+    rig.mixer.setGainDb(a, -1.0f);
+    rig.mixer.setGainDb(b, -7.0f);
+    CHECK(std::abs(rig.engine.getVoiceGainDb() + 1.0f) < 1.0e-4f);
+    // As the window switches: B on the canvas, A put aside.
+    rig.mixer.setVoiceTrack(b);
+    rig.mixer.clearLeadAudio(b);
+    rig.mixer.setLeadAudio(a, tone(1, kRate, 220.0, 0.3), kRate, 1.5f);
+    CHECK(rig.mixer.getVoiceTrack() == b);
+    CHECK(std::abs(rig.engine.getVoiceGainDb() + 7.0f) < 1.0e-4f);
+    CHECK(std::abs(rig.engine.getLayerGainDb(a) - (-1.0f + 1.5f)) < 1.0e-4f);
+    rig.mixer.setMuted(b, true);
+    CHECK(!rig.engine.isVoiceAudible() && rig.engine.isLayerAudible(a));
+    rig.mixer.setMuted(b, false);
+    // Solo one lead: the other (voice or layer) and the references are not heard.
+    const auto band = rig.mixer.addReference(writeWav("lead band.wav", tone(2, kRate, 330.0, 0.2)));
+    wait(rig.mixer);
+    rig.mixer.setSolo(a, true);
+    CHECK(rig.engine.isLayerAudible(a) && !rig.engine.isVoiceAudible() && !rig.engine.isLayerAudible(band));
+    rig.mixer.setSolo(a, false);
+    rig.mixer.setSolo(b, true);
+    CHECK(!rig.engine.isLayerAudible(a) && rig.engine.isVoiceAudible() && !rig.engine.isLayerAudible(band));
+    rig.mixer.setSolo(b, false);
+    // A sync with B as the voice: A's layer stays, B has none.
+    rig.mixer.sync();
+    CHECK(rig.engine.hasLayer(a) && !rig.engine.hasLayer(b));
+}
+
+// 12. The key check: "the voice too" plays the voice and every lead put
+// aside; off, none of them. Over, each as its track says.
+void theKeyCheckHearsTheLeads()
+{
+    Rig rig;
+    const auto b = secondLead(rig);
+    rig.mixer.setLeadAudio(b, tone(1, kRate, 440.0, 0.2), kRate, 0.0f);
+    const auto band = rig.mixer.addReference(writeWav("check band.wav", tone(2, kRate, 330.0, 0.2)));
+    const auto guide = rig.mixer.addReference(writeWav("check guide.wav", tone(1, kRate, 550.0, 0.2)));
+    wait(rig.mixer);
+    rig.mixer.setMuted(b, true);
+    rig.mixer.audition(band, false);
+    CHECK(!rig.engine.isVoiceAudible() && !rig.engine.isLayerAudible(b));
+    CHECK(rig.engine.isLayerAudible(band) && !rig.engine.isLayerAudible(guide));
+    rig.mixer.audition(band, true);
+    CHECK(rig.engine.isVoiceAudible() && rig.engine.isLayerAudible(b)); // muted or not
+    CHECK(rig.engine.isLayerAudible(band) && !rig.engine.isLayerAudible(guide));
+    rig.mixer.endAudition();
+    CHECK(rig.engine.isVoiceAudible() && !rig.engine.isLayerAudible(b) && rig.engine.isLayerAudible(guide));
+}
+
+// 13. The device changes rate: the window is asked once for the leads'
+// audio; what the engine holds at the old rate is not played until then.
+void theLeadsAtANewRate()
+{
+    Rig rig;
+    rig.engine.onDeviceRateChanged = [&](int) { rig.mixer.deviceRateChanged(); };
+    const auto b = secondLead(rig);
+    int asked = 0;
+    rig.mixer.onLeadAudioNeeded = [&] { ++asked; };
+    rig.mixer.setLeadAudio(b, tone(1, kRate, 440.0, 0.2), kRate, 0.0f);
+    rig.engine.prepareToPlay(kBlock, 44100.0);
+    rig.engine.convertForDeviceRate();
+    CHECK(asked == 1);
+    CHECK(rig.engine.getLayerRate(b) != rig.engine.getDeviceRate());
+    // Given again, at the new rate.
+    rig.mixer.setLeadAudio(b, tone(1, 44100, 440.0, 0.2, 44100), 44100, 0.0f);
+    CHECK(rig.engine.getLayerRate(b) == 44100 && rig.mixer.status(b) == Status::ready);
+}
+
+// 14. The loader brings audio in memory to a rate, as a file's.
+void theLoaderConvertsAudio()
+{
+    ReferenceAudioLoader loader;
+    const auto audio = tone(2, 44100, 440.0, 0.2, 44100);
+    std::shared_ptr<referenceaudio::Loaded> got;
+    loader.request("x", audio, 44100, kRate, [&](std::shared_ptr<referenceaudio::Loaded> loaded) { got = loaded; });
+    for (int tries = 0; tries < 2000 && got == nullptr; ++tries)
+    {
+        juce::Thread::sleep(5);
+        loader.deliverFinished();
+    }
+    CHECK(got != nullptr && got->ok() && got->rate == kRate);
+    CHECK(got->fileRate == 44100 && got->fileChannels == 2 && got->fileSamples == 44100);
+    CHECK(sameAudio(got->audio, referenceaudio::toRate(audio, 44100, kRate)));
+}
 } // namespace
 
 int main()
@@ -534,6 +696,12 @@ int main()
     withNoEngine();
     aPlaceForAFile();
     whatTheKeyCheckHears();
+    aLeadAtTheDeviceRate();
+    aLeadAtAnotherRate();
+    theVoiceChanges();
+    theKeyCheckHearsTheLeads();
+    theLeadsAtANewRate();
+    theLoaderConvertsAudio();
     scratch().deleteRecursively();
     std::printf("SessionMixerTests: all passed\n");
     return 0;

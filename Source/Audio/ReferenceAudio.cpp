@@ -66,14 +66,32 @@ bool ReferenceAudioLoader::isCurrent(const Job& job) const
 
 void ReferenceAudioLoader::request(const juce::String& key, const juce::File& file, int targetRate, Done done)
 {
+    Job job;
+    job.key = key;
+    job.file = file;
+    job.targetRate = targetRate;
+    job.done = std::move(done);
+    enqueue(std::move(job));
+}
+
+void ReferenceAudioLoader::request(const juce::String& key, juce::AudioBuffer<float> audio, int fromRate,
+                                   int targetRate, Done done)
+{
+    Job job;
+    job.key = key;
+    job.audio = std::make_shared<juce::AudioBuffer<float>>(std::move(audio));
+    job.fromRate = fromRate;
+    job.targetRate = targetRate;
+    job.done = std::move(done);
+    enqueue(std::move(job));
+}
+
+void ReferenceAudioLoader::enqueue(Job job)
+{
     {
         const juce::ScopedLock sl(lock);
-        Job job;
-        job.key = key;
-        job.file = file;
-        job.targetRate = targetRate;
+        const auto key = job.key;
         job.generation = ++generations[key];
-        job.done = std::move(done);
         // In the place of the one waiting under this key, if there is one.
         auto same = std::find_if(waiting.begin(), waiting.end(),
                                  [&key](const Job& other) { return other.key == key; });
@@ -161,7 +179,23 @@ void ReferenceAudioLoader::run()
             continue;
         }
 
-        job.result = std::make_shared<referenceaudio::Loaded>(referenceaudio::read(job.file, job.targetRate));
+        if (job.audio != nullptr)
+        {
+            referenceaudio::Loaded converted;
+            const int rate = job.targetRate > 0 ? job.targetRate : job.fromRate;
+            converted.fileRate = job.fromRate;
+            converted.fileChannels = job.audio->getNumChannels();
+            converted.fileSamples = job.audio->getNumSamples();
+            if (job.fromRate > 0 && job.audio->getNumSamples() > 0)
+            {
+                converted.audio = referenceaudio::toRate(*job.audio, job.fromRate, rate);
+                converted.rate = rate;
+            }
+            job.audio.reset(); // the original is not kept
+            job.result = std::make_shared<referenceaudio::Loaded>(std::move(converted));
+        }
+        else
+            job.result = std::make_shared<referenceaudio::Loaded>(referenceaudio::read(job.file, job.targetRate));
 
         {
             const juce::ScopedLock sl(lock);

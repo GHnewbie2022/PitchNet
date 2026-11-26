@@ -17,6 +17,8 @@ void SessionMixer::changed()
 
 SessionMixer::Status SessionMixer::status(const juce::String& id) const
 {
+    if (const auto lead = leads.find(id); lead != leads.end())
+        return lead->second.status;
     const auto found = entries.find(id);
     return found != entries.end() ? found->second.status : Status::none;
 }
@@ -24,15 +26,85 @@ SessionMixer::Status SessionMixer::status(const juce::String& id) const
 bool SessionMixer::isReading() const
 {
     return std::any_of(entries.begin(), entries.end(),
-                       [](const auto& entry) { return entry.second.status == Status::loading; });
+                       [](const auto& entry) { return entry.second.status == Status::loading; }) ||
+           std::any_of(leads.begin(), leads.end(),
+                       [](const auto& lead) { return lead.second.status == Status::loading; });
+}
+
+const SessionTrack* SessionMixer::voiceTrack() const
+{
+    const auto* track = session.find(voiceTrackId);
+    return track != nullptr && track->isEditable() ? track : session.firstEditable();
+}
+
+void SessionMixer::setVoiceTrack(const juce::String& id)
+{
+    voiceTrackId = id;
+    applyLevels();
+}
+
+void SessionMixer::setLeadAudio(const juce::String& id, juce::AudioBuffer<float> audio, int rate,
+                                float projectVolumeDb)
+{
+    const auto* track = session.find(id);
+    if (engine == nullptr || track == nullptr || !track->isEditable() || track == voiceTrack())
+        return;
+    auto& lead = leads[id];
+    lead.projectVolumeDb = projectVolumeDb;
+    if (rate == engine->getDeviceRate())
+    {
+        loader.cancel(id);
+        engine->setLayer(id, std::move(audio), rate);
+        lead.status = Status::ready;
+        applyLevels();
+        changed();
+        return;
+    }
+    // Brought to the device's rate first; until then the lead is not heard.
+    engine->removeLayer(id);
+    lead.status = Status::loading;
+    loader.request(id, std::move(audio), rate, engine->getDeviceRate(),
+                   [this, id](std::shared_ptr<referenceaudio::Loaded> loaded) { leadConverted(id, std::move(loaded)); });
+    changed();
+}
+
+void SessionMixer::leadConverted(const juce::String& id, std::shared_ptr<referenceaudio::Loaded> loaded)
+{
+    const auto found = leads.find(id);
+    const auto* track = session.find(id);
+    if (found == leads.end() || engine == nullptr || track == nullptr || track == voiceTrack())
+        return;
+    if (!loaded->ok() || loaded->rate != engine->getDeviceRate())
+    {
+        // The device changed rate meanwhile: the window gives it again.
+        found->second.status = Status::none;
+        changed();
+        if (loaded->ok() && onLeadAudioNeeded)
+            onLeadAudioNeeded();
+        return;
+    }
+    const int rate = loaded->rate;
+    engine->setLayer(id, std::move(loaded->audio), rate);
+    found->second.status = Status::ready;
+    applyLevels();
+    changed();
+}
+
+void SessionMixer::clearLeadAudio(const juce::String& id)
+{
+    loader.cancel(id);
+    if (engine != nullptr && leads.count(id) > 0)
+        engine->removeLayer(id);
+    if (leads.erase(id) > 0)
+        changed();
 }
 
 void SessionMixer::applyLevels()
 {
     if (engine == nullptr)
         return;
-    // The editable track is the project's own audio in the engine.
-    const auto* voice = session.firstEditable();
+    // The lead on the canvas is the project's own audio in the engine.
+    const auto* voice = voiceTrack();
     engine->setVoiceGainDb(voice != nullptr ? voice->gainDb : Session::kEditableDefaultDb);
     engine->setVoiceAudible(auditioning ? auditionVoice : voice == nullptr || session.isAudible(*voice));
     for (const auto& track : session.getTracks())
@@ -41,11 +113,19 @@ void SessionMixer::applyLevels()
             engine->setLayerGainDb(track.id, track.gainDb);
             engine->setLayerAudible(track.id, heard(track));
         }
+        else if (const auto lead = leads.find(track.id); lead != leads.end() && engine->hasLayer(track.id))
+        {
+            // As loud as when it is the voice: its level and its project's own volume.
+            engine->setLayerGainDb(track.id, track.gainDb + lead->second.projectVolumeDb);
+            engine->setLayerAudible(track.id, heard(track));
+        }
 }
 
 bool SessionMixer::heard(const SessionTrack& track) const
 {
-    return auditioning ? track.id == auditionId : session.isAudible(track);
+    if (auditioning)
+        return track.isEditable() ? auditionVoice : track.id == auditionId;
+    return session.isAudible(track);
 }
 
 void SessionMixer::audition(const juce::String& onlyReferenceId, bool voiceToo)
@@ -79,6 +159,8 @@ void SessionMixer::sessionReplaced()
     if (engine != nullptr)
         engine->clearLayers();
     entries.clear();
+    leads.clear();
+    voiceTrackId.clear();
     auditioning = false;
     auditionId.clear();
     sync();
@@ -89,7 +171,23 @@ void SessionMixer::sync()
     if (engine == nullptr)
         return;
 
-    // What the engine or the loader has of tracks that are gone.
+    // Leads gone, or now on the canvas: their layers go.
+    for (auto lead = leads.begin(); lead != leads.end();)
+    {
+        const auto* track = session.find(lead->first);
+        if (track == nullptr || !track->isEditable() || track == voiceTrack())
+        {
+            loader.cancel(lead->first);
+            engine->removeLayer(lead->first);
+            lead = leads.erase(lead);
+        }
+        else
+        {
+            ++lead;
+        }
+    }
+
+    // What the engine or the loader has of reference tracks that are gone.
     for (auto entry = entries.begin(); entry != entries.end();)
     {
         const auto* track = session.find(entry->first);
@@ -287,6 +385,7 @@ void SessionMixer::removeTrack(const juce::String& id)
     if (engine != nullptr)
         engine->removeLayer(id);
     entries.erase(id);
+    leads.erase(id);
     applyLevels(); // a soloed track gone lets the others be heard again
     changed();
 }
@@ -332,5 +431,9 @@ void SessionMixer::deviceRateChanged()
             found->second.status == Status::ready)
             read(track.id, track.file, Reading::linked, {});
     }
+    // The leads put aside: their audio is the window's to give again. Until
+    // it is, what the engine holds at the old rate is not heard.
+    if (!leads.empty() && onLeadAudioNeeded)
+        onLeadAudioNeeded();
     changed();
 }

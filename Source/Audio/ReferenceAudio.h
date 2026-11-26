@@ -62,6 +62,12 @@ public:
     ~ReferenceAudioLoader() override;
 
     void request(const juce::String& key, const juce::File& file, int targetRate, Done done);
+    /** Audio already in memory (a lead put aside: its playback at the
+     *  recording's rate), brought to `targetRate` on the thread. Answered
+     *  as a file is; `fileRate`, `fileChannels` and `fileSamples` are the
+     *  buffer's own. */
+    void request(const juce::String& key, juce::AudioBuffer<float> audio, int fromRate, int targetRate,
+                 Done done);
     void cancel(const juce::String& key);
     void cancelAll();
 
@@ -80,6 +86,8 @@ private:
     {
         juce::String key;
         juce::File file;
+        std::shared_ptr<juce::AudioBuffer<float>> audio; // given in memory instead of a file
+        int fromRate = 0;
         int targetRate = 0;
         int generation = 0;
         Done done;
@@ -89,6 +97,7 @@ private:
     void run() override;
     void handleAsyncUpdate() override { deliverFinished(); }
     bool isCurrent(const Job& job) const; // under `lock`
+    void enqueue(Job job);
 
     mutable juce::CriticalSection lock;
     std::deque<Job> waiting;
