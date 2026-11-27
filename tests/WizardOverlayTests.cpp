@@ -164,6 +164,16 @@ void theFilesOfANewProject()
     CHECK(big.getY() == overlay.cardBounds().getY() + 24);
     CHECK(big.getHeight() >= 200 && !overlay.alignNoteBounds().isEmpty() &&
           overlay.alignNoteBounds().getY() >= big.getBottom());
+    // ... nothing empty under it: the buttons straight after (the user,
+    // 2026-11-28: it sat high); a message makes room for itself.
+    CHECK(overlay.startButton().getY() - overlay.alignNoteBounds().getBottom() <= 12);
+    {
+        const int before = overlay.cardBounds().getHeight();
+        overlay.setMessage("x");
+        CHECK(overlay.cardBounds().getHeight() == before + 36);
+        overlay.setMessage({});
+        CHECK(overlay.cardBounds().getHeight() == before);
+    }
     CHECK(!overlay.chooseVoiceButton().isVisible() && !overlay.chooseBackingButton().isVisible());
     CHECK(overlay.voiceRowBounds(0).isEmpty() && overlay.backingRowBounds().isEmpty() &&
           overlay.voiceLabelBounds(0).isEmpty());

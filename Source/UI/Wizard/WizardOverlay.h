@@ -44,7 +44,7 @@ public:
     /** After the model changed. */
     void refresh();
     /** A line under the files, when something went wrong. */
-    void setMessage(const juce::String& text) { message = text; repaint(); }
+    void setMessage(const juce::String& text) { message = text; resized(); repaint(); } // the empty page grows for it
 
     KeyCheckPage& keyPage() { return keyCheck; }
 

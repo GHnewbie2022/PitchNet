@@ -20,7 +20,7 @@ constexpr int kCardsHeight = 104;
 constexpr int kWaitHeight = 90;
 constexpr int kScrollWidth = 8;
 constexpr int kDropHeight = 64;      // the box to drop every track in
-constexpr int kBigDropHeight = 210;  // ... before any file: all the page has
+constexpr int kBigDropHeight = 250;  // ... before any file: all the page has
 constexpr int kNoteHeight = 26;      // the reminder under it
 constexpr int kPreviewButton = 40;   // ▶／■
 constexpr int kSingerHeight = 28;    // a singer's name above their rows
@@ -131,8 +131,11 @@ int WizardOverlay::cardHeight() const
     {
     case wizard::Page::files:
         if (emptyStart())
-            return kPad + filesHeading() + kBigDropHeight + kNoteHeight + kGap + kMessageHeight + kGap +
-                   kFooterHeight + kPad;
+            // The box, the reminder, the buttons: nothing kept empty under
+            // them (the user, 2026-11-28: it sat high, a gap below); a
+            // message, when there is one, under the reminder.
+            return kPad + filesHeading() + kBigDropHeight + kNoteHeight + (message.isEmpty() ? 0 : kMessageHeight) +
+                   kGap + kFooterHeight + kPad;
         return filesFixedHeight() + linesHeight();
     case wizard::Page::analysing:
         return kPad + kWaitHeight + kPad;
@@ -511,7 +514,7 @@ void WizardOverlay::resized()
             // "Choose files…" in the box, under its words.
             auto box = dropBoxBounds().reduced(0, 10);
             if (emptyStart())
-                chooseFiles.setBounds(box.withSizeKeepingCentre(170, 32).translated(0, 22));
+                chooseFiles.setBounds(box.withSizeKeepingCentre(170, 32).translated(0, 15));
             else
             {
                 box.removeFromTop(box.getHeight() / 2);
@@ -629,7 +632,7 @@ void WizardOverlay::paint(juce::Graphics& g)
             if (emptyStart())
             {
                 g.setFont(AppFont::getFont(17.0f));
-                g.drawFittedText(TR("wizard.drop_all"), words.withSizeKeepingCentre(words.getWidth(), 26).translated(0, -18),
+                g.drawFittedText(TR("wizard.drop_all"), words.withSizeKeepingCentre(words.getWidth(), 26).translated(0, -25),
                                  juce::Justification::centred, 1, 0.85f);
                 // Before anything is dropped: they must start together.
                 g.setColour(APP_COLOR_ALERT_WARNING);
@@ -646,10 +649,10 @@ void WizardOverlay::paint(juce::Graphics& g)
         }
         if (emptyStart())
         {
-            area.setTop(alignNoteBounds().getBottom() + kGap);
+            area.setTop(alignNoteBounds().getBottom());
             g.setColour(APP_COLOR_ALERT_WARNING);
             g.setFont(AppFont::getFont(12.5f));
-            g.drawFittedText(message, area.removeFromTop(kMessageHeight), juce::Justification::centredLeft, 2, 0.9f);
+            g.drawFittedText(message, area.removeFromTop(kMessageHeight), juce::Justification::centred, 2, 0.9f);
             break;
         }
         const auto all = lines();
