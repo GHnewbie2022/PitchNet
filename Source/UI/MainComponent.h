@@ -132,6 +132,9 @@ public:
   // FileDragAndDropTarget
   bool isInterestedInFileDrag(const juce::StringArray &files) override;
   void filesDropped(const juce::StringArray &files, int x, int y) override;
+  void fileDragEnter(const juce::StringArray &files, int x, int y) override;
+  void fileDragMove(const juce::StringArray &files, int x, int y) override;
+  void fileDragExit(const juce::StringArray &files) override;
 
   // Opens a project or audio file chosen outside the UI (command line, file
   // manager). Ignored in plugin mode and for files that no longer exist.
@@ -698,6 +701,9 @@ private:
   int wizardVoiceCheck = 0;      // the accompaniment chosen last, its check in the background
   void wizardCheckFile(const juce::File &file, int voiceIndex); // -1: the accompaniment
   void wizardTakeFiles(const juce::Array<juce::File> &files); // several dropped: sorted
+  void wizardSingerCount(int count);
+  void wizardRowChoice(int index, wizard::Model::RowChoice choice);
+  void wizardChooseFiles();
   // Once, when loadAudioFile has shown its project (true) or given up.
   std::function<void(bool)> afterAudioLoaded;
 

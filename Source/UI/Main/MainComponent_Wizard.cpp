@@ -68,7 +68,7 @@ void MainComponent::showWelcome() {
 }
 
 // The wizard's widest and tallest card (the key check with 3 stretches shown).
-static const juce::Point<int> kWizardCardSize{660, 528};
+static const juce::Point<int> kWizardCardSize{660, 600}; // the files page at its highest (WizardOverlay)
 
 void MainComponent::layOutStartScreen(juce::Component &overlay, juce::Point<int> cardSize) {
   // The cards are drawn 1.3 times their own size whatever the window is, so
@@ -116,19 +116,15 @@ void MainComponent::showWizard(bool fromWelcome) {
     addChildComponent(*wizardOverlay);
     wizardOverlay->onChooseVoice = [this](int index) { wizardChooseFile(index); };
     wizardOverlay->onChooseBacking = [this] { wizardChooseFile(-1); };
-    wizardOverlay->onVoiceCount = [this](int count) {
-      wizardModel.setVoiceCount(count);
-      wizardOverlay->setMessage(wizardModel.voicesClash() ? TR("wizard.same_file") : juce::String());
-      wizardOverlay->refresh();
+    wizardOverlay->onSingerCount = [this](int count) { wizardSingerCount(count); };
+    wizardOverlay->onChooseFiles = [this] { wizardChooseFiles(); };
+    wizardOverlay->onRowChoice = [this](int index, wizard::Model::RowChoice choice) {
+      wizardRowChoice(index, choice);
     };
     wizardOverlay->onFileDropped = [this](const juce::File &file, int index) {
       wizardTakeFile(file, index);
     };
     wizardOverlay->onFilesDropped = [this](const juce::Array<juce::File> &files) { wizardTakeFiles(files); };
-    wizardOverlay->onToggleRole = [this](int index) {
-      wizardModel.toggleRole(index);
-      wizardOverlay->refresh();
-    };
     wizardOverlay->onChooseReference = [this](const juce::String &id) {
       // One of the session's reference tracks, or (an empty id) none.
       if (id.isEmpty())
@@ -309,11 +305,11 @@ void MainComponent::wizardTakeFile(const juce::File &file, int voiceIndex) {
     // sound once it is read.
     if (accompaniment::nameSaysAccompaniment(file.getFileNameWithoutExtension()))
       said = TR("wizard.voice_inst_name")
-                 .replace("{n}", juce::String(voiceIndex + 1))
+                 .replace("{row}", wizardOverlay->rowName(voiceIndex))
                  .replace("{file}", file.getFileName());
     wizardCheckFile(file, voiceIndex);
   } else {
-    wizardModel.setBacking(file);
+    wizardModel.chooseBacking(file);
     // A voice chosen as the accompaniment: said by its name at once, by
     // its sound once it is read (in the background).
     if (accompaniment::nameSaysVoice(file.getFileNameWithoutExtension()))
@@ -327,57 +323,104 @@ void MainComponent::wizardTakeFile(const juce::File &file, int voiceIndex) {
   wizardOverlay->refresh();
 }
 
-// Several files dropped at once on a new project's files page: each read in
-// the background for how much of it is quiet, then sorted into the
-// accompaniment, the leads and the harmonies (wizard::sortDropped) and put
-// in the rows, said in a line under them for the user to correct.
+// Files dropped (or chosen) at once on a new project's files page: with
+// those already in the rows, each read in the background for when it is
+// heard, then sorted for the singers (wizard::sortDropped) into the rows,
+// said in a line under them for the user to correct.
 void MainComponent::wizardTakeFiles(const juce::Array<juce::File> &files) {
   if (wizardOverlay == nullptr || wizardModel.page != wizard::Page::files || wizardModel.existingProject)
     return;
+  juce::Array<juce::File> all;
+  for (const auto &file : files)
+    all.addIfNotAlreadyThere(file);
+  for (const auto &voice : wizardModel.voices)
+    if (voice != juce::File{})
+      all.addIfNotAlreadyThere(voice);
+  if (wizardModel.hasBacking())
+    all.addIfNotAlreadyThere(wizardModel.backing);
   const int check = ++wizardVoiceCheck; // a single file's check, on its way, is let go
-  wizardOverlay->setMessage(TR("wizard.sorting").replace("{n}", juce::String(files.size())));
+  wizardOverlay->setMessage(TR("wizard.sorting").replace("{n}", juce::String(all.size())));
   juce::Component::SafePointer<MainComponent> safeThis(this);
-  juce::Thread::launch([safeThis, files, check]() {
+  juce::Thread::launch([safeThis, all, check]() {
     std::vector<wizard::DroppedFile> measured;
-    for (const auto &file : files) {
-      const auto read = referenceaudio::read(file, 0);
-      measured.push_back({file,
-                          read.ok() ? accompaniment::quietShare(referenceaudio::peaksOf(read.audio, read.rate),
-                                                                referenceaudio::kPeaksPerSecond)
-                                    : 0.0,
-                          read.ok()});
-    }
+    for (const auto &file : all)
+      measured.push_back(wizard::measure(file));
     juce::MessageManager::callAsync([safeThis, measured, check]() {
       if (safeThis == nullptr || check != safeThis->wizardVoiceCheck || safeThis->wizardOverlay == nullptr ||
           safeThis->wizardModel.page != wizard::Page::files || safeThis->wizardModel.existingProject)
         return;
-      const auto sorted = wizard::sortDropped(measured);
-      for (const auto &file : measured)
-        LOG("wizard: dropped " + file.file.getFileName() + " quiet " + juce::String(100.0 * file.quiet, 1) + "%");
-      safeThis->wizardModel.takeSorted(measured, sorted);
-      // What was made of them, in a line.
-      int leads = 0, harmonies = 0;
-      for (const auto role : sorted.roles)
-        (role == wizard::VoiceRole::lead ? leads : harmonies) += 1;
-      juce::StringArray parts;
-      parts.add(sorted.accompaniment >= 0 ? TR("wizard.sorted_band") : TR("wizard.sorted_no_band"));
-      if (leads > 0)
-        parts.add(TR("wizard.sorted_leads").replace("{n}", juce::String(leads)));
-      if (harmonies > 0)
-        parts.add(TR("wizard.sorted_harmonies").replace("{n}", juce::String(harmonies)));
-      auto said = TR("wizard.sorted").replace("{summary}", parts.joinIntoString(juce::String::fromUTF8("、")));
-      if (!sorted.leftOut.empty()) {
-        juce::StringArray names;
-        for (const int i : sorted.leftOut)
-          names.add(measured[static_cast<size_t>(i)].file.getFileName());
-        said << " " << TR("wizard.sorted_left_out").replace("{files}", names.joinIntoString(", "));
+      auto &model = safeThis->wizardModel;
+      const auto sorted = wizard::sortDropped(measured, model.singerCount());
+      for (size_t n = 0; n < sorted.voices.size(); ++n) {
+        const auto &file = measured[static_cast<size_t>(sorted.voices[n])];
+        LOG("wizard: dropped " + file.file.getFileName() + " quiet " + juce::String(100.0 * file.quiet, 1) +
+            "% alone " + juce::String(100.0 * wizard::soloShare(measured, sorted.voices, sorted.voices[n]), 1) +
+            "% singer " + juce::String(sorted.singers[n]) +
+            (sorted.roles[n] == wizard::VoiceRole::lead ? " lead" : " harmony"));
       }
-      if (safeThis->wizardModel.voicesClash())
-        said = TR("wizard.same_file");
-      safeThis->wizardOverlay->setMessage(said);
+      model.takeSorted(measured, sorted);
+      safeThis->wizardOverlay->setMessage(model.voicesClash() ? TR("wizard.same_file")
+                                                              : WizardOverlay::sortedMessage(measured, sorted));
       safeThis->wizardOverlay->refresh();
     });
   });
+}
+
+// − or ＋ on the files page: rows from a drop are sorted again for the
+// singers (the files are not read again); others are added to or moved.
+void MainComponent::wizardSingerCount(int count) {
+  if (wizardOverlay == nullptr)
+    return;
+  wizardModel.setSingerCount(count);
+  juce::String said;
+  if (!wizardModel.dropped.empty())
+    said = WizardOverlay::sortedMessage(wizardModel.dropped,
+                                        wizard::sortDropped(wizardModel.dropped, wizardModel.singerCount()));
+  if (wizardModel.voicesClash())
+    said = TR("wizard.same_file");
+  wizardOverlay->setMessage(said);
+  wizardOverlay->refresh();
+}
+
+// A row's menu: lead or harmony, whose, another row, none.
+void MainComponent::wizardRowChoice(int index, wizard::Model::RowChoice choice) {
+  if (wizardOverlay == nullptr || !wizardModel.applyRowChoice(index, choice))
+    return;
+  wizardOverlay->setMessage(wizardModel.voicesClash() ? TR("wizard.same_file") : juce::String());
+  wizardOverlay->refresh();
+}
+
+// The box's "Choose files…": several at once, sorted as if dropped.
+void MainComponent::wizardChooseFiles() {
+  if (fileChooser != nullptr)
+    return;
+  // UI tests only: the files are named (a line each), as for "Choose…".
+  if (const char *named = std::getenv("PITCHNET_WIZARD_VOICE_FILE")) {
+    juce::Array<juce::File> chosen;
+    for (const auto &line : juce::StringArray::fromLines(juce::String::fromUTF8(named)))
+      if (line.trim().isNotEmpty())
+        chosen.add(juce::File(line.trim()));
+    wizardTakeFiles(chosen);
+    return;
+  }
+  juce::File start = wizardModel.backing;
+  for (const auto &voice : wizardModel.voices)
+    if (start == juce::File{})
+      start = voice;
+  fileChooser = std::make_unique<juce::FileChooser>(
+      TR("dialog.select_audio"), start == juce::File{} ? juce::File{} : start.getParentDirectory(),
+      "*.wav;*.aif;*.aiff;*.flac;*.mp3;*.m4a;*.ogg");
+  juce::Component::SafePointer<MainComponent> safeThis(this);
+  fileChooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles |
+                               juce::FileBrowserComponent::canSelectMultipleItems,
+                           [safeThis](const juce::FileChooser &chooser) {
+                             if (safeThis == nullptr)
+                               return;
+                             const auto chosen = chooser.getResults();
+                             safeThis->fileChooser.reset();
+                             if (!chosen.isEmpty())
+                               safeThis->wizardTakeFiles(chosen);
+                           });
 }
 
 // The file just chosen, read in the background: an accompaniment quiet too
@@ -412,7 +455,7 @@ void MainComponent::wizardCheckFile(const juce::File &file, int voiceIndex) {
       else if (voiceIndex >= 0 && quiet <= accompaniment::kVoiceQuietShare)
         safeThis->wizardOverlay->setMessage(
             TR("wizard.voice_inst_sound")
-                .replace("{n}", juce::String(voiceIndex + 1))
+                .replace("{row}", safeThis->wizardOverlay->rowName(voiceIndex))
                 .replace("{pct}", juce::String(100.0 * quiet, 1)));
     });
   });
@@ -924,8 +967,25 @@ void MainComponent::runWizardScript() {
   const int number = line.fromFirstOccurrenceOf(" ", false, false).getIntValue();
   LOG("wizard script: " + line);
   auto &overlay = *wizardOverlay;
-  if (word == "count" && overlay.onVoiceCount)
-    overlay.onVoiceCount(number);
+  if (word == "count" && overlay.onSingerCount)
+    overlay.onSingerCount(number);
+  else if (word == "choosefiles" && overlay.onChooseFiles)
+    overlay.onChooseFiles();
+  else if (word == "row" && overlay.onRowChoice) {
+    // "row <n> lead|harmony|addlead|addharmony|remove|singer <k>" (1-based):
+    // what the row's menu would choose.
+    const auto words = juce::StringArray::fromTokens(line, " ", "");
+    using Kind = wizard::Model::RowChoice::Kind;
+    const auto what = words[2];
+    wizard::Model::RowChoice choice{what == "harmony" ? Kind::harmony
+                                    : what == "addlead" ? Kind::addLead
+                                    : what == "addharmony" ? Kind::addHarmony
+                                    : what == "remove" ? Kind::remove
+                                    : what == "singer" ? Kind::singer
+                                                       : Kind::lead,
+                                    words[3].getIntValue() - 1};
+    wizardRowChoice(number - 1, choice);
+  }
   else if (word == "choose" && overlay.onChooseVoice)
     overlay.onChooseVoice(number - 1);
   else if (word == "backing" && overlay.onChooseBacking)

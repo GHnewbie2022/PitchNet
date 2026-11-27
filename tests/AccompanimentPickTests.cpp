@@ -30,6 +30,13 @@ int main()
         CHECK(accompaniment::nameSaysAccompaniment(juce::String::fromUTF8(band)));
     for (const char* voice : {"error - Lead vocal - rei", "Backing Vocals", "error - Harmo Rei", "六等星_合音"})
         CHECK(!accompaniment::nameSaysAccompaniment(juce::String::fromUTF8(voice)));
+    // Words that are not ASCII matched letter for letter (2026-11-27): JUCE's
+    // own contains() compares as many bytes as the word has letters, so
+    // "伴奏" (E4 BC ..) was found in "会" (E4 BC 9A) and "主唱" in "一".
+    CHECK(!accompaniment::nameSaysAccompaniment(juce::String::fromUTF8("会いたい")));
+    CHECK(!accompaniment::nameSaysVoice(juce::String::fromUTF8("一番星")));
+    CHECK(accompaniment::nameHas(juce::String::fromUTF8("Song 伴奏 v2"), "伴奏") &&
+          accompaniment::nameHas("SONG INST", "inst") && !accompaniment::nameHas("song", ""));
     // ... and by its sound: the share of half seconds nearly silent, the
     // silence before and after it left out.
     const double perSecond = 200.0;

@@ -205,25 +205,28 @@ void theFilesOfANewProject()
     CHECK(overlay.keyPressed(juce::KeyPress(juce::KeyPress::escapeKey)) && cancelled == 2); // it waits
 }
 
-// Several leads (multi-lead plan, stage 8): − and ＋ ask for a count; a row
-// each; more than kVoiceRowsShown scroll and the card grows no more; a file
-// dropped on a lead's row is that lead's; an open project's leads are named.
+// Singers (the user, 2026-11-27): − and ＋ ask for how many sing; a box to
+// drop every track in; each singer's name over their rows when there are two
+// or more; lines that do not fit - in the card, in the window - scroll; a
+// file dropped on a row is that row's, anything else is sorted; a row's name
+// is a menu; an open project's leads are named.
 void severalLeadsOnTheFilesPage()
 {
+    using Kind = wizard::Model::RowChoice::Kind;
     auto model = wizard::Model::fresh();
     WizardOverlay overlay(model);
     overlay.setSize(1280, 800);
     overlay.setVisible(true);
     std::vector<int> asked, chosen;
     // As the window wires it.
-    overlay.onVoiceCount = [&](int count)
+    overlay.onSingerCount = [&](int count)
     {
         asked.push_back(count);
-        model.setVoiceCount(count);
+        model.setSingerCount(count);
         overlay.refresh();
     };
     overlay.onChooseVoice = [&](int index) { chosen.push_back(index); };
-    int dropped = -2;
+    int dropped = -2, choseFiles = 0, sortings = 0;
     overlay.onFileDropped = [&](const juce::File& file, int voice)
     {
         dropped = voice;
@@ -233,96 +236,135 @@ void severalLeadsOnTheFilesPage()
             model.setBacking(file);
         overlay.refresh();
     };
+    overlay.onChooseFiles = [&] { ++choseFiles; };
+    juce::Array<juce::File> sortedFiles;
+    overlay.onFilesDropped = [&](const juce::Array<juce::File>& files)
+    {
+        sortedFiles = files;
+        ++sortings;
+    };
     overlay.refresh();
     const int oneHigh = overlay.cardBounds().getHeight();
+    // The box: under the count, above the rows, with its button.
+    const auto box = overlay.dropBoxBounds();
+    CHECK(!box.isEmpty() && box.getY() >= overlay.moreVoicesButton().getBottom() &&
+          box.getBottom() <= overlay.voiceRowBounds(0).getY());
+    CHECK(overlay.chooseFilesButton().isVisible() && box.contains(overlay.chooseFilesButton().getBounds()));
+    overlay.chooseFilesButton().triggerClick();
+    pump();
+    CHECK(choseFiles == 1);
     CHECK(overlay.fewerVoicesButton().isVisible() && !overlay.fewerVoicesButton().isEnabled());
+    CHECK(overlay.singerLineBounds(0).isEmpty()); // one singer: no name over the rows
     CHECK(overlay.voiceRowBounds(1).isEmpty());
     overlay.moreVoicesButton().triggerClick();
     pump();
-    CHECK(asked.size() == 1 && asked[0] == 2 && model.voiceCount() == 2);
-    CHECK(!overlay.voiceRowBounds(1).isEmpty() && overlay.voiceRowBounds(1).getY() > overlay.voiceRowBounds(0).getY());
+    CHECK(asked == std::vector<int>{2} && model.singerCount() == 2 && model.voiceCount() == 2);
+    // Each singer's name over their row, a line lower than a row.
+    const auto first = overlay.singerLineBounds(0), second = overlay.singerLineBounds(1);
+    CHECK(!first.isEmpty() && !second.isEmpty());
+    CHECK(first.getBottom() <= overlay.voiceRowBounds(0).getY() && overlay.voiceRowBounds(0).getBottom() <= second.getY() &&
+          second.getBottom() <= overlay.voiceRowBounds(1).getY());
+    CHECK(first.getHeight() < overlay.voiceRowBounds(0).getHeight());
     CHECK(overlay.backingRowBounds().getY() >= overlay.voiceRowBounds(1).getBottom());
     CHECK(overlay.cardBounds().getHeight() > oneHigh && overlay.fewerVoicesButton().isEnabled());
-    CHECK(overlay.chooseVoiceButton(1).isVisible());
+    CHECK(overlay.chooseVoiceButton(1).isVisible() &&
+          overlay.voiceRowBounds(1).contains(overlay.chooseVoiceButton(1).getBounds().getCentre()));
     overlay.chooseVoiceButton(1).triggerClick();
     pump();
-    CHECK(chosen.size() == 1 && chosen[0] == 1);
-    // Dropped on lead 2's row: lead 2's, though lead 1 has none.
-    CHECK(overlay.takeDroppedFile(tempFile("second.wav"), overlay.voiceRowBounds(1).getCentre()));
+    CHECK(chosen == std::vector<int>{1});
+    // One file on row 2: its, though row 1 has none.
+    CHECK(overlay.takeDroppedFiles({tempFile("second.wav")}, overlay.voiceRowBounds(1).getCentre()));
     CHECK(dropped == 1 && model.voices[1] == tempFile("second.wav") && model.voices[0] == juce::File{});
-    // Beside the rows: the first lead with none.
-    CHECK(overlay.takeDroppedFile(tempFile("first.wav"), overlay.cardBounds().getBottomLeft().translated(8, -8)));
-    CHECK(dropped == 0 && model.voices[0] == tempFile("first.wav"));
-    // Every lead has one: beside the rows is the accompaniment.
-    CHECK(overlay.takeDroppedFile(tempFile("band.wav"), overlay.cardBounds().getBottomLeft().translated(8, -8)));
-    CHECK(dropped == -1 && model.backing == tempFile("band.wav"));
+    // One file on the box, or several on a row: sorted.
+    CHECK(overlay.takeDroppedFiles({tempFile("first.wav")}, box.getCentre()));
+    CHECK(sortings == 1 && sortedFiles.size() == 1 && model.voices[0] == juce::File{});
+    CHECK(overlay.takeDroppedFiles({tempFile("a.wav"), tempFile("b.wav")}, overlay.voiceRowBounds(0).getCentre()));
+    CHECK(sortings == 2 && sortedFiles.size() == 2);
+    // Lit while files are dragged over the window; a drop puts it out.
+    overlay.setDragOver(true);
+    CHECK(overlay.dragIsOver());
+    overlay.takeDroppedFiles({tempFile("c.wav")}, box.getCentre());
+    CHECK(!overlay.dragIsOver());
+    // One singer again: the second's recording is the first's.
     overlay.fewerVoicesButton().triggerClick();
     pump();
-    CHECK(asked.back() == 1 && model.voiceCount() == 1 && overlay.cardBounds().getHeight() == oneHigh);
+    CHECK(asked.back() == 1 && model.singerCount() == 1 && model.voiceCount() == 2 &&
+          model.voices[1] == tempFile("second.wav") && overlay.singerLineBounds(0).isEmpty());
 
-    // 6 rows, then 8: the card as high as for 6, a scroll bar, the last two
-    // scrolled to.
-    model.setVoiceCount(WizardOverlay::kVoiceRowsShown);
+    // 9 singers (18 lines): the card no higher than kWizardCardSize, a
+    // scroll bar, the last ones scrolled to.
+    model.setSingerCount(9);
     overlay.refresh();
-    const int sixHigh = overlay.cardBounds().getHeight();
-    CHECK(!overlay.voiceScrollBar().isVisible());
-    model.setVoiceCount(8);
-    overlay.refresh();
-    CHECK(overlay.cardBounds().getHeight() == sixHigh && overlay.voiceScrollBar().isVisible());
-    CHECK(sixHigh <= 528); // the window's largest wizard card (kWizardCardSize)
-    CHECK(overlay.voiceRowBounds(7).isEmpty() && !overlay.voiceRowBounds(5).isEmpty());
-    overlay.scrollVoicesTo(10); // held to the leads
-    CHECK(overlay.firstVoiceShown() == 2);
-    CHECK(!overlay.voiceRowBounds(7).isEmpty() && overlay.voiceRowBounds(1).isEmpty());
-    CHECK(overlay.voiceRowBounds(2).getY() == overlay.voicesBounds().getY());
-    overlay.chooseVoiceButton(7).triggerClick();
+    CHECK(overlay.cardBounds().getHeight() <= 600 && overlay.voiceScrollBar().isVisible());
+    const int last = model.voiceCount() - 1;
+    CHECK(overlay.voiceRowBounds(last).isEmpty() && !overlay.voiceRowBounds(0).isEmpty());
+    overlay.scrollLinesTo(100); // held to the lines
+    CHECK(overlay.firstLineShown() > 0 && !overlay.voiceRowBounds(last).isEmpty() && overlay.voiceRowBounds(0).isEmpty());
+    CHECK(overlay.voiceRowBounds(last).getBottom() <= overlay.voicesBounds().getBottom());
+    const int scrolledTo = overlay.firstLineShown();
+    overlay.chooseVoiceButton(last).triggerClick();
     pump();
-    CHECK(chosen.back() == 7);
-    CHECK(overlay.takeDroppedFile(tempFile("eighth.wav"), overlay.voiceRowBounds(7).getCentre()));
-    CHECK(dropped == 7 && model.voices[7] == tempFile("eighth.wav"));
+    CHECK(chosen.back() == last);
+    CHECK(overlay.takeDroppedFiles({tempFile("ninth.wav")}, overlay.voiceRowBounds(last).getCentre()));
+    CHECK(dropped == last && model.voices[static_cast<size_t>(last)] == tempFile("ninth.wav"));
     // The wheel over the list scrolls it.
-    const auto at = overlay.voiceRowBounds(4).getCentre().toFloat();
+    const auto at = overlay.voiceRowBounds(last).getCentre().toFloat();
     const juce::MouseEvent wheel(juce::Desktop::getInstance().getMainMouseSource(), at, {}, 1.0f, 0.0f, 0.0f, 0.0f,
                                  0.0f, &overlay, &overlay, juce::Time::getCurrentTime(), at,
                                  juce::Time::getCurrentTime(), 1, false);
     juce::MouseWheelDetails up{};
     up.deltaY = 0.5f;
     overlay.mouseWheelMove(wheel, up);
-    CHECK(overlay.firstVoiceShown() == 1);
+    CHECK(overlay.firstLineShown() == scrolledTo - 1);
+    // A low window (the user's, about 585 high): fewer lines, the card in it.
+    overlay.setSize(1280, 560);
+    overlay.refresh();
+    CHECK(overlay.cardBounds().getBottom() <= 560 && overlay.cardBounds().getY() >= 0);
+    CHECK(overlay.backingRowBounds().getBottom() <= overlay.cardBounds().getBottom());
+    overlay.setSize(1280, 800);
     // Fewer again: scrolled back within them.
-    model.setVoiceCount(3);
+    model.setSingerCount(2);
     overlay.refresh();
-    CHECK(overlay.firstVoiceShown() == 0 && !overlay.voiceScrollBar().isVisible());
+    CHECK(overlay.firstLineShown() == 0 && !overlay.voiceScrollBar().isVisible());
 
-    // Several files dropped at once (a new project): all of them said, to be
-    // sorted; one: as before. The rows named by role, the name pressed to
-    // change it.
-    juce::Array<juce::File> manyDropped;
-    overlay.onFilesDropped = [&](const juce::Array<juce::File>& files) { manyDropped = files; };
-    model.setVoiceCount(2);
+    // A row's name is a menu (the user, 2026-11-27: not a switch): lead or
+    // harmony, whose, another row, none.
+    model = wizard::Model::fresh();
+    model.setSingerCount(2);
     overlay.refresh();
-    CHECK(overlay.takeDroppedFiles({tempFile("a.wav"), tempFile("b.wav"), tempFile("c.wav")}, {}));
-    CHECK(manyDropped.size() == 3);
-    dropped = -2;
-    CHECK(overlay.takeDroppedFiles({tempFile("one.wav")}, overlay.voiceRowBounds(1).getCentre()));
-    CHECK(dropped == 1 && manyDropped.size() == 3);
-    std::vector<int> toggled;
-    overlay.onToggleRole = [&](int index)
+    std::vector<int> picked;
+    overlay.onRowChoice = [&](int index, WizardOverlay::RowChoice choice)
     {
-        toggled.push_back(index);
-        model.toggleRole(index);
+        picked.push_back(index);
+        model.applyRowChoice(index, choice);
         overlay.refresh();
     };
-    const auto label = overlay.voiceLabelBounds(1);
-    CHECK(!label.isEmpty() && overlay.voiceRowBounds(1).contains(label));
-    const juce::MouseEvent click(juce::Desktop::getInstance().getMainMouseSource(), label.getCentre().toFloat(), {},
-                                 1.0f, 0, 0, 0, 0, &overlay, &overlay, juce::Time::getCurrentTime(),
-                                 label.getCentre().toFloat(), juce::Time::getCurrentTime(), 1, false);
-    overlay.mouseUp(click);
-    CHECK(toggled == std::vector<int>{1} && model.roleOf(1) == wizard::VoiceRole::harmony);
-    CHECK(model.numberInRole(0) == 1 && model.numberInRole(1) == 1); // lead 1, harmony 1
-    overlay.mouseUp(click);
-    CHECK(model.roleOf(1) == wizard::VoiceRole::lead && model.numberInRole(1) == 2);
+    const int lastRow = model.voiceCount() - 1; // the second singer's only row
+    const auto label = overlay.voiceLabelBounds(lastRow);
+    CHECK(!label.isEmpty() && overlay.voiceRowBounds(lastRow).contains(label));
+    struct Item
+    {
+        bool enabled, ticked;
+    };
+    std::map<int, Item> items;
+    const auto menu = overlay.rowMenu(lastRow); // the iterator keeps a pointer to it
+    for (juce::PopupMenu::MenuItemIterator it(menu); it.next();)
+        if (it.getItem().itemID != 0)
+            items[it.getItem().itemID] = {it.getItem().isEnabled, it.getItem().isTicked};
+    CHECK(items.size() == 7);
+    CHECK(items[1].enabled && items[1].ticked);   // lead, as it is
+    CHECK(!items[2].enabled && !items[2].ticked); // harmony: its singer's only lead
+    CHECK(items[100].enabled && !items[100].ticked && items[101].ticked);
+    CHECK(items[3].enabled && items[4].enabled && !items[5].enabled); // add a lead, a harmony; not removed
+    CHECK(WizardOverlay::choiceForMenuItem(2)->kind == Kind::harmony);
+    CHECK(WizardOverlay::choiceForMenuItem(101)->kind == Kind::singer && WizardOverlay::choiceForMenuItem(101)->singer == 1);
+    CHECK(!WizardOverlay::choiceForMenuItem(0).has_value());
+    overlay.onRowChoice(lastRow, *WizardOverlay::choiceForMenuItem(4)); // add a harmony
+    CHECK(model.voiceCount() == lastRow + 2 && model.roleOf(lastRow + 1) == wizard::VoiceRole::harmony &&
+          overlay.rowName(lastRow + 1) == TR("wizard.harmony"));
+    overlay.onRowChoice(lastRow, *WizardOverlay::choiceForMenuItem(3)); // and a lead: "Lead 1", "Lead 2"
+    CHECK(overlay.rowName(lastRow) == TR("wizard.lead") + " 1" && overlay.rowName(lastRow + 1) == TR("wizard.lead") + " 2");
+    CHECK(picked.size() == 2);
 
     // An open project: its leads by name, no count, no "Choose…".
     wizard::Model open;

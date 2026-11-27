@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <initializer_list>
+#include <string>
 #include <vector>
 
 #include "../JuceHeader.h"
@@ -52,14 +53,31 @@ inline int pick(const std::vector<Candidate>& candidates)
 constexpr double kVoiceQuietShare = 0.04;
 constexpr double kQuietPeak = 0.01; // -40 dBFS
 
+/** Whether `text` holds `utf8Word`, letter for letter, in any case. Never
+ *  juce::String::contains for words that are not ASCII: on UTF-8 text JUCE
+ *  compares as many bytes as the word has letters, so "ハモ" is found in
+ *  "少女レイ" (both begin E3 83) and "伴奏" in "会" (2026-11-27: a lead
+ *  vocal sorted as a harmony). */
+inline bool nameHas(const juce::String& text, const char* utf8Word)
+{
+    const auto lowered = [](const juce::String& from)
+    {
+        std::u32string out;
+        for (auto c : from)
+            out.push_back(static_cast<char32_t>(juce::CharacterFunctions::toLowerCase(c)));
+        return out;
+    };
+    const auto word = lowered(juce::String::fromUTF8(utf8Word));
+    return !word.empty() && lowered(text).find(word) != std::u32string::npos;
+}
+
 inline bool nameSaysVoice(const juce::String& fileName)
 {
-    const auto name = fileName.toLowerCase();
     for (const char* not_ : {"inst", "karaoke", "off vocal", "offvocal", "backing", "伴奏", "伴唱帶"})
-        if (name.contains(juce::String::fromUTF8(not_)))
+        if (nameHas(fileName, not_))
             return false;
     for (const char* voice : {"vocal", "vox", "voice", "lead", "harmo", "chorus", "人聲", "主唱", "和聲", "合音", "歌聲", "乾音"})
-        if (name.contains(juce::String::fromUTF8(voice)))
+        if (nameHas(fileName, voice))
             return true;
     return false;
 }
@@ -70,33 +88,44 @@ inline bool nameSaysVoice(const juce::String& fileName)
  *  kVoiceQuietShare of the time. */
 inline bool nameSaysAccompaniment(const juce::String& fileName)
 {
-    const auto name = fileName.toLowerCase();
     for (const char* band : {"inst", "伴奏", "伴唱帶", "karaoke", "off vocal", "offvocal", "off-vocal", "backing track"})
-        if (name.contains(juce::String::fromUTF8(band)))
+        if (nameHas(fileName, band))
             return true;
     return false;
 }
 
-/** Of the half seconds between the first and last that are not quiet, the
- *  share that are (their loudest under kQuietPeak); `peaks` at
- *  `peaksPerSecond` (referenceaudio::peaksOf). 0 with nothing heard. */
-inline double quietShare(const std::vector<float>& peaks, double peaksPerSecond)
+/** Each half second of `peaks` (at `peaksPerSecond`, referenceaudio::peaksOf):
+ *  whether anything is heard in it (its loudest at kQuietPeak or more). */
+inline std::vector<bool> activeBlocks(const std::vector<float>& peaks, double peaksPerSecond)
 {
     const auto perBlock = static_cast<size_t>(std::max(1.0, std::round(peaksPerSecond * 0.5)));
-    std::vector<float> blocks;
+    std::vector<bool> blocks;
     for (size_t i = 0; i < peaks.size(); i += perBlock)
         blocks.push_back(*std::max_element(peaks.begin() + static_cast<long>(i),
-                                           peaks.begin() + static_cast<long>(std::min(peaks.size(), i + perBlock))));
-    size_t first = 0, last = blocks.size();
-    while (first < last && blocks[first] < kQuietPeak)
+                                           peaks.begin() + static_cast<long>(std::min(peaks.size(), i + perBlock))) >=
+                         kQuietPeak);
+    return blocks;
+}
+
+/** Of the half seconds between the first and last heard (activeBlocks), the
+ *  share that are not. 0 with nothing heard. */
+inline double quietShare(const std::vector<bool>& active)
+{
+    size_t first = 0, last = active.size();
+    while (first < last && !active[first])
         ++first;
-    while (last > first && blocks[last - 1] < kQuietPeak)
+    while (last > first && !active[last - 1])
         --last;
     if (last <= first)
         return 0.0;
-    const auto quiet = std::count_if(blocks.begin() + static_cast<long>(first), blocks.begin() + static_cast<long>(last),
-                                     [](float peak) { return peak < kQuietPeak; });
+    const auto quiet = std::count(active.begin() + static_cast<long>(first), active.begin() + static_cast<long>(last), false);
     return static_cast<double>(quiet) / static_cast<double>(last - first);
+}
+
+/** The same from `peaks` at `peaksPerSecond` (referenceaudio::peaksOf). */
+inline double quietShare(const std::vector<float>& peaks, double peaksPerSecond)
+{
+    return quietShare(activeBlocks(peaks, peaksPerSecond));
 }
 } // namespace accompaniment
 

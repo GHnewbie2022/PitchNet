@@ -4822,9 +4822,12 @@ int main(int argc, char **argv)
   // song's own answer, found by the calls the App makes; with "-" it is one
   // stretch, C before G. --at: the playhead; --add: a change of key added
   // there by hand; --mode <stretch> <mode number>: that stretch read in the
-  // mode (11: mixolydian). --voices <n>: n leads (files-ready: n files
-  // chosen; files: n rows, none chosen; files-project: n leads named);
-  // --scroll <first>: the leads' list scrolled to that one.
+  // mode (11: mixolydian). --voices <n>: n singers (files-ready: n files
+  // chosen, a singer each; files: n singers, none chosen; files-project: n
+  // leads named); --drop <file>...: on `files`, those files read and sorted
+  // for the singers as a drop is (wizard::measure, sortDropped), the line
+  // said under them too; --drag: the box lit as when files are dragged over;
+  // --scroll <first>: the list scrolled to that line.
   if (argc >= 5 && juce::String::fromUTF8(argv[3]) == "--wizard-shot")
   {
     Localization::loadFromSettings();
@@ -4836,6 +4839,8 @@ int main(int argc, char **argv)
     int width = 1280, height = 800;
     double at = 0.0, add = -1.0;
     int voices = 1, scroll = 0;
+    juce::Array<juce::File> drop;
+    bool drag = false;
     std::vector<std::pair<int, int>> modes;
     for (int i = 5; i < argc; ++i)
     {
@@ -4853,6 +4858,10 @@ int main(int argc, char **argv)
         voices = std::max(1, next().getIntValue());
       else if (arg == "--scroll")
         scroll = next().getIntValue();
+      else if (arg == "--drop")
+        drop.add(juce::File::getCurrentWorkingDirectory().getChildFile(next()));
+      else if (arg == "--drag")
+        drag = true;
       else if (arg == "--mode")
       {
         // --mode <stretch, from 1> <mode, ScaleMode's number: 1 major, 2 minor, 11 mixolydian...>
@@ -4888,10 +4897,29 @@ int main(int argc, char **argv)
                                                ".wav");
     };
     if (page == "files")
-      model.setVoiceCount(voices);
+    {
+      model.setSingerCount(voices);
+      if (!drop.isEmpty())
+      {
+        std::vector<wizard::DroppedFile> measured;
+        for (const auto &file : drop)
+          measured.push_back(wizard::measure(file));
+        const auto sorted = wizard::sortDropped(measured, model.singerCount());
+        model.takeSorted(measured, sorted);
+        overlay.setMessage(WizardOverlay::sortedMessage(measured, sorted));
+        for (size_t n = 0; n < sorted.voices.size(); ++n)
+          std::printf("  %s: singer %d %s, alone %.1f%%, quiet %.1f%%\n",
+                      measured[static_cast<size_t>(sorted.voices[n])].file.getFileName().toRawUTF8(),
+                      sorted.singers[n], sorted.roles[n] == wizard::VoiceRole::lead ? "lead" : "harmony",
+                      100.0 * wizard::soloShare(measured, sorted.voices, sorted.voices[n]),
+                      100.0 * measured[static_cast<size_t>(sorted.voices[n])].quiet);
+        if (sorted.accompaniment >= 0)
+          std::printf("  accompaniment %s\n", measured[static_cast<size_t>(sorted.accompaniment)].file.getFileName().toRawUTF8());
+      }
+    }
     if (page == "files-ready")
     {
-      model.setVoiceCount(voices);
+      model.setSingerCount(voices);
       for (int i = 0; i < voices; ++i)
         model.setVoice(i, voiceFile(i));
       model.setBacking(backing);
@@ -5000,7 +5028,9 @@ int main(int argc, char **argv)
     overlay.setSize(width, height);
     overlay.setVisible(true);
     overlay.refresh();
-    overlay.scrollVoicesTo(scroll);
+    overlay.scrollLinesTo(scroll);
+    if (drag)
+      overlay.setDragOver(true);
     std::printf("wizard %s (%s): card %s, shot %s\n", page.toRawUTF8(),
                 Localization::getInstance().getLanguage().toRawUTF8(),
                 overlay.cardBounds().toString().toRawUTF8(), writePng(overlay, output) ? "ok" : "FAILED");

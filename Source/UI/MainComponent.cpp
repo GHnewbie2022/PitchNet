@@ -3929,8 +3929,26 @@ bool MainComponent::isInterestedInFileDrag(const juce::StringArray &files)
   return false;
 }
 
+// Files dragged over the window: the wizard's box to drop every track in is
+// lit while its files page shows.
+void MainComponent::fileDragEnter(const juce::StringArray &files, int x, int y) { fileDragMove(files, x, y); }
+
+void MainComponent::fileDragMove(const juce::StringArray &, int, int)
+{
+  if (wizardOverlay != nullptr)
+    wizardOverlay->setDragOver(wizardIsShowing());
+}
+
+void MainComponent::fileDragExit(const juce::StringArray &)
+{
+  if (wizardOverlay != nullptr)
+    wizardOverlay->setDragOver(false);
+}
+
 void MainComponent::filesDropped(const juce::StringArray &files, int x, int y)
 {
+  if (wizardOverlay != nullptr)
+    wizardOverlay->setDragOver(false);
   if (files.isEmpty())
     return;
 
