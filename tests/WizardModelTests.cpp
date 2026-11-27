@@ -120,6 +120,21 @@ void severalLeads()
     model.aligned = false;
     CHECK(!model.canAnalyse());
 
+    // Several files dropped, sorted: the rows and their roles, the accompaniment.
+    {
+        auto dropped = wizard::Model::fresh();
+        const std::vector<wizard::DroppedFile> files{{juce::File("/s/Harmo.wav"), 0.5},
+                                                     {juce::File("/s/Inst.wav"), 0.0},
+                                                     {juce::File("/s/Lead.wav"), 0.2}};
+        dropped.takeSorted(files, wizard::sortDropped(files));
+        CHECK(dropped.voiceCount() == 2 && dropped.voices[0] == juce::File("/s/Lead.wav") &&
+              dropped.voices[1] == juce::File("/s/Harmo.wav"));
+        CHECK(dropped.roleOf(0) == wizard::VoiceRole::lead && dropped.roleOf(1) == wizard::VoiceRole::harmony);
+        CHECK(dropped.backing == juce::File("/s/Inst.wav") && !dropped.aligned);
+        dropped.setVoiceCount(3);
+        CHECK(dropped.roles.size() == 3 && dropped.roleOf(2) == wizard::VoiceRole::lead);
+    }
+
     // An open project's leads given another recording (the user,
     // 2026-11-27): kept by index; none twice, none the accompaniment's.
     auto open = wizard::Model::fresh();

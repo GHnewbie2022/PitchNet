@@ -1,5 +1,6 @@
 #pragma once
 
+#include "DropSort.h"
 #include "../../Audio/KeyFinder/KeyFinder.h"
 #include "../../Audio/WarpLayer.h"
 #include "../../Models/Project.h"
@@ -99,6 +100,9 @@ public:
     bool existingProject = false; // the voices are the open project's leads
     /** A new project's recordings, one a lead: as many as the song has. */
     std::vector<juce::File> voices{juce::File{}};
+    /** Each one's role (several files dropped at once are sorted; the user
+     *  can change it on the page): only how its row is named. */
+    std::vector<VoiceRole> roles{VoiceRole::lead};
     /** The open project's leads (those with something in them), by name. */
     std::vector<juce::String> existingVoiceNames;
     /** A recording chosen for one of them, to be analysed into it in place
@@ -165,7 +169,46 @@ public:
 
     /** The song has `count` leads (1 or more): those chosen stay, as far as
      *  they go. */
-    void setVoiceCount(int count) { voices.resize(static_cast<size_t>(std::max(1, count))); }
+    void setVoiceCount(int count)
+    {
+        voices.resize(static_cast<size_t>(std::max(1, count)));
+        roles.resize(voices.size(), VoiceRole::lead);
+    }
+
+    VoiceRole roleOf(int index) const
+    {
+        return index >= 0 && index < static_cast<int>(roles.size()) ? roles[static_cast<size_t>(index)]
+                                                                      : VoiceRole::lead;
+    }
+    void toggleRole(int index)
+    {
+        if (index >= 0 && index < static_cast<int>(roles.size()))
+            roles[static_cast<size_t>(index)] =
+                roles[static_cast<size_t>(index)] == VoiceRole::lead ? VoiceRole::harmony : VoiceRole::lead;
+    }
+    /** Its row's number among those of its role (lead 1, lead 2, harmony 1). */
+    int numberInRole(int index) const
+    {
+        int number = 0;
+        for (int i = 0; i <= index && i < static_cast<int>(roles.size()); ++i)
+            number += roles[static_cast<size_t>(i)] == roleOf(index) ? 1 : 0;
+        return number;
+    }
+
+    /** Several files dropped at once, sorted (DropSort.h): the leads and
+     *  harmonies in their rows, the accompaniment (none: as it was). */
+    void takeSorted(const std::vector<DroppedFile>& files, const DropSorted& sorted)
+    {
+        if (!sorted.voices.empty())
+        {
+            voices.clear();
+            roles = sorted.roles;
+            for (const int i : sorted.voices)
+                voices.push_back(files[static_cast<size_t>(i)].file);
+        }
+        if (sorted.accompaniment >= 0)
+            setBacking(files[static_cast<size_t>(sorted.accompaniment)].file);
+    }
 
     void setVoice(int index, const juce::File& file)
     {

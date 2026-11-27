@@ -1098,7 +1098,7 @@ void MainComponent::handleDroppedFiles(const juce::StringArray &files, trackdrop
     input.editableWithContent.push_back(lead.first);
   const auto action = trackdrop::decide(input, session, files);
   if (action.kind == trackdrop::Action::Kind::toWizard) {
-    wizardOverlay->takeDroppedFile(action.files.getFirst(), wizardOverlay->getLocalPoint(this, windowPoint));
+    wizardOverlay->takeDroppedFiles(action.files, wizardOverlay->getLocalPoint(this, windowPoint));
     return;
   }
   // The wizard is past its files (analysing, checking the key): what is

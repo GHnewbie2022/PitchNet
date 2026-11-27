@@ -602,7 +602,8 @@ private:
   // by name, a line at a time, through the callbacks the buttons call - a
   // covered window's overlay (drawn 1.3 times its size) cannot be clicked.
   // Lines: "count N", "choose N" (lead N's Choose…), "backing", "aligned",
-  // "start", "confirm", "manual", "cancel". A line waits while the wizard
+  // "start", "confirm", "manual", "cancel", "drop" (every file of
+  // PITCHNET_WIZARD_VOICE_FILE dropped at once). A line waits while the wizard
   // is not showing or something loads; the file keeps what is left.
   void runWizardScript();
   int leadScriptTicks = 0;
@@ -696,6 +697,7 @@ private:
   int wizardLoadsDoneBefore = 0; // read before wizardLoads (a new project's first)
   int wizardVoiceCheck = 0;      // the accompaniment chosen last, its check in the background
   void wizardCheckFile(const juce::File &file, int voiceIndex); // -1: the accompaniment
+  void wizardTakeFiles(const juce::Array<juce::File> &files); // several dropped: sorted
   // Once, when loadAudioFile has shown its project (true) or given up.
   std::function<void(bool)> afterAudioLoaded;
 

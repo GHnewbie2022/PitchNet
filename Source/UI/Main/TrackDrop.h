@@ -112,8 +112,11 @@ inline Action decide(const Input& input, const Session& session, const juce::Str
 
     if (input.wizardFilesPage && firstIsAudio)
     {
+        // Every recording dropped: several are sorted by the wizard.
         action.kind = Action::Kind::toWizard;
-        action.files.add(first);
+        for (const auto& file : known)
+            if (audiofiles::isAudioFile(file))
+                action.files.add(file);
         return action;
     }
 

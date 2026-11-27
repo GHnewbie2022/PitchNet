@@ -396,8 +396,17 @@ void WizardOverlay::paint(juce::Graphics& g)
         const int leads = voiceRows();
         for (int index = firstVoice; index < firstVoice + voiceRowsShown(); ++index)
         {
-            const auto label = leads == 1 ? TR("wizard.voice")
-                                          : TR("wizard.voice_n").replace("{n}", juce::String(index + 1));
+            // A new project's rows: "Lead 1", "Harmony 1"... by role, the
+            // name pressed to change it (▾).
+            juce::String label;
+            if (model.existingProject)
+                label = leads == 1 ? TR("wizard.voice") : TR("wizard.voice_n").replace("{n}", juce::String(index + 1));
+            else if (leads == 1)
+                label = TR("wizard.voice");
+            else
+                label = TR(model.roleOf(index) == wizard::VoiceRole::harmony ? "wizard.harmony_n" : "wizard.voice_n")
+                            .replace("{n}", juce::String(model.numberInRole(index))) +
+                        juce::String::fromUTF8(" \xe2\x96\xbe");
             juce::String name;
             const bool chooser = !model.existingProject || !model.existingVoiceNames.empty();
             if (model.existingProject)
@@ -458,6 +467,38 @@ bool WizardOverlay::keyPressed(const juce::KeyPress& key)
         return true;
     }
     return true; // nothing under the overlay takes the keyboard
+}
+
+juce::Rectangle<int> WizardOverlay::voiceLabelBounds(int index) const
+{
+    if (model.existingProject || voiceRows() < 2)
+        return {};
+    auto row = voiceRow(index);
+    return row.isEmpty() ? row : row.removeFromLeft(kRowLabelWidth);
+}
+
+void WizardOverlay::mouseUp(const juce::MouseEvent& event)
+{
+    if (model.page != wizard::Page::files || !onToggleRole)
+        return;
+    for (int index = firstVoice; index < firstVoice + voiceRowsShown(); ++index)
+        if (voiceLabelBounds(index).contains(event.getPosition()))
+        {
+            onToggleRole(index);
+            return;
+        }
+}
+
+bool WizardOverlay::takeDroppedFiles(const juce::Array<juce::File>& files, juce::Point<int> position)
+{
+    if (model.page != wizard::Page::files || files.isEmpty())
+        return false;
+    if (files.size() > 1 && !model.existingProject && onFilesDropped)
+    {
+        onFilesDropped(files);
+        return true;
+    }
+    return takeDroppedFile(files.getFirst(), position);
 }
 
 bool WizardOverlay::takeDroppedFile(const juce::File& file, juce::Point<int> position)

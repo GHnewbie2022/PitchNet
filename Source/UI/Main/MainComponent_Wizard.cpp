@@ -124,6 +124,11 @@ void MainComponent::showWizard(bool fromWelcome) {
     wizardOverlay->onFileDropped = [this](const juce::File &file, int index) {
       wizardTakeFile(file, index);
     };
+    wizardOverlay->onFilesDropped = [this](const juce::Array<juce::File> &files) { wizardTakeFiles(files); };
+    wizardOverlay->onToggleRole = [this](int index) {
+      wizardModel.toggleRole(index);
+      wizardOverlay->refresh();
+    };
     wizardOverlay->onChooseReference = [this](const juce::String &id) {
       // One of the session's reference tracks, or (an empty id) none.
       if (id.isEmpty())
@@ -320,6 +325,59 @@ void MainComponent::wizardTakeFile(const juce::File &file, int voiceIndex) {
     said = TR("wizard.same_file");
   wizardOverlay->setMessage(said);
   wizardOverlay->refresh();
+}
+
+// Several files dropped at once on a new project's files page: each read in
+// the background for how much of it is quiet, then sorted into the
+// accompaniment, the leads and the harmonies (wizard::sortDropped) and put
+// in the rows, said in a line under them for the user to correct.
+void MainComponent::wizardTakeFiles(const juce::Array<juce::File> &files) {
+  if (wizardOverlay == nullptr || wizardModel.page != wizard::Page::files || wizardModel.existingProject)
+    return;
+  const int check = ++wizardVoiceCheck; // a single file's check, on its way, is let go
+  wizardOverlay->setMessage(TR("wizard.sorting").replace("{n}", juce::String(files.size())));
+  juce::Component::SafePointer<MainComponent> safeThis(this);
+  juce::Thread::launch([safeThis, files, check]() {
+    std::vector<wizard::DroppedFile> measured;
+    for (const auto &file : files) {
+      const auto read = referenceaudio::read(file, 0);
+      measured.push_back({file,
+                          read.ok() ? accompaniment::quietShare(referenceaudio::peaksOf(read.audio, read.rate),
+                                                                referenceaudio::kPeaksPerSecond)
+                                    : 0.0,
+                          read.ok()});
+    }
+    juce::MessageManager::callAsync([safeThis, measured, check]() {
+      if (safeThis == nullptr || check != safeThis->wizardVoiceCheck || safeThis->wizardOverlay == nullptr ||
+          safeThis->wizardModel.page != wizard::Page::files || safeThis->wizardModel.existingProject)
+        return;
+      const auto sorted = wizard::sortDropped(measured);
+      for (const auto &file : measured)
+        LOG("wizard: dropped " + file.file.getFileName() + " quiet " + juce::String(100.0 * file.quiet, 1) + "%");
+      safeThis->wizardModel.takeSorted(measured, sorted);
+      // What was made of them, in a line.
+      int leads = 0, harmonies = 0;
+      for (const auto role : sorted.roles)
+        (role == wizard::VoiceRole::lead ? leads : harmonies) += 1;
+      juce::StringArray parts;
+      parts.add(sorted.accompaniment >= 0 ? TR("wizard.sorted_band") : TR("wizard.sorted_no_band"));
+      if (leads > 0)
+        parts.add(TR("wizard.sorted_leads").replace("{n}", juce::String(leads)));
+      if (harmonies > 0)
+        parts.add(TR("wizard.sorted_harmonies").replace("{n}", juce::String(harmonies)));
+      auto said = TR("wizard.sorted").replace("{summary}", parts.joinIntoString(juce::String::fromUTF8("、")));
+      if (!sorted.leftOut.empty()) {
+        juce::StringArray names;
+        for (const int i : sorted.leftOut)
+          names.add(measured[static_cast<size_t>(i)].file.getFileName());
+        said << " " << TR("wizard.sorted_left_out").replace("{files}", names.joinIntoString(", "));
+      }
+      if (safeThis->wizardModel.voicesClash())
+        said = TR("wizard.same_file");
+      safeThis->wizardOverlay->setMessage(said);
+      safeThis->wizardOverlay->refresh();
+    });
+  });
 }
 
 // The file just chosen, read in the background: an accompaniment quiet too
@@ -872,6 +930,14 @@ void MainComponent::runWizardScript() {
     overlay.onChooseVoice(number - 1);
   else if (word == "backing" && overlay.onChooseBacking)
     overlay.onChooseBacking();
+  else if (word == "drop") {
+    // Every file of PITCHNET_WIZARD_VOICE_FILE dropped at once.
+    juce::Array<juce::File> dropped;
+    for (const auto &name : juce::StringArray::fromLines(juce::SystemStats::getEnvironmentVariable("PITCHNET_WIZARD_VOICE_FILE", {})))
+      if (name.trim().isNotEmpty())
+        dropped.add(juce::File(name.trim()));
+    overlay.takeDroppedFiles(dropped, {});
+  }
   else if (word == "aligned" && overlay.onAligned)
     overlay.onAligned(true);
   else if (word == "start" && overlay.onStart)

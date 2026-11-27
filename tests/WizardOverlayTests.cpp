@@ -294,6 +294,36 @@ void severalLeadsOnTheFilesPage()
     overlay.refresh();
     CHECK(overlay.firstVoiceShown() == 0 && !overlay.voiceScrollBar().isVisible());
 
+    // Several files dropped at once (a new project): all of them said, to be
+    // sorted; one: as before. The rows named by role, the name pressed to
+    // change it.
+    juce::Array<juce::File> manyDropped;
+    overlay.onFilesDropped = [&](const juce::Array<juce::File>& files) { manyDropped = files; };
+    model.setVoiceCount(2);
+    overlay.refresh();
+    CHECK(overlay.takeDroppedFiles({tempFile("a.wav"), tempFile("b.wav"), tempFile("c.wav")}, {}));
+    CHECK(manyDropped.size() == 3);
+    dropped = -2;
+    CHECK(overlay.takeDroppedFiles({tempFile("one.wav")}, overlay.voiceRowBounds(1).getCentre()));
+    CHECK(dropped == 1 && manyDropped.size() == 3);
+    std::vector<int> toggled;
+    overlay.onToggleRole = [&](int index)
+    {
+        toggled.push_back(index);
+        model.toggleRole(index);
+        overlay.refresh();
+    };
+    const auto label = overlay.voiceLabelBounds(1);
+    CHECK(!label.isEmpty() && overlay.voiceRowBounds(1).contains(label));
+    const juce::MouseEvent click(juce::Desktop::getInstance().getMainMouseSource(), label.getCentre().toFloat(), {},
+                                 1.0f, 0, 0, 0, 0, &overlay, &overlay, juce::Time::getCurrentTime(),
+                                 label.getCentre().toFloat(), juce::Time::getCurrentTime(), 1, false);
+    overlay.mouseUp(click);
+    CHECK(toggled == std::vector<int>{1} && model.roleOf(1) == wizard::VoiceRole::harmony);
+    CHECK(model.numberInRole(0) == 1 && model.numberInRole(1) == 1); // lead 1, harmony 1
+    overlay.mouseUp(click);
+    CHECK(model.roleOf(1) == wizard::VoiceRole::lead && model.numberInRole(1) == 2);
+
     // An open project: its leads by name, no count, no "Choose…".
     wizard::Model open;
     open.existingProject = true;

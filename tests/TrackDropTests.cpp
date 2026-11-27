@@ -156,7 +156,10 @@ void whileTheWizardAsks()
         auto input = at(place, t.full, t.full, true);
         input.wizardFilesPage = true;
         CHECK(takes(trackdrop::decide(input, t.session, {kAudio}), Kind::toWizard, kAudio));
-        CHECK(takes(trackdrop::decide(input, t.session, {kAudio, kOther}), Kind::toWizard, kAudio));
+        // Several: every recording, for the wizard to sort (a track file left out).
+        const auto many = trackdrop::decide(input, t.session, {kAudio, kOther, kTrackFile});
+        CHECK(many.kind == Kind::toWizard && many.files.size() == 2 && many.files[0] == juce::File(kAudio) &&
+              many.files[1] == juce::File(kOther));
     }
     // A track file is not: it goes where it would have gone.
     auto input = at(Place::elsewhere, {}, t.voice, true);

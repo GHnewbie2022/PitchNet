@@ -44,6 +44,7 @@ set(PITCHNET_TEST_SOURCES
     SessionTests.cpp
     SongKeyTests.cpp
     AccompanimentPickTests.cpp
+    DropSortTests.cpp
     TailPadTests.cpp
     TiltPivotTests.cpp
     TimelineCoordinateTests.cpp

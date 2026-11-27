@@ -55,6 +55,12 @@ public:
      *  under `position`, or the first lead with none, else the
      *  accompaniment). */
     bool takeDroppedFile(const juce::File& file, juce::Point<int> position);
+    /** Several at once, for a new project: all of them to be sorted
+     *  (onFilesDropped); one, or an open project's, as takeDroppedFile. */
+    bool takeDroppedFiles(const juce::Array<juce::File>& files, juce::Point<int> position);
+    std::function<void(const juce::Array<juce::File>&)> onFilesDropped;
+    /** A lead's name on its row clicked: lead <-> harmony. */
+    std::function<void(int voiceIndex)> onToggleRole;
     /** The lead's index, or -1: the accompaniment. */
     std::function<void(const juce::File&, int voiceIndex)> onFileDropped;
 
@@ -63,6 +69,7 @@ public:
     bool keyPressed(const juce::KeyPress& key) override;
     void visibilityChanged() override;
     void mouseWheelMove(const juce::MouseEvent& event, const juce::MouseWheelDetails& wheel) override;
+    void mouseUp(const juce::MouseEvent& event) override;
 
     // For tests and screenshots.
     /** The "Choose…" of lead `index` (shown when its row is). */
@@ -85,6 +92,8 @@ public:
     juce::Rectangle<int> cardBounds() const { return card; }
     /** Lead `index`'s row (empty when it is scrolled away); the accompaniment's. */
     juce::Rectangle<int> voiceRowBounds(int index) const { return voiceRow(index); }
+    /** Where a lead's name is on its row (clicked: lead <-> harmony). */
+    juce::Rectangle<int> voiceLabelBounds(int index) const;
     juce::Rectangle<int> backingRowBounds() const { return backingRow(); }
     juce::Rectangle<int> voicesBounds() const { return voicesArea(); }
 
