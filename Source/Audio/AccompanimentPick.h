@@ -64,6 +64,19 @@ inline bool nameSaysVoice(const juce::String& fileName)
     return false;
 }
 
+/** The other way round (the user, 2026-11-27): an accompaniment chosen as a
+ *  lead. Its name says so ("inst", 伴奏, "karaoke", "off vocal", "backing
+ *  track" - "backing vocals" is a voice), or its sound: quiet no more than
+ *  kVoiceQuietShare of the time. */
+inline bool nameSaysAccompaniment(const juce::String& fileName)
+{
+    const auto name = fileName.toLowerCase();
+    for (const char* band : {"inst", "伴奏", "伴唱帶", "karaoke", "off vocal", "offvocal", "off-vocal", "backing track"})
+        if (name.contains(juce::String::fromUTF8(band)))
+            return true;
+    return false;
+}
+
 /** Of the half seconds between the first and last that are not quiet, the
  *  share that are (their loudest under kQuietPeak); `peaks` at
  *  `peaksPerSecond` (referenceaudio::peaksOf). 0 with nothing heard. */

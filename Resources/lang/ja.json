@@ -445,6 +445,8 @@
   "wizard.voice_failed": "主旋律の録音を読み込めませんでした。",
   "wizard.voice_unsaved": "主旋律 {n} に未保存の編集があります。開始すると新しい録音に置き換わります。",
   "wizard.backing_vocal_sound": "この伴奏は {pct}% の時間ほぼ無音で、ボーカルのようです。正しいファイルか確認してください。",
+  "wizard.voice_inst_name": "主旋律 {n} のファイル名が伴奏のようです（{file}）。正しいファイルか確認してください。",
+  "wizard.voice_inst_sound": "主旋律 {n} はほぼ無音の時間が {pct}% しかなく、伴奏のようです。ファイルを確認してください。",
   "wizard.backing_vocal_name": "伴奏のファイル名がボーカルのようです（{file}）。正しいファイルか確認してください。",
   "wizard.voice_replaced": "{file} に置き換え（開始時に再解析）",
   "wizard.analysing_voice_n": "主旋律を解析中（{n}／{total}）",

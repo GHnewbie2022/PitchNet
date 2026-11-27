@@ -290,21 +290,30 @@ void MainComponent::wizardTakeFile(const juce::File &file, int voiceIndex) {
       wizardModel.page != wizard::Page::files)
     return;
   juce::String said;
-  if (voiceIndex >= 0 && !wizardModel.existingProject) {
-    wizardModel.setVoice(voiceIndex, file);
-  } else if (voiceIndex >= 0) {
-    // An open project's lead, to be analysed anew: its edits go.
-    wizardModel.replaceVoice(voiceIndex, file);
-    if (static_cast<size_t>(voiceIndex) < wizardExistingIds.size() &&
-        leadTracks.isDirty(wizardExistingIds[static_cast<size_t>(voiceIndex)]))
-      said = TR("wizard.voice_unsaved").replace("{n}", juce::String(voiceIndex + 1));
+  if (voiceIndex >= 0) {
+    if (!wizardModel.existingProject) {
+      wizardModel.setVoice(voiceIndex, file);
+    } else {
+      // An open project's lead, to be analysed anew: its edits go.
+      wizardModel.replaceVoice(voiceIndex, file);
+      if (static_cast<size_t>(voiceIndex) < wizardExistingIds.size() &&
+          leadTracks.isDirty(wizardExistingIds[static_cast<size_t>(voiceIndex)]))
+        said = TR("wizard.voice_unsaved").replace("{n}", juce::String(voiceIndex + 1));
+    }
+    // An accompaniment chosen as a lead: said by its name at once, by its
+    // sound once it is read.
+    if (accompaniment::nameSaysAccompaniment(file.getFileNameWithoutExtension()))
+      said = TR("wizard.voice_inst_name")
+                 .replace("{n}", juce::String(voiceIndex + 1))
+                 .replace("{file}", file.getFileName());
+    wizardCheckFile(file, voiceIndex);
   } else {
     wizardModel.setBacking(file);
     // A voice chosen as the accompaniment: said by its name at once, by
     // its sound once it is read (in the background).
     if (accompaniment::nameSaysVoice(file.getFileNameWithoutExtension()))
       said = TR("wizard.backing_vocal_name").replace("{file}", file.getFileName());
-    wizardCheckBacking(file);
+    wizardCheckFile(file, -1);
   }
   // A file twice, or a lead's the accompaniment's: said at once (Start stays off).
   if (wizardModel.voicesClash())
@@ -313,23 +322,40 @@ void MainComponent::wizardTakeFile(const juce::File &file, int voiceIndex) {
   wizardOverlay->refresh();
 }
 
-void MainComponent::wizardCheckBacking(const juce::File &file) {
+// The file just chosen, read in the background: an accompaniment quiet too
+// often for one (`voiceIndex` -1), or a lead too seldom (accompaniment::quietShare).
+void MainComponent::wizardCheckFile(const juce::File &file, int voiceIndex) {
   const int check = ++wizardVoiceCheck;
   juce::Component::SafePointer<MainComponent> safeThis(this);
-  juce::Thread::launch([safeThis, file, check]() {
+  juce::Thread::launch([safeThis, file, check, voiceIndex]() {
     const auto read = referenceaudio::read(file, 0);
     const double quiet =
         read.ok() ? accompaniment::quietShare(referenceaudio::peaksOf(read.audio, read.rate),
                                               referenceaudio::kPeaksPerSecond)
                   : 0.0;
-    juce::MessageManager::callAsync([safeThis, file, check, quiet]() {
+    juce::MessageManager::callAsync([safeThis, file, check, quiet, voiceIndex]() {
       if (safeThis == nullptr || check != safeThis->wizardVoiceCheck || safeThis->wizardOverlay == nullptr ||
-          safeThis->wizardModel.backing != file || safeThis->wizardModel.page != wizard::Page::files)
+          safeThis->wizardModel.page != wizard::Page::files)
         return;
-      LOG("wizard: accompaniment quiet " + juce::String(100.0 * quiet, 1) + "% of the time");
-      if (quiet > accompaniment::kVoiceQuietShare && !safeThis->wizardModel.voicesClash())
+      auto &model = safeThis->wizardModel;
+      // Still where it was chosen for.
+      const auto i = static_cast<size_t>(voiceIndex);
+      const bool stillThere =
+          voiceIndex < 0 ? model.backing == file
+          : model.existingProject ? i < model.replacements.size() && model.replacements[i] == file
+                                  : i < model.voices.size() && model.voices[i] == file;
+      if (!stillThere || model.voicesClash())
+        return;
+      LOG("wizard: " + juce::String(voiceIndex < 0 ? "accompaniment" : "lead " + juce::String(voiceIndex + 1)) +
+          " quiet " + juce::String(100.0 * quiet, 1) + "% of the time");
+      if (voiceIndex < 0 && quiet > accompaniment::kVoiceQuietShare)
         safeThis->wizardOverlay->setMessage(
             TR("wizard.backing_vocal_sound").replace("{pct}", juce::String(juce::roundToInt(100.0 * quiet))));
+      else if (voiceIndex >= 0 && quiet <= accompaniment::kVoiceQuietShare)
+        safeThis->wizardOverlay->setMessage(
+            TR("wizard.voice_inst_sound")
+                .replace("{n}", juce::String(voiceIndex + 1))
+                .replace("{pct}", juce::String(100.0 * quiet, 1)));
     });
   });
 }

@@ -457,6 +457,8 @@
   "wizard.voice_failed": "Não foi possível carregar a voz principal.",
   "wizard.voice_unsaved": "A voz principal {n} tem edições não salvas; será substituída pela nova gravação ao iniciar.",
   "wizard.backing_vocal_sound": "Este acompanhamento fica quase em silêncio {pct}% do tempo, mais como uma voz. Confira o arquivo.",
+  "wizard.voice_inst_name": "O nome da voz principal {n} parece de um acompanhamento ({file}). Confira o arquivo.",
+  "wizard.voice_inst_sound": "A voz principal {n} fica quase em silêncio só {pct}% do tempo, mais como um acompanhamento. Confira o arquivo.",
   "wizard.backing_vocal_name": "O nome do acompanhamento parece de uma voz ({file}). Confira se escolheu o arquivo certo.",
   "wizard.voice_replaced": "Substituir por {file} (analisado ao iniciar)",
   "wizard.analysing_voice_n": "Analisando a voz principal ({n}/{total})",

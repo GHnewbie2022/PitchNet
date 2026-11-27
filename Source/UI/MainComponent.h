@@ -695,7 +695,7 @@ private:
   std::vector<juce::String> wizardCreatedIds; // leads this wizard added (taken away if never read)
   int wizardLoadsDoneBefore = 0; // read before wizardLoads (a new project's first)
   int wizardVoiceCheck = 0;      // the accompaniment chosen last, its check in the background
-  void wizardCheckBacking(const juce::File &file);
+  void wizardCheckFile(const juce::File &file, int voiceIndex); // -1: the accompaniment
   // Once, when loadAudioFile has shown its project (true) or given up.
   std::function<void(bool)> afterAudioLoaded;
 

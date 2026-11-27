@@ -415,6 +415,8 @@
   "wizard.voice_failed": "주선율 녹음을 불러오지 못했습니다.",
   "wizard.voice_unsaved": "주선율 {n}에 저장하지 않은 수정이 있습니다. 시작하면 새 녹음으로 바뀝니다.",
   "wizard.backing_vocal_sound": "이 반주는 {pct}% 의 시간이 거의 무음이라 보컬에 가깝습니다. 올바른 파일인지 확인하세요.",
+  "wizard.voice_inst_name": "주선율 {n}의 파일 이름이 반주처럼 보입니다({file}). 올바른 파일인지 확인하세요.",
+  "wizard.voice_inst_sound": "주선율 {n}은(는) 거의 무음인 시간이 {pct}% 뿐이라 반주에 가깝습니다. 파일을 확인하세요.",
   "wizard.backing_vocal_name": "반주 파일 이름이 보컬처럼 보입니다({file}). 올바른 파일인지 확인하세요.",
   "wizard.voice_replaced": "{file}(으)로 교체(시작 시 다시 분석)",
   "wizard.analysing_voice_n": "주선율 분석 중 ({n}/{total})",

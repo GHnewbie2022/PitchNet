@@ -24,6 +24,12 @@ int main()
         CHECK(accompaniment::nameSaysVoice(juce::String::fromUTF8(voice)) == (juce::String(voice) != "Backing Vocals Lead"));
     for (const char* band : {"error - Inst", "晚餐歌_伴奏", "song (off vocal)", "Karaoke Lead", "mix v18"})
         CHECK(!accompaniment::nameSaysVoice(juce::String::fromUTF8(band)));
+    // An accompaniment chosen as a lead, by its name (by its sound: quiet
+    // no more than kVoiceQuietShare, below).
+    for (const char* band : {"error - Inst", "少女レイ Inst", "晚餐歌_伴奏", "song (Off Vocal)", "Karaoke ver", "drums backing track"})
+        CHECK(accompaniment::nameSaysAccompaniment(juce::String::fromUTF8(band)));
+    for (const char* voice : {"error - Lead vocal - rei", "Backing Vocals", "error - Harmo Rei", "六等星_合音"})
+        CHECK(!accompaniment::nameSaysAccompaniment(juce::String::fromUTF8(voice)));
     // ... and by its sound: the share of half seconds nearly silent, the
     // silence before and after it left out.
     const double perSecond = 200.0;

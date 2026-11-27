@@ -488,6 +488,8 @@
   "wizard.voice_failed": "The lead vocal could not be loaded.",
   "wizard.voice_unsaved": "Lead vocal {n} has unsaved edits; it will be replaced by the new recording on start.",
   "wizard.backing_vocal_sound": "This instrumental is nearly silent {pct}% of the time, more like a vocal. Check you chose the right file.",
+  "wizard.voice_inst_name": "Lead vocal {n}'s name looks like an instrumental ({file}). Check you chose the right file.",
+  "wizard.voice_inst_sound": "Lead vocal {n} is nearly silent only {pct}% of the time, more like an instrumental. Check the file.",
   "wizard.backing_vocal_name": "The instrumental's name looks like a vocal ({file}). Check you chose the right file.",
   "wizard.voice_replaced": "Replace with {file} (analysed on start)",
   "wizard.analysing_voice_n": "Analysing lead vocal ({n}/{total})",

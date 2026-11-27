@@ -446,6 +446,8 @@
   "wizard.voice_failed": "主旋律錄音沒有載入成功。",
   "wizard.voice_unsaved": "主唱 {n} 有還沒存的修改，開始後會換成新的錄音。",
   "wizard.backing_vocal_sound": "這個伴奏有 {pct}% 的時間幾乎無聲，比較像人聲檔，請確認選對了。",
+  "wizard.voice_inst_name": "主唱 {n} 的檔名看起來像伴奏（{file}），請確認選對了。",
+  "wizard.voice_inst_sound": "主唱 {n} 只有 {pct}% 的時間幾乎無聲，比較像伴奏，請確認選對了。",
   "wizard.backing_vocal_name": "伴奏的檔名看起來像人聲（{file}），請確認選對了。",
   "wizard.voice_replaced": "換成 {file}（開始時重新分析）",
   "wizard.analysing_voice_n": "分析主唱（{n}／{total}）",
