@@ -501,7 +501,6 @@
   "dialog.overwrite": "Перезаписать",
   "dialog.references_missing_title": "Файлы не найдены",
   "dialog.references_missing": "Аудио этих дорожек не найдено на прежнем месте:",
-  "wizard.singer_count": "Сколько певцов",
   "wizard.drop_all": "Перетащите сюда все дорожки — они разберутся сами",
   "wizard.choose_files": "Выбрать файлы…",
   "wizard.lead": "Вокал",
@@ -515,8 +514,8 @@
   "wizard.sorted_singer": "{name}: {parts}",
   "wizard.sorted_unknown": "{n} дорожк(и) без певца: щёлкните имя строки и выберите певца.",
   "wizard.sorted_no_lead": "У {name} пока нет вокала: выберите файл для пустой строки.",
-  "wizard.sorted_more_people": "По именам похоже на {n} певцов ({names}); укажите {n} в «Сколько певцов», чтобы разделить.",
   "wizard.sep": ", ",
   "wizard.sep_major": "; ",
-  "wizard.sorted_no_band": "без аккомпанемента"
+  "wizard.sorted_no_band": "без аккомпанемента",
+  "wizard.new_singer": "Новый певец"
 }

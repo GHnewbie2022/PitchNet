@@ -11,31 +11,36 @@
 
 /**
  * Several files dropped on the wizard's files page at once (the user,
- * 2026-11-27, as other tuning tools do), for a song sung by `singers`
- * people (chosen first, and kept: the user). Each singer may have more
- * than one lead - a melody that overlaps itself is recorded as lead_1 and
- * lead_2, still one person - and harmonies.
+ * 2026-11-27, as other tuning tools do): who sings them is found from the
+ * names alone - the user's artists name every stem with the singer and its
+ * part, but for a song of one singer - and nobody says how many sing (the
+ * user, 2026-11-28: the count changes nothing the project keeps). Each
+ * singer may have more than one lead - a melody that overlaps itself is
+ * recorded as lead_1 and lead_2, still one person - and harmonies.
  *
  *   accompaniment  its name says so, or (its name not a voice's) it is
  *                  quiet no more than accompaniment::kVoiceQuietShare of the
  *                  time, heard over half the song or more; of several, one
  *                  named so, then the fullest - the others are left out;
- *   whose          with 2 singers or more: the words of the file names that
- *                  are not the song's (in every file) and not a part's
- *                  (lead, harmo, L, 2...) - "rei", "Itsuki"; up to `singers`
- *                  of them, the ones in most files first. A file with none
- *                  goes to the one singer still without a name, if there is
- *                  one; else whose it is is not known (the user says, on
- *                  the page). One singer: every voice is theirs;
+ *   whose          the words of the file names that are not the song's (in
+ *                  every voice's name) and not a part's (lead, harmo, L, 2,
+ *                  8vb...) and name someone with a lead: in 2 files or more,
+ *                  one a lead ("rei", "Itsuki"); in 1 named a lead
+ *                  ("Yuzumi lead"); or one word a file, no file naming its
+ *                  part (Rei.wav, Kirali.wav, Yuzumi.wav). Nobody found: every
+ *                  voice is one singer's (a song of one, the voice by sound
+ *                  is no person: the user, 2026-11-28). Someone found: a file
+ *                  naming nobody - or two people - is no one known's (the user
+ *                  says, on the page);
  *   lead/harmony   by the name first (harmo, har, dub, ad lib, 合音 / lead,
  *                  main, 主唱; a harmony's word wins, as in "Lead Dub");
  *                  else by the sound: a lead has stretches of its own, sung
  *                  while no other voice dropped is (kLeadSoloShare of its
  *                  singing or more), a harmony sings along with someone;
- *                  each singer has a lead - the voice of theirs most on its
- *                  own, unless the name says harmony;
- *   order          singer by singer (named first, as the files come), their
- *                  leads then their harmonies; then those of no one known.
+ *                  the one singer of a song nobody is named in has a lead -
+ *                  the voice most on its own, unless the name says harmony;
+ *   order          singer by singer (as the files come), their leads then
+ *                  their harmonies; then those of no one known.
  *
  * What the test songs gave (2026-11-27), in half seconds sung while no
  * other voice was: a lead 22.6-57.0 % of its singing (error's two, 少女レイ,
@@ -73,11 +78,8 @@ struct DropSorted
     std::vector<int> voices;              // indices, in the order the rows take
     std::vector<VoiceRole> roles;         // one a voice
     std::vector<int> singers;             // one a voice: its singer; -1: not known
-    std::vector<juce::String> singerNames; // one a singer; empty: no name found
+    std::vector<juce::String> singerNames; // one a singer (1 or more); empty: nobody named
     std::vector<int> leftOut;             // more files that are accompaniments
-    /** People the names tell apart (each in 2 files or more), when more
-     *  than the singers chosen: the page says so. */
-    std::vector<juce::String> morePeople;
 };
 
 constexpr double kLeadSoloShare = 0.10;
@@ -156,12 +158,13 @@ inline bool partWord(const juce::String& word)
     if (wordIs(word, {"har", "harm", "cho", "bgv", "bv", "dub", "dubs", "dbl", "ad", "lib", "libs", "main", "lv",
                       "vox", "vo", "tk", "left", "right", "outro", "intro", "verse", "bridge", "hook", "pre",
                       "high", "low", "mid", "top", "final", "mix", "edit", "new", "old", "dry", "wet", "raw",
-                      "tuned", "solo", "duet", "part", "ver", "inst", "ah", "ahh", "ooh", "oohs"}))
+                      "tuned", "solo", "duet", "part", "ver", "inst", "ah", "ahh", "ooh", "oohs", "vb", "va", "oct",
+                      "octave", "octaves"}))
         return true;
     if (word.length() >= 2 && (word[0] == 'v' || word[0] == 'V') && word.substring(1).containsOnly("0123456789"))
         return true; // v2, V18
     for (const char* cjk : {"主唱", "主旋律", "合音", "和聲", "和声", "和音", "疊唱", "叠唱", "人聲", "乾音", "伴奏",
-                            "ハモ", "コーラス", "メイン", "リード"})
+                            "八度", "ハモ", "コーラス", "メイン", "リード"})
         if (accompaniment::nameHas(word, cjk))
             return true;
     return false;
@@ -176,13 +179,17 @@ inline bool nameSaysHarmony(const juce::String& fileName)
         if (detail::wordStarts(words[i], {"harmo", "chorus", "double", "adlib"}) ||
             detail::wordIs(words[i], {"har", "harm", "cho", "bgv", "bv", "dub", "dubs", "dbl"}))
             return true;
+        // An octave double: "8vb", "8va" (8, vb), "Oct", "octave".
+        if (detail::wordStarts(words[i], {"octav"}) || detail::wordIs(words[i], {"oct"}) ||
+            (i + 1 < words.size() && words[i] == "8" && detail::wordIs(words[i + 1], {"vb", "va"})))
+            return true;
         // "ad lib", "Ad-Libs"; "backing vocal".
         if (i + 1 < words.size() && detail::wordIs(words[i], {"ad"}) && detail::wordStarts(words[i + 1], {"lib"}))
             return true;
         if (i + 1 < words.size() && detail::wordIs(words[i], {"backing"}) && detail::wordStarts(words[i + 1], {"vocal", "vox"}))
             return true;
     }
-    for (const char* harmony : {"合音", "和聲", "和声", "和音", "疊唱", "叠唱", "ハモ", "コーラス"})
+    for (const char* harmony : {"合音", "和聲", "和声", "和音", "疊唱", "叠唱", "八度", "ハモ", "コーラス"})
         if (accompaniment::nameHas(fileName, harmony))
             return true;
     return false;
@@ -227,9 +234,8 @@ inline double soloShare(const std::vector<DroppedFile>& files, const std::vector
     return heard == 0 ? 0.0 : static_cast<double>(alone) / static_cast<double>(heard);
 }
 
-inline DropSorted sortDropped(const std::vector<DroppedFile>& files, int singers = 1)
+inline DropSorted sortDropped(const std::vector<DroppedFile>& files)
 {
-    singers = std::max(1, singers);
     DropSorted sorted;
     const auto nameOf = [&](int i) { return files[static_cast<size_t>(i)].file.getFileNameWithoutExtension(); };
     // The files in the order of their names (as Finder lists them).
@@ -276,106 +282,7 @@ inline DropSorted sortDropped(const std::vector<DroppedFile>& files, int singers
         sorted.leftOut.assign(bands.begin() + 1, bands.end());
     }
 
-    // Whose: the words that may be people's - in some voices' names, not in
-    // all of them (the song's), no part's.
-    std::map<int, juce::StringArray> candidates; // voice -> its words, lower case
-    std::map<juce::String, std::vector<int>> filesOf;
-    std::map<juce::String, juce::String> written;  // lower case -> as first written
-    std::vector<juce::String> firstSeen;
-    for (const int v : voices)
-    {
-        juce::StringArray own;
-        for (const auto& word : nameWords(nameOf(v)))
-            if (!detail::partWord(word) && !own.contains(word.toLowerCase()))
-                own.add(word.toLowerCase());
-        candidates[v] = own;
-    }
-    for (const int v : voices)
-        for (const auto& word : candidates[v])
-        {
-            bool everywhere = voices.size() >= 2;
-            for (const int other : voices)
-                everywhere = everywhere && candidates[other].contains(word);
-            if (everywhere)
-                continue;
-            if (filesOf.find(word) == filesOf.end())
-            {
-                firstSeen.push_back(word);
-                for (const auto& asWritten : nameWords(nameOf(v)))
-                    if (asWritten.toLowerCase() == word)
-                    {
-                        written[word] = asWritten;
-                        break;
-                    }
-            }
-            filesOf[word].push_back(v);
-        }
-    std::vector<juce::String> people = firstSeen; // most files first, then as they came
-    std::stable_sort(people.begin(), people.end(),
-                     [&](const juce::String& a, const juce::String& b) { return filesOf[a].size() > filesOf[b].size(); });
-
-    sorted.singerNames.assign(static_cast<size_t>(singers), {});
-    std::map<int, int> singerOf; // voice -> singer
-    if (singers == 1)
-    {
-        for (const int v : voices)
-            singerOf[v] = 0;
-    }
-    else
-    {
-        std::vector<juce::String> chosen;
-        std::vector<int> claimed;
-        for (const auto& word : people)
-        {
-            if (static_cast<int>(chosen.size()) == singers)
-                break;
-            const auto& theirs = filesOf[word];
-            const bool shared = std::any_of(theirs.begin(), theirs.end(), [&](int v) {
-                return std::find(claimed.begin(), claimed.end(), v) != claimed.end();
-            });
-            if (shared)
-                continue; // a word of a person already found ("rei" and "lv rei")
-            chosen.push_back(word);
-            claimed.insert(claimed.end(), theirs.begin(), theirs.end());
-        }
-        // In the order the files come.
-        std::stable_sort(chosen.begin(), chosen.end(), [&](const juce::String& a, const juce::String& b) {
-            return std::find(voices.begin(), voices.end(), filesOf[a].front()) <
-                   std::find(voices.begin(), voices.end(), filesOf[b].front());
-        });
-        for (size_t k = 0; k < chosen.size(); ++k)
-            sorted.singerNames[k] = written[chosen[k]];
-        std::vector<int> unknown;
-        for (const int v : voices)
-        {
-            int found = -1, count = 0;
-            for (size_t k = 0; k < chosen.size(); ++k)
-                if (candidates[v].contains(chosen[k]))
-                {
-                    found = static_cast<int>(k);
-                    ++count;
-                }
-            if (count == 1)
-                singerOf[v] = found;
-            else if (count == 0)
-                unknown.push_back(v); // (two people's names: whose is not known)
-        }
-        // One singer left without a name: what no name places is theirs.
-        if (static_cast<int>(chosen.size()) == singers - 1)
-            for (const int v : unknown)
-                singerOf[v] = singers - 1;
-    }
-    // People the names tell apart, beyond those chosen.
-    {
-        std::vector<juce::String> clear;
-        for (const auto& word : people)
-            if (filesOf[word].size() >= 2)
-                clear.push_back(written[word]);
-        if (static_cast<int>(clear.size()) > singers)
-            sorted.morePeople = clear;
-    }
-
-    // Lead or harmony.
+    // Lead or harmony: by the name, else by the sound.
     std::map<int, VoiceRole> roleOf;
     std::map<int, double> solo;
     for (const int v : voices)
@@ -388,16 +295,77 @@ inline DropSorted sortDropped(const std::vector<DroppedFile>& files, int singers
         else
             roleOf[v] = solo[v] >= kLeadSoloShare ? VoiceRole::lead : VoiceRole::harmony;
     }
-    // Each singer a lead: theirs most on its own, unless named a harmony.
-    for (int k = 0; k < singers; ++k)
+
+    // Whose: the words that may be people's - in some voices' names, not in
+    // all of them (the song's), no part's.
+    std::map<int, juce::StringArray> candidates; // voice -> its words, lower case
+    std::map<juce::String, std::vector<int>> filesOf;
+    std::map<juce::String, juce::String> written; // lower case -> as first written
+    std::vector<juce::String> firstSeen;
+    for (const int v : voices)
     {
+        juce::StringArray own;
+        for (const auto& word : nameWords(nameOf(v)))
+            if (!detail::partWord(word) && !own.contains(word.toLowerCase()))
+                own.add(word.toLowerCase());
+        candidates[v] = own;
+    }
+    std::map<int, juce::StringArray> kept; // their words but the song's (every voice's own, not yet kept)
+    for (const int v : voices)
+    {
+        auto& keep = kept[v];
+        for (const auto& word : candidates[v])
+        {
+            bool everywhere = voices.size() >= 2;
+            for (const int other : voices)
+                everywhere = everywhere && candidates[other].contains(word);
+            if (everywhere)
+                continue;
+            keep.add(word);
+            if (filesOf.find(word) == filesOf.end())
+            {
+                firstSeen.push_back(word);
+                for (const auto& asWritten : nameWords(nameOf(v)))
+                    if (asWritten.toLowerCase() == word)
+                    {
+                        written[word] = asWritten;
+                        break;
+                    }
+            }
+            filesOf[word].push_back(v);
+        }
+    }
+    candidates = kept;
+    // One word a file, each another, no file naming its part: each a person.
+    bool namesOnly = voices.size() >= 2;
+    for (const int v : voices)
+        namesOnly = namesOnly && candidates[v].size() == 1 && filesOf[candidates[v][0]].size() == 1 &&
+                    !nameSaysLead(nameOf(v)) && !nameSaysHarmony(nameOf(v));
+    std::vector<juce::String> people;
+    for (const auto& word : firstSeen)
+    {
+        const auto& theirs = filesOf[word];
+        bool lead = false, namedLead = false;
+        for (const int v : theirs)
+        {
+            lead = lead || roleOf[v] == VoiceRole::lead;
+            namedLead = namedLead || nameSaysLead(nameOf(v));
+        }
+        if (namesOnly || (theirs.size() >= 2 && lead) || namedLead)
+            people.push_back(word);
+    }
+
+    std::map<int, int> singerOf; // voice -> singer
+    if (people.empty())
+    {
+        sorted.singerNames = {juce::String()};
+        for (const int v : voices)
+            singerOf[v] = 0;
+        // The one singer has a lead: the voice most on its own, unless named a harmony.
         int best = -1;
         bool hasLead = false;
         for (const int v : voices)
         {
-            const auto it = singerOf.find(v);
-            if (it == singerOf.end() || it->second != k)
-                continue;
             hasLead = hasLead || roleOf[v] == VoiceRole::lead;
             if (!nameSaysHarmony(nameOf(v)) && (best < 0 || solo[v] > solo[best]))
                 best = v;
@@ -405,8 +373,26 @@ inline DropSorted sortDropped(const std::vector<DroppedFile>& files, int singers
         if (!hasLead && best >= 0)
             roleOf[best] = VoiceRole::lead;
     }
+    else
+    {
+        for (const auto& word : people)
+            sorted.singerNames.push_back(written[word]);
+        for (const int v : voices)
+        {
+            int found = -1, count = 0;
+            for (size_t k = 0; k < people.size(); ++k)
+                if (candidates[v].contains(people[k]))
+                {
+                    found = static_cast<int>(k);
+                    ++count;
+                }
+            if (count == 1)
+                singerOf[v] = found; // naming nobody, or two people: not known
+        }
+    }
 
     // Singer by singer, leads then harmonies; then those of no one known.
+    const int singers = static_cast<int>(sorted.singerNames.size());
     for (int k = 0; k <= singers; ++k)
         for (const auto role : {VoiceRole::lead, VoiceRole::harmony})
             for (const int v : voices)

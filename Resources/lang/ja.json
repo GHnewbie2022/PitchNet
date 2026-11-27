@@ -489,7 +489,6 @@
   "dialog.overwrite": "上書き",
   "dialog.references_missing_title": "ファイルが見つかりません",
   "dialog.references_missing": "次のトラックのオーディオが元の場所にありません：",
-  "wizard.singer_count": "何人で歌う",
   "wizard.drop_all": "全トラックをここにドロップすると自動で振り分けます",
   "wizard.choose_files": "ファイルを選択…",
   "wizard.lead": "主旋律",
@@ -503,8 +502,8 @@
   "wizard.sorted_singer": "{name}：{parts}",
   "wizard.sorted_unknown": "{n} 本は誰のか分かりません。行の名前をクリックしてメニューで歌い手を選んでください。",
   "wizard.sorted_no_lead": "{name} に主旋律がまだありません。空いた行でファイルを選んでください。",
-  "wizard.sorted_more_people": "ファイル名からは {n} 人（{names}）のようです。分けるには「何人で歌う」を {n} にしてください。",
   "wizard.sep": "、",
   "wizard.sep_major": "；",
-  "wizard.sorted_no_band": "伴奏なし"
+  "wizard.sorted_no_band": "伴奏なし",
+  "wizard.new_singer": "新しい歌い手"
 }

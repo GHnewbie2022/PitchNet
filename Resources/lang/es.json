@@ -459,7 +459,6 @@
   "dialog.overwrite": "Sobrescribir",
   "dialog.references_missing_title": "Archivos no encontrados",
   "dialog.references_missing": "El audio de estas pistas no está donde estaba:",
-  "wizard.singer_count": "Cantantes",
   "wizard.drop_all": "Suelta aquí todas las pistas y se clasificarán solas",
   "wizard.choose_files": "Elegir archivos…",
   "wizard.lead": "Voz principal",
@@ -473,8 +472,8 @@
   "wizard.sorted_singer": "{name}: {parts}",
   "wizard.sorted_unknown": "{n} pista(s) sin cantante: pulsa el nombre de la fila para elegirlo.",
   "wizard.sorted_no_lead": "{name} aún no tiene voz principal: elige un archivo para la fila vacía.",
-  "wizard.sorted_more_people": "Los nombres sugieren {n} cantantes ({names}); pon Cantantes en {n} para separarlos.",
   "wizard.sep": ", ",
   "wizard.sep_major": "; ",
-  "wizard.sorted_no_band": "sin acompañamiento"
+  "wizard.sorted_no_band": "sin acompañamiento",
+  "wizard.new_singer": "Cantante nuevo"
 }

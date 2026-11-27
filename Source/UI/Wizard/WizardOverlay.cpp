@@ -18,14 +18,13 @@ constexpr int kRowLabelWidth = 124; // "Accompaniment"
 constexpr int kChooseWidth = 92;
 constexpr int kCardsHeight = 104;
 constexpr int kWaitHeight = 90;
-constexpr int kCountWidth = 44;      // the number between − and ＋
-constexpr int kStepWidth = 34;       // − and ＋
 constexpr int kScrollWidth = 8;
 constexpr int kDropHeight = 64;      // the box to drop every track in
 constexpr int kSingerHeight = 28;    // a singer's name above their rows
 constexpr int kIndent = 14;          // a singer's rows, under their name
 // The items of a row's menu.
-constexpr int kMenuLead = 1, kMenuHarmony = 2, kMenuAddLead = 3, kMenuAddHarmony = 4, kMenuRemove = 5;
+constexpr int kMenuLead = 1, kMenuHarmony = 2, kMenuAddLead = 3, kMenuAddHarmony = 4, kMenuRemove = 5,
+              kMenuNewSinger = 6;
 constexpr int kMenuSinger = 100; // + the singer's index
 } // namespace
 
@@ -44,18 +43,6 @@ WizardOverlay::WizardOverlay(wizard::Model& modelToShow) : model(modelToShow)
         };
         addChildComponent(button);
     }
-    fewerVoices.setButtonText(juce::String::fromUTF8("\u2212"));
-    moreVoices.setButtonText("+");
-    fewerVoices.onClick = [this]
-    {
-        if (onSingerCount && model.singerCount() > 1)
-            onSingerCount(model.singerCount() - 1);
-    };
-    moreVoices.onClick = [this]
-    {
-        if (onSingerCount)
-            onSingerCount(model.singerCount() + 1);
-    };
     chooseFiles.onClick = [this]
     {
         if (onChooseFiles)
@@ -104,7 +91,7 @@ WizardOverlay::WizardOverlay(wizard::Model& modelToShow) : model(modelToShow)
     };
     automatic.setEnabled(false); // the rules are not written yet
     keyCheck.setModel(&model);
-    for (auto* child : std::initializer_list<juce::Component*>{&fewerVoices, &moreVoices, &chooseFiles, &voiceScroll,
+    for (auto* child : std::initializer_list<juce::Component*>{&chooseFiles, &voiceScroll,
                                                                &chooseBacking, &cancel, &start, &alignedToggle,
                                                                &referenceBox, &keyCheck, &manual, &automatic})
         addChildComponent(child);
@@ -174,11 +161,11 @@ std::vector<WizardOverlay::Line> WizardOverlay::lines() const
 
 int WizardOverlay::lineHeight(const Line& line) { return line.voice < 0 ? kSingerHeight : kRowHeight; }
 
-int WizardOverlay::hintHeight() const { return asksCount() ? 0 : kHintHeight; }
+int WizardOverlay::hintHeight() const { return takesDrops() ? 0 : kHintHeight; }
 
 int WizardOverlay::filesFixedHeight() const
 {
-    return kPad + kTitleHeight + hintHeight() + kGap + (asksCount() ? kRowHeight + kDropHeight + kGap : 0) +
+    return kPad + kTitleHeight + hintHeight() + kGap + (takesDrops() ? kDropHeight + kGap : 0) +
            kRowHeight + kGap + kMessageHeight + kGap + kFooterHeight + kPad;
 }
 
@@ -224,25 +211,17 @@ juce::Rectangle<int> WizardOverlay::filesTop() const
     return area;
 }
 
-juce::Rectangle<int> WizardOverlay::countRow() const
-{
-    return asksCount() ? filesTop().removeFromTop(kRowHeight) : juce::Rectangle<int>();
-}
 
 juce::Rectangle<int> WizardOverlay::dropBoxBounds() const
 {
-    if (!asksCount())
-        return {};
-    auto area = filesTop();
-    area.removeFromTop(kRowHeight);
-    return area.removeFromTop(kDropHeight);
+    return takesDrops() ? filesTop().removeFromTop(kDropHeight) : juce::Rectangle<int>();
 }
 
 juce::Rectangle<int> WizardOverlay::voicesArea() const
 {
     auto area = filesTop();
-    if (asksCount())
-        area.removeFromTop(kRowHeight + kDropHeight + kGap);
+    if (takesDrops())
+        area.removeFromTop(kDropHeight + kGap);
     return area.removeFromTop(linesHeight());
 }
 
@@ -350,10 +329,7 @@ void WizardOverlay::refresh()
         chooseVoices[row]->setVisible(files && row < linesShown() && all[line].voice >= 0 &&
                                       (!model.existingProject || !model.existingVoiceNames.empty()));
     }
-    fewerVoices.setVisible(files && asksCount());
-    moreVoices.setVisible(files && asksCount());
-    chooseFiles.setVisible(files && asksCount());
-    fewerVoices.setEnabled(model.singerCount() > 1);
+    chooseFiles.setVisible(files && takesDrops());
     const bool scrolling = files && scrolls();
     voiceScroll.setVisible(scrolling);
     if (scrolling)
@@ -427,13 +403,8 @@ void WizardOverlay::resized()
     {
         for (int row = 0; row < kLinesShown; ++row)
             chooseVoices[row]->setBounds(lineBounds(firstLine + row).removeFromRight(kChooseWidth).reduced(0, 4));
-        if (asksCount())
+        if (takesDrops())
         {
-            auto count = countRow();
-            count.removeFromLeft(kRowLabelWidth);
-            fewerVoices.setBounds(count.removeFromLeft(kStepWidth).reduced(0, 4));
-            count.removeFromLeft(kCountWidth);
-            moreVoices.setBounds(count.removeFromLeft(kStepWidth).reduced(0, 4));
             // "Choose files…" in the box, under its words.
             auto box = dropBoxBounds().reduced(0, 10);
             box.removeFromTop(box.getHeight() / 2);
@@ -513,17 +484,8 @@ void WizardOverlay::paint(juce::Graphics& g)
             g.setFont(AppFont::getFont(13.0f));
             g.drawText(name.isEmpty() ? empty : name, well.reduced(10, 0), juce::Justification::centredLeft, true);
         };
-        if (asksCount())
+        if (takesDrops())
         {
-            auto count = countRow();
-            g.setColour(wizardui::kText);
-            g.setFont(AppFont::getFont(14.0f));
-            g.drawFittedText(TR("wizard.singer_count"), count.removeFromLeft(kRowLabelWidth).withTrimmedRight(8),
-                             juce::Justification::centredLeft, 1, 0.8f);
-            count.removeFromLeft(kStepWidth);
-            g.setFont(AppFont::getBoldFont(15.0f));
-            g.drawText(juce::String(model.singerCount()), count.removeFromLeft(kCountWidth),
-                       juce::Justification::centred, false);
             // The box to drop every track in: dashed, lit while files are
             // dragged over the window.
             const auto box = dropBoxBounds().toFloat().reduced(1.0f);
@@ -681,15 +643,6 @@ juce::String WizardOverlay::sortedMessage(const std::vector<wizard::DroppedFile>
     auto said = TR("wizard.sorted").replace("{summary}", summary.joinIntoString(TR("wizard.sep_major")));
     if (unknown > 0)
         after.add(TR("wizard.sorted_unknown").replace("{n}", juce::String(unknown)));
-    if (!sorted.morePeople.empty())
-    {
-        juce::StringArray names;
-        for (const auto& name : sorted.morePeople)
-            names.add(name);
-        after.add(TR("wizard.sorted_more_people")
-                      .replace("{n}", juce::String(static_cast<int>(sorted.morePeople.size())))
-                      .replace("{names}", names.joinIntoString(TR("wizard.sep"))));
-    }
     if (!sorted.leftOut.empty())
     {
         juce::StringArray names;
@@ -746,18 +699,17 @@ juce::PopupMenu WizardOverlay::rowMenu(int index) const
     const bool lead = model.roleOf(index) == wizard::VoiceRole::lead;
     menu.addItem(kMenuLead, TR("wizard.lead"), lead || offered(Kind::lead), lead);
     menu.addItem(kMenuHarmony, TR("wizard.harmony"), !lead || offered(Kind::harmony), !lead);
-    if (model.singerCount() >= 2)
+    // Whose: the singers, and a new one (a song nobody is named in, split).
+    menu.addSeparator();
+    menu.addSectionHeader(TR("wizard.menu_singer"));
+    for (int singer = 0; singer < model.singerCount(); ++singer)
     {
-        menu.addSeparator();
-        menu.addSectionHeader(TR("wizard.menu_singer"));
-        for (int singer = 0; singer < model.singerCount(); ++singer)
-        {
-            const auto& name = model.singerNames[static_cast<size_t>(singer)];
-            menu.addItem(kMenuSinger + singer,
-                         name.isNotEmpty() ? name : TR("wizard.singer_n").replace("{n}", juce::String(singer + 1)),
-                         true, model.singerOf(index) == singer);
-        }
+        const auto& name = model.singerNames[static_cast<size_t>(singer)];
+        menu.addItem(kMenuSinger + singer,
+                     name.isNotEmpty() ? name : TR("wizard.singer_n").replace("{n}", juce::String(singer + 1)), true,
+                     model.singerOf(index) == singer);
     }
+    menu.addItem(kMenuNewSinger, TR("wizard.new_singer"), offered(Kind::newSinger));
     menu.addSeparator();
     menu.addItem(kMenuAddLead, TR("wizard.add_lead"), offered(Kind::addLead));
     menu.addItem(kMenuAddHarmony, TR("wizard.add_harmony"), offered(Kind::addHarmony));
@@ -775,6 +727,7 @@ std::optional<WizardOverlay::RowChoice> WizardOverlay::choiceForMenuItem(int ite
     case kMenuAddLead: return RowChoice{Kind::addLead, -1};
     case kMenuAddHarmony: return RowChoice{Kind::addHarmony, -1};
     case kMenuRemove: return RowChoice{Kind::remove, -1};
+    case kMenuNewSinger: return RowChoice{Kind::newSinger, -1};
     default: break;
     }
     if (itemId >= kMenuSinger)
@@ -798,7 +751,7 @@ void WizardOverlay::showRowMenu(int index)
 
 void WizardOverlay::setDragOver(bool over)
 {
-    over = over && model.page == wizard::Page::files && asksCount();
+    over = over && model.page == wizard::Page::files && takesDrops();
     if (over == dragOver)
         return;
     dragOver = over;

@@ -4822,11 +4822,10 @@ int main(int argc, char **argv)
   // song's own answer, found by the calls the App makes; with "-" it is one
   // stretch, C before G. --at: the playhead; --add: a change of key added
   // there by hand; --mode <stretch> <mode number>: that stretch read in the
-  // mode (11: mixolydian). --voices <n>: n singers (files-ready: n files
-  // chosen, a singer each; files: n singers, none chosen; files-project: n
-  // leads named); --drop <file>...: on `files`, those files read and sorted
-  // for the singers as a drop is (wizard::measure, sortDropped), the line
-  // said under them too; --drag: the box lit as when files are dragged over;
+  // mode (11: mixolydian). --voices <n>: n rows of leads (files-ready: n
+  // files chosen; files: none chosen; files-project: n leads named);
+  // --drop <file>...: on `files`, those files read and sorted as a drop is
+  // (wizard::measure, sortDropped), the line said under them too; --drag: the box lit as when files are dragged over;
   // --scroll <first>: the list scrolled to that line.
   if (argc >= 5 && juce::String::fromUTF8(argv[3]) == "--wizard-shot")
   {
@@ -4898,13 +4897,14 @@ int main(int argc, char **argv)
     };
     if (page == "files")
     {
-      model.setSingerCount(voices);
+      for (int i = 1; i < voices; ++i)
+        model.applyRowChoice(0, {wizard::Model::RowChoice::Kind::addLead});
       if (!drop.isEmpty())
       {
         std::vector<wizard::DroppedFile> measured;
         for (const auto &file : drop)
           measured.push_back(wizard::measure(file));
-        const auto sorted = wizard::sortDropped(measured, model.singerCount());
+        const auto sorted = wizard::sortDropped(measured);
         model.takeSorted(measured, sorted);
         overlay.setMessage(WizardOverlay::sortedMessage(measured, sorted));
         for (size_t n = 0; n < sorted.voices.size(); ++n)
@@ -4919,7 +4919,8 @@ int main(int argc, char **argv)
     }
     if (page == "files-ready")
     {
-      model.setSingerCount(voices);
+      for (int i = 1; i < voices; ++i)
+        model.applyRowChoice(0, {wizard::Model::RowChoice::Kind::addLead});
       for (int i = 0; i < voices; ++i)
         model.setVoice(i, voiceFile(i));
       model.setBacking(backing);

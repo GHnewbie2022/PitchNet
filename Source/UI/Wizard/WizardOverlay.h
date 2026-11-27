@@ -14,10 +14,11 @@
  * The wizard's window (spec section 15): an overlay in the main window, a
  * page for each step of wizard::Model.
  *
- *   files      a new project: how many sing (− and ＋), a box to drop every
- *              track in (sorted: DropSort.h), then the singers' rows - each
- *              singer's name, their leads and harmonies, a row's name a menu
- *              (lead or harmony, whose, another row, none) - an open
+ *   files      a new project: a box to drop every track in (sorted:
+ *              DropSort.h - who sings them from their names), then the
+ *              singers' rows - each singer's name, their leads and
+ *              harmonies, a row's name a menu (lead or harmony, whose, a new
+ *              singer, another row, none) - an open
  *              project: its leads. A recording for each row and the
  *              accompaniment, each with a button to choose it (or dropped
  *              on its row) - lines that do not fit scroll - and the
@@ -49,7 +50,6 @@ public:
 
     // The files page.
     std::function<void(int)> onChooseVoice;  // the row's (the voice's) index
-    std::function<void(int)> onSingerCount;  // − or ＋: the count asked for
     std::function<void()> onChooseFiles;     // the box's "Choose files…"
     /** A row's menu: what was chosen for the row (its voice's index). */
     std::function<void(int, RowChoice)> onRowChoice;
@@ -98,8 +98,6 @@ public:
     // For tests and screenshots.
     /** The "Choose…" of lead `index` (shown when its row is). */
     juce::Button& chooseVoiceButton(int index = 0);
-    juce::Button& fewerVoicesButton() { return fewerVoices; }
-    juce::Button& moreVoicesButton() { return moreVoices; }
     juce::Button& chooseFilesButton() { return chooseFiles; }
     juce::ScrollBar& voiceScrollBar() { return voiceScroll; }
     /** The first line shown; scrolled to `first` (held to the lines). */
@@ -147,12 +145,11 @@ private:
     int linesShown() const;       // from firstLine, whole
     int maxFirstLine() const;
     bool scrolls() const { return maxFirstLine() > 0; }
-    bool asksCount() const { return !model.existingProject; }
+    bool takesDrops() const { return !model.existingProject; } // the box to drop every track in
     /** A singer's name above their rows: two or more singers, or rows of no
      *  one known. */
     bool namesSingers() const;
     juce::Rectangle<int> filesTop() const; // below the title and the hint
-    juce::Rectangle<int> countRow() const;
     juce::Rectangle<int> voicesArea() const;
     juce::Rectangle<int> lineBounds(int line) const; // empty when scrolled away
     juce::Rectangle<int> voiceRow(int index) const;
@@ -168,7 +165,7 @@ private:
     bool dragOver = false;
 
     juce::OwnedArray<wizardui::PillButton> chooseVoices; // kLinesShown: for the lines shown
-    wizardui::PillButton fewerVoices, moreVoices, chooseFiles;
+    wizardui::PillButton chooseFiles;
     juce::ScrollBar voiceScroll{true};
     wizardui::PillButton chooseBacking, cancel, start{true};
     StyledToggleButton alignedToggle;

@@ -501,7 +501,6 @@
   "dialog.overwrite": "Substituir",
   "dialog.references_missing_title": "Arquivos não encontrados",
   "dialog.references_missing": "O áudio destas faixas não está onde estava:",
-  "wizard.singer_count": "Cantores",
   "wizard.drop_all": "Solte todas as faixas aqui para classificá-las automaticamente",
   "wizard.choose_files": "Escolher arquivos…",
   "wizard.lead": "Voz principal",
@@ -515,8 +514,8 @@
   "wizard.sorted_singer": "{name}: {parts}",
   "wizard.sorted_unknown": "{n} faixa(s) sem cantor: clique no nome da linha para escolher.",
   "wizard.sorted_no_lead": "{name} ainda não tem voz principal: escolha um arquivo para a linha vazia.",
-  "wizard.sorted_more_people": "Os nomes sugerem {n} cantores ({names}); defina Cantores como {n} para separá-los.",
   "wizard.sep": ", ",
   "wizard.sep_major": "; ",
-  "wizard.sorted_no_band": "sem acompanhamento"
+  "wizard.sorted_no_band": "sem acompanhamento",
+  "wizard.new_singer": "Novo cantor"
 }

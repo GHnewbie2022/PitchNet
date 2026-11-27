@@ -88,64 +88,48 @@ void aNewProjectNeedsBothFilesAndTheTick()
     CHECK(!model.canAnalyse());
 }
 
-// 29b. Several singers (the user, 2026-11-27: the count is of people, each
-// with leads and harmonies): a singer a row to begin with; one less moves
-// its recordings to the last singer left; every row needs its own file,
-// none twice, none the accompaniment's.
+// 29b. Several singers (the user, 2026-11-28: nobody says how many - the
+// files' names do; a row's menu moves it to another singer or a new one).
+// Every row needs its own file, none twice, none the accompaniment's.
 void severalLeads()
 {
     using Kind = wizard::Model::RowChoice::Kind;
     auto model = wizard::Model::fresh();
     CHECK(model.voiceCount() == 1 && model.singerCount() == 1 && model.firstVoiceMissing() == 0);
     const auto a = juce::File("/tmp/a.wav"), b = juce::File("/tmp/b.wav"), c = juce::File("/tmp/c.wav");
-    model.setSingerCount(3);
-    CHECK(model.voiceCount() == 3 && model.singerOf(0) == 0 && model.singerOf(1) == 1 && model.singerOf(2) == 2);
+    // Rows by hand: a lead more, a harmony.
+    CHECK(model.applyRowChoice(0, {Kind::addLead}) && model.applyRowChoice(0, {Kind::addHarmony}));
+    CHECK(model.voiceCount() == 3 && model.roleOf(1) == wizard::VoiceRole::lead &&
+          model.roleOf(2) == wizard::VoiceRole::harmony && model.numberInRole(1) == 2 && model.countInRole(0) == 2);
     model.setVoice(0, a);
     model.setVoice(1, b);
-    model.setVoice(2, c);
-    model.setSingerCount(2); // the third's recording goes to the second
-    CHECK(model.singerCount() == 2 && model.voiceCount() == 3 && model.voices[2] == c && model.singerOf(2) == 1);
-    CHECK(model.roleOf(2) == wizard::VoiceRole::lead && model.numberInRole(2) == 2 && model.countInRole(2) == 2);
-    model.setSingerCount(0); // never fewer than 1
-    CHECK(model.singerCount() == 1 && model.voiceCount() == 3 && model.singerOf(1) == 0);
-    model.setSingerCount(2); // a singer more: an empty lead row
-    CHECK(model.voiceCount() == 4 && model.voices[3] == juce::File{} && model.singerOf(3) == 1 &&
-          model.firstVoiceMissing() == 3);
     model.setVoice(5, c); // no such row
     model.setBacking(backingFile);
     model.aligned = true;
-    CHECK(!model.canAnalyse()); // the second singer's row has none
-    model.setVoice(3, b);
+    CHECK(!model.canAnalyse()); // the harmony's row has none
+    model.setVoice(2, b);
     CHECK(model.voicesClash() && !model.canAnalyse()); // b twice
-    model.setVoice(3, backingFile);
+    model.setVoice(2, backingFile);
     CHECK(model.voicesClash() && !model.canAnalyse()); // the accompaniment's
-    model.setVoice(3, juce::File("/tmp/d.wav"));
+    model.setVoice(2, c);
     CHECK(!model.voicesClash() && model.firstVoiceMissing() < 0 && model.canAnalyse());
-    model.aligned = false;
-    CHECK(!model.canAnalyse());
 
     // A row's menu (the user, 2026-11-27: a menu, not a switch).
-    model.aligned = true;
-    CHECK(!model.canChoose(3, {Kind::harmony})); // the second singer's only lead
-    CHECK(!model.applyRowChoice(3, {Kind::harmony}) && model.roleOf(3) == wizard::VoiceRole::lead);
-    CHECK(model.canChoose(2, {Kind::harmony}) && model.applyRowChoice(2, {Kind::harmony}));
-    CHECK(model.roleOf(2) == wizard::VoiceRole::harmony && model.voices[2] == c); // after singer 1's leads
-    CHECK(model.applyRowChoice(2, {Kind::singer, 1}));
-    CHECK(model.voices[3] == c && model.singerOf(3) == 1 && model.roleOf(3) == wizard::VoiceRole::harmony);
-    CHECK(!model.canChoose(0, {Kind::singer, 0}) && !model.canChoose(0, {Kind::singer, 2}));
-    CHECK(model.applyRowChoice(0, {Kind::addHarmony}));
-    CHECK(model.voiceCount() == 5 && model.voices[2] == juce::File{} && model.singerOf(2) == 0 &&
-          model.roleOf(2) == wizard::VoiceRole::harmony && !model.canAnalyse());
-    CHECK(model.applyRowChoice(2, {Kind::remove}) && model.voiceCount() == 4 && model.canAnalyse());
-    CHECK(model.canChoose(0, {Kind::remove})); // singer 1 keeps b
-    model.setSingerCount(1);
-    CHECK(model.voiceCount() == 4 && model.rowsOfSinger(0) == 4);
-    while (model.voiceCount() > 1)
-        CHECK(model.applyRowChoice(model.voiceCount() - 1, {Kind::remove}));
+    CHECK(!model.canChoose(0, {Kind::singer, 0}) && !model.canChoose(0, {Kind::singer, 1}));
+    CHECK(model.canChoose(1, {Kind::newSinger}) && model.applyRowChoice(1, {Kind::newSinger}));
+    CHECK(model.singerCount() == 2 && model.singerNames[1].isEmpty());
+    CHECK(model.voices[2] == b && model.singerOf(2) == 1); // after the first singer's rows
+    CHECK(!model.canChoose(2, {Kind::newSinger})); // its singer's only row
+    CHECK(!model.canChoose(2, {Kind::harmony}));   // its singer's only lead
+    CHECK(model.applyRowChoice(1, {Kind::singer, 1})); // the harmony to the second singer
+    CHECK(model.voices[2] == c && model.singerOf(2) == 1 && model.roleOf(2) == wizard::VoiceRole::harmony);
+    CHECK(model.applyRowChoice(0, {Kind::singer, 1})); // the first singer's last row: no first singer left
+    CHECK(model.singerCount() == 1 && model.rowsOfSinger(0) == 3);
+    CHECK(model.applyRowChoice(2, {Kind::remove}) && model.voiceCount() == 2);
+    CHECK(model.applyRowChoice(1, {Kind::remove}) && model.voiceCount() == 1);
     CHECK(!model.canChoose(0, {Kind::remove})); // the page keeps a row
 
-    // Files dropped, sorted for the singers: the rows, roles and singers, the
-    // accompaniment; a new count sorts them again - until a hand changes one.
+    // Files dropped, sorted: the singers the names give, their rows, the accompaniment.
     {
         auto dropped = wizard::Model::fresh();
         const auto heard = [](std::initializer_list<int> on)
@@ -160,33 +144,23 @@ void severalLeads()
             {juce::File("/s/song - Inst.wav"), 0.0, true, heard({0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13})},
             {juce::File("/s/song - Lead - Itsuki.wav"), 0.4, true, heard({6, 7, 8, 9, 12, 13})},
             {juce::File("/s/song - Lead - Rei.wav"), 0.3, true, heard({0, 1, 2, 3, 4, 12, 13})}};
-        dropped.setSingerCount(2);
-        dropped.takeSorted(files, wizard::sortDropped(files, 2));
+        dropped.takeSorted(files, wizard::sortDropped(files));
         CHECK(dropped.voiceCount() == 3 && dropped.singerCount() == 2);
         CHECK(dropped.singerNames[0] == "Rei" && dropped.singerNames[1] == "Itsuki");
         CHECK(dropped.voices[0] == files[3].file && dropped.roleOf(0) == wizard::VoiceRole::lead && dropped.singerOf(0) == 0);
         CHECK(dropped.voices[1] == files[0].file && dropped.roleOf(1) == wizard::VoiceRole::harmony && dropped.singerOf(1) == 0);
         CHECK(dropped.voices[2] == files[2].file && dropped.singerOf(2) == 1);
         CHECK(dropped.backing == files[1].file && !dropped.aligned);
-        dropped.setSingerCount(1); // sorted again: one singer's
-        CHECK(dropped.singerCount() == 1 && dropped.voiceCount() == 3 && dropped.roleOf(1) == wizard::VoiceRole::lead &&
-              dropped.roleOf(2) == wizard::VoiceRole::harmony && !dropped.hasUnplaced());
-        dropped.setSingerCount(3); // a third no file names: an empty lead row
-        CHECK(dropped.singerCount() == 3 && dropped.voiceCount() == 4 && dropped.voices[3] == juce::File{} &&
-              dropped.singerOf(3) == 2);
-        dropped.setSingerCount(2);
-        CHECK(dropped.voiceCount() == 3);
-        CHECK(dropped.applyRowChoice(1, {Kind::lead})); // by hand: the drop is let go
-        CHECK(dropped.dropped.empty());
-        dropped.setSingerCount(1);
-        CHECK(dropped.voiceCount() == 3 && dropped.roleOf(1) == wizard::VoiceRole::lead && dropped.roleOf(0) == wizard::VoiceRole::lead);
-        // A recording chosen by hand, or an accompaniment, lets it go too.
-        dropped.takeSorted(files, wizard::sortDropped(files, 1));
-        dropped.setVoice(0, a);
-        CHECK(dropped.dropped.empty());
-        dropped.takeSorted(files, wizard::sortDropped(files, 1));
-        dropped.chooseBacking(c);
-        CHECK(dropped.dropped.empty() && dropped.backing == c);
+        // A singer the names give without a lead of theirs gets an empty
+        // lead row to fill.
+        wizard::DropSorted noLead;
+        noLead.voices = {0};
+        noLead.roles = {wizard::VoiceRole::harmony};
+        noLead.singers = {0};
+        noLead.singerNames = {"Rei"};
+        dropped.takeSorted(files, noLead);
+        CHECK(dropped.voiceCount() == 2 && dropped.voices[0] == juce::File{} &&
+              dropped.roleOf(0) == wizard::VoiceRole::lead && dropped.firstVoiceMissing() == 0);
     }
 
     // An open project's leads given another recording (the user,

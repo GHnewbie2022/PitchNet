@@ -701,7 +701,6 @@ private:
   int wizardVoiceCheck = 0;      // the accompaniment chosen last, its check in the background
   void wizardCheckFile(const juce::File &file, int voiceIndex); // -1: the accompaniment
   void wizardTakeFiles(const juce::Array<juce::File> &files); // several dropped: sorted
-  void wizardSingerCount(int count);
   void wizardRowChoice(int index, wizard::Model::RowChoice choice);
   void wizardChooseFiles();
   // Once, when loadAudioFile has shown its project (true) or given up.

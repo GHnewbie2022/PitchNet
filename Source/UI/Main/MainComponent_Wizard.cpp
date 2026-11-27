@@ -68,7 +68,7 @@ void MainComponent::showWelcome() {
 }
 
 // The wizard's widest and tallest card (the key check with 3 stretches shown).
-static const juce::Point<int> kWizardCardSize{660, 600}; // the files page at its highest (WizardOverlay)
+static const juce::Point<int> kWizardCardSize{660, 562}; // the files page at its highest (WizardOverlay)
 
 void MainComponent::layOutStartScreen(juce::Component &overlay, juce::Point<int> cardSize) {
   // The cards are drawn 1.3 times their own size whatever the window is, so
@@ -116,7 +116,6 @@ void MainComponent::showWizard(bool fromWelcome) {
     addChildComponent(*wizardOverlay);
     wizardOverlay->onChooseVoice = [this](int index) { wizardChooseFile(index); };
     wizardOverlay->onChooseBacking = [this] { wizardChooseFile(-1); };
-    wizardOverlay->onSingerCount = [this](int count) { wizardSingerCount(count); };
     wizardOverlay->onChooseFiles = [this] { wizardChooseFiles(); };
     wizardOverlay->onRowChoice = [this](int index, wizard::Model::RowChoice choice) {
       wizardRowChoice(index, choice);
@@ -350,7 +349,7 @@ void MainComponent::wizardTakeFiles(const juce::Array<juce::File> &files) {
           safeThis->wizardModel.page != wizard::Page::files || safeThis->wizardModel.existingProject)
         return;
       auto &model = safeThis->wizardModel;
-      const auto sorted = wizard::sortDropped(measured, model.singerCount());
+      const auto sorted = wizard::sortDropped(measured);
       for (size_t n = 0; n < sorted.voices.size(); ++n) {
         const auto &file = measured[static_cast<size_t>(sorted.voices[n])];
         LOG("wizard: dropped " + file.file.getFileName() + " quiet " + juce::String(100.0 * file.quiet, 1) +
@@ -366,23 +365,7 @@ void MainComponent::wizardTakeFiles(const juce::Array<juce::File> &files) {
   });
 }
 
-// − or ＋ on the files page: rows from a drop are sorted again for the
-// singers (the files are not read again); others are added to or moved.
-void MainComponent::wizardSingerCount(int count) {
-  if (wizardOverlay == nullptr)
-    return;
-  wizardModel.setSingerCount(count);
-  juce::String said;
-  if (!wizardModel.dropped.empty())
-    said = WizardOverlay::sortedMessage(wizardModel.dropped,
-                                        wizard::sortDropped(wizardModel.dropped, wizardModel.singerCount()));
-  if (wizardModel.voicesClash())
-    said = TR("wizard.same_file");
-  wizardOverlay->setMessage(said);
-  wizardOverlay->refresh();
-}
-
-// A row's menu: lead or harmony, whose, another row, none.
+// A row's menu: lead or harmony, whose (a new singer), another row, none.
 void MainComponent::wizardRowChoice(int index, wizard::Model::RowChoice choice) {
   if (wizardOverlay == nullptr || !wizardModel.applyRowChoice(index, choice))
     return;
@@ -967,12 +950,10 @@ void MainComponent::runWizardScript() {
   const int number = line.fromFirstOccurrenceOf(" ", false, false).getIntValue();
   LOG("wizard script: " + line);
   auto &overlay = *wizardOverlay;
-  if (word == "count" && overlay.onSingerCount)
-    overlay.onSingerCount(number);
-  else if (word == "choosefiles" && overlay.onChooseFiles)
+  if (word == "choosefiles" && overlay.onChooseFiles)
     overlay.onChooseFiles();
   else if (word == "row" && overlay.onRowChoice) {
-    // "row <n> lead|harmony|addlead|addharmony|remove|singer <k>" (1-based):
+    // "row <n> lead|harmony|addlead|addharmony|remove|newsinger|singer <k>" (1-based):
     // what the row's menu would choose.
     const auto words = juce::StringArray::fromTokens(line, " ", "");
     using Kind = wizard::Model::RowChoice::Kind;
@@ -982,6 +963,7 @@ void MainComponent::runWizardScript() {
                                     : what == "addharmony" ? Kind::addHarmony
                                     : what == "remove" ? Kind::remove
                                     : what == "singer" ? Kind::singer
+                                    : what == "newsinger" ? Kind::newSinger
                                                        : Kind::lead,
                                     words[3].getIntValue() - 1};
     wizardRowChoice(number - 1, choice);

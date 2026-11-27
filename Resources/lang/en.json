@@ -532,7 +532,6 @@
   "dialog.overwrite": "Overwrite",
   "dialog.references_missing_title": "Files not found",
   "dialog.references_missing": "The audio of these tracks is not where it was:",
-  "wizard.singer_count": "How many singers",
   "wizard.drop_all": "Drop all the tracks here to sort them automatically",
   "wizard.choose_files": "Choose files…",
   "wizard.lead": "Lead",
@@ -546,8 +545,8 @@
   "wizard.sorted_singer": "{name}: {parts}",
   "wizard.sorted_unknown": "{n} track(s) could not be placed: click a row's name to choose the singer.",
   "wizard.sorted_no_lead": "{name} has no lead yet: choose a file for the empty row.",
-  "wizard.sorted_more_people": "The names suggest {n} singers ({names}); set How many singers to {n} to split them.",
   "wizard.sep": ", ",
   "wizard.sep_major": "; ",
-  "wizard.sorted_no_band": "no instrumental"
+  "wizard.sorted_no_band": "no instrumental",
+  "wizard.new_singer": "New singer"
 }

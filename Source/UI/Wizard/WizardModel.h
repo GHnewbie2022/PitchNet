@@ -106,13 +106,11 @@ public:
     std::vector<VoiceRole> roles{VoiceRole::lead};
     /** Each one's singer, an index into singerNames; -1: not known. */
     std::vector<int> singers{0};
-    /** The people who sing the song (the user's count, 2026-11-27: people,
-     *  each with as many leads and harmonies as they have), by the name the
-     *  files gave (empty: none). */
+    /** The people who sing the song, each with as many leads and harmonies
+     *  as they have, by the name the files gave (empty: none - a song nobody
+     *  is named in, or a singer made on the page). Nobody says how many:
+     *  the files do (the user, 2026-11-28). */
     std::vector<juce::String> singerNames{juce::String()};
-    /** The files of the last drop, while nothing was changed by hand since:
-     *  a new count sorts them again. */
-    std::vector<DroppedFile> dropped;
     /** The open project's leads (those with something in them), by name. */
     std::vector<juce::String> existingVoiceNames;
     /** A recording chosen for one of them, to be analysed into it in place
@@ -178,31 +176,6 @@ public:
     int voiceCount() const { return static_cast<int>(voices.size()); }
     int singerCount() const { return static_cast<int>(singerNames.size()); }
 
-    /** The song is sung by `count` people (1 or more). Rows from a drop not
-     *  changed by hand since are sorted again for them; otherwise a singer
-     *  more has an empty lead row, and the recordings of one less go to the
-     *  last singer left (their empty rows go). */
-    void setSingerCount(int count)
-    {
-        count = std::max(1, count);
-        if (!dropped.empty())
-        {
-            const auto files = dropped;
-            takeSorted(files, sortDropped(files, count));
-            return;
-        }
-        singerNames.resize(static_cast<size_t>(count));
-        for (size_t i = voices.size(); i-- > 0;)
-            if (singers[i] >= count)
-            {
-                if (voices[i] == juce::File{})
-                    eraseRow(i);
-                else
-                    singers[i] = count - 1;
-            }
-        settle();
-    }
-
     VoiceRole roleOf(int index) const
     {
         return index >= 0 && index < static_cast<int>(roles.size()) ? roles[static_cast<size_t>(index)]
@@ -238,7 +211,7 @@ public:
     /** What a row's menu offers (its name, pressed: the user, 2026-11-27). */
     struct RowChoice
     {
-        enum class Kind { lead, harmony, singer, addLead, addHarmony, remove };
+        enum class Kind { lead, harmony, singer, newSinger, addLead, addHarmony, remove };
         Kind kind = Kind::lead;
         int singer = -1; // Kind::singer: the one it goes to
     };
@@ -258,18 +231,20 @@ public:
                    (singer < 0 || countInRole(index) > 1);
         case RowChoice::Kind::singer:
             return choice.singer >= 0 && choice.singer < singerCount() && choice.singer != singer;
+        case RowChoice::Kind::newSinger:
+            // Not a singer's only row: that would be the same singer again.
+            return singer < 0 || rowsOfSinger(singer) > 1;
         case RowChoice::Kind::addLead:
         case RowChoice::Kind::addHarmony:
             return singer >= 0;
         case RowChoice::Kind::remove:
-            // A singer keeps a row; the page keeps one.
-            return voiceCount() > 1 && (singer < 0 || rowsOfSinger(singer) > 1);
+            return voiceCount() > 1; // the page keeps a row
         }
         return false;
     }
 
-    /** Done by hand: the last drop is let go (a new count no longer sorts it
-     *  again). False, and nothing changes, when it is not on offer. */
+    /** False, and nothing changes, when it is not on offer. A singer left
+     *  with no row is no longer one. */
     bool applyRowChoice(int index, RowChoice choice)
     {
         if (!canChoose(index, choice))
@@ -280,6 +255,10 @@ public:
         case RowChoice::Kind::lead: roles[i] = VoiceRole::lead; break;
         case RowChoice::Kind::harmony: roles[i] = VoiceRole::harmony; break;
         case RowChoice::Kind::singer: singers[i] = choice.singer; break;
+        case RowChoice::Kind::newSinger:
+            singerNames.push_back({});
+            singers[i] = singerCount() - 1;
+            break;
         case RowChoice::Kind::addLead:
         case RowChoice::Kind::addHarmony:
             voices.push_back({});
@@ -288,18 +267,15 @@ public:
             break;
         case RowChoice::Kind::remove: eraseRow(i); break;
         }
-        dropped.clear();
         settle();
         return true;
     }
 
-    /** Several files dropped at once, sorted (DropSort.h) for the singers
-     *  `sorted` was made for: the rows are theirs, and the accompaniment
-     *  (none: as it was). A singer with no lead among them is given an empty
-     *  lead row to fill. */
+    /** Several files dropped at once, sorted (DropSort.h): the rows are
+     *  theirs, and the accompaniment (none: as it was). A singer with no
+     *  lead among them is given an empty lead row to fill. */
     void takeSorted(const std::vector<DroppedFile>& files, const DropSorted& sorted)
     {
-        dropped = files;
         singerNames = sorted.singerNames;
         if (singerNames.empty())
             singerNames.resize(1);
@@ -331,20 +307,13 @@ public:
 
     /** The accompaniment chosen by hand (its row's "Choose…", a file dropped
      *  on it). */
-    void chooseBacking(const juce::File& file)
-    {
-        dropped.clear();
-        setBacking(file);
-    }
+    void chooseBacking(const juce::File& file) { setBacking(file); }
 
     /** A row's recording chosen by hand. */
     void setVoice(int index, const juce::File& file)
     {
         if (index >= 0 && index < voiceCount())
-        {
             voices[static_cast<size_t>(index)] = file;
-            dropped.clear();
-        }
     }
 
     /** Two leads given the same file, or one the accompaniment's (a new
@@ -657,19 +626,28 @@ private:
     }
 
     /** The rows in their order (singer by singer, leads first; those of no
-     *  one known last), every singer with a row (an empty lead), one
-     *  singer's song with no one unknown. */
+     *  one known last). A singer with no row left is no longer one (one
+     *  singer always is); a song whose one singer has no name has no one
+     *  unknown; the page keeps a row. */
     void settle()
     {
-        if (singerCount() == 1)
-            std::fill(singers.begin(), singers.end(), 0);
-        for (int k = 0; k < singerCount(); ++k)
+        for (int k = singerCount() - 1; k >= 0 && singerCount() > 1; --k)
             if (rowsOfSinger(k) == 0)
             {
-                voices.push_back({});
-                roles.push_back(VoiceRole::lead);
-                singers.push_back(k);
+                singerNames.erase(singerNames.begin() + k);
+                for (auto& singer : singers)
+                    singer -= singer > k ? 1 : 0;
             }
+        if (singerNames.empty())
+            singerNames.push_back({});
+        if (singerCount() == 1 && singerNames[0].isEmpty())
+            std::fill(singers.begin(), singers.end(), 0);
+        if (voices.empty())
+        {
+            voices.push_back({});
+            roles.push_back(VoiceRole::lead);
+            singers.push_back(0);
+        }
         std::vector<size_t> order(voices.size());
         for (size_t i = 0; i < order.size(); ++i)
             order[i] = i;

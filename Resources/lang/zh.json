@@ -490,7 +490,6 @@
   "dialog.overwrite": "覆盖",
   "dialog.references_missing_title": "找不到文件",
   "dialog.references_missing": "下列轨道的音频文件不在原来的位置：",
-  "wizard.singer_count": "几人唱",
   "wizard.drop_all": "把所有音轨拖进来，会自动分类",
   "wizard.choose_files": "选择文件…",
   "wizard.lead": "主唱",
@@ -504,8 +503,8 @@
   "wizard.sorted_singer": "{name}：{parts}",
   "wizard.sorted_unknown": "{n} 条看不出是谁的，请点行名从菜单指定歌手。",
   "wizard.sorted_no_lead": "{name} 还没有主唱，请在空的那一行选文件。",
-  "wizard.sorted_more_people": "文件名看起来有 {n} 个人（{names}），要分开的话把“几人唱”改成 {n}。",
   "wizard.sep": "、",
   "wizard.sep_major": "；",
-  "wizard.sorted_no_band": "没有伴奏"
+  "wizard.sorted_no_band": "没有伴奏",
+  "wizard.new_singer": "新的歌手"
 }
