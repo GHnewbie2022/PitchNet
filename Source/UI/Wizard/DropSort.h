@@ -27,7 +27,11 @@
  *                  8vb...) and name someone with a lead: in 2 files or more,
  *                  one a lead ("rei", "Itsuki"); in 1 named a lead
  *                  ("Yuzumi lead"); or one word a file, no file naming its
- *                  part (Rei.wav, Kirali.wav, Yuzumi.wav). Nobody found: every
+ *                  part (Rei.wav, Kirali.wav, Yuzumi.wav). Words always in
+ *                  the same files are one name ("Mizuki Itsuki"); a word in
+ *                  another person's files and more is nobody's (a title not
+ *                  in every name - a file of another song among them - or a
+ *                  group's). Nobody found: every
  *                  voice is one singer's (a song of one, the voice by sound
  *                  is no person: the user, 2026-11-28). Someone found: a file
  *                  naming nobody - or two people - is no one known's (the user
@@ -342,22 +346,50 @@ inline DropSorted sortDropped(const std::vector<DroppedFile>& files)
     for (const int v : voices)
         namesOnly = namesOnly && candidates[v].size() == 1 && filesOf[candidates[v][0]].size() == 1 &&
                     !nameSaysLead(nameOf(v)) && !nameSaysHarmony(nameOf(v));
-    std::vector<juce::String> people;
+    // Words always together - in the same files - are one name ("Mizuki
+    // Itsuki"), written as in the first file.
+    struct Person
+    {
+        juce::String name;
+        std::vector<int> files;
+    };
+    std::vector<Person> merged;
     for (const auto& word : firstSeen)
     {
         const auto& theirs = filesOf[word];
+        const auto same = std::find_if(merged.begin(), merged.end(), [&](const Person& p) { return p.files == theirs; });
+        if (same != merged.end())
+            same->name << " " << written[word];
+        else
+            merged.push_back({written[word], theirs});
+    }
+    std::vector<Person> people;
+    for (const auto& candidate : merged)
+    {
         bool lead = false, namedLead = false;
-        for (const int v : theirs)
+        for (const int v : candidate.files)
         {
             lead = lead || roleOf[v] == VoiceRole::lead;
             namedLead = namedLead || nameSaysLead(nameOf(v));
         }
-        if (namesOnly || (theirs.size() >= 2 && lead) || namedLead)
-            people.push_back(word);
+        if (namesOnly || (candidate.files.size() >= 2 && lead) || namedLead)
+            people.push_back(candidate);
     }
+    // A word over another person's files too names no one of them: the
+    // song's, or a group's - "error" when a file of another song is among
+    // them, and so in fewer than every name (2026-11-28).
+    const auto within = [](const std::vector<int>& inner, const std::vector<int>& outer)
+    {
+        return inner.size() < outer.size() &&
+               std::all_of(inner.begin(), inner.end(), [&](int v) { return std::find(outer.begin(), outer.end(), v) != outer.end(); });
+    };
+    std::vector<Person> named;
+    for (const auto& person : people)
+        if (std::none_of(people.begin(), people.end(), [&](const Person& other) { return within(other.files, person.files); }))
+            named.push_back(person);
 
     std::map<int, int> singerOf; // voice -> singer
-    if (people.empty())
+    if (named.empty())
     {
         sorted.singerNames = {juce::String()};
         for (const int v : voices)
@@ -376,20 +408,37 @@ inline DropSorted sortDropped(const std::vector<DroppedFile>& files)
     }
     else
     {
-        for (const auto& word : people)
-            sorted.singerNames.push_back(written[word]);
-        for (const int v : voices)
+        // Whose each is; naming nobody, or two people: not known. A person
+        // left with no file of their own is no singer.
+        std::vector<int> owner(voices.size(), -1);
+        std::vector<int> owned(named.size(), 0);
+        for (size_t n = 0; n < voices.size(); ++n)
         {
             int found = -1, count = 0;
-            for (size_t k = 0; k < people.size(); ++k)
-                if (candidates[v].contains(people[k]))
+            for (size_t k = 0; k < named.size(); ++k)
+                if (std::find(named[k].files.begin(), named[k].files.end(), voices[n]) != named[k].files.end())
                 {
                     found = static_cast<int>(k);
                     ++count;
                 }
             if (count == 1)
-                singerOf[v] = found; // naming nobody, or two people: not known
+            {
+                owner[n] = found;
+                ++owned[static_cast<size_t>(found)];
+            }
         }
+        std::vector<int> index(named.size(), -1);
+        for (size_t k = 0; k < named.size(); ++k)
+            if (owned[k] > 0)
+            {
+                index[k] = static_cast<int>(sorted.singerNames.size());
+                sorted.singerNames.push_back(named[k].name);
+            }
+        if (sorted.singerNames.empty())
+            sorted.singerNames = {juce::String()};
+        for (size_t n = 0; n < voices.size(); ++n)
+            if (owner[n] >= 0)
+                singerOf[voices[n]] = index[static_cast<size_t>(owner[n])];
     }
 
     // Singer by singer, leads then harmonies; then those of no one known.

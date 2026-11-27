@@ -332,6 +332,8 @@ void severalLeadsOnTheFilesPage()
           second.getBottom() <= overlay.voiceRowBounds(1).getY());
     CHECK(first.getHeight() < overlay.voiceRowBounds(0).getHeight());
     CHECK(overlay.backingRowBounds().getY() >= overlay.voiceRowBounds(1).getBottom());
+    // The accompaniment's line spaced as a singer's name line (the user, 2026-11-28).
+    CHECK(overlay.backingRowBounds().getY() - overlay.voiceRowBounds(1).getBottom() == first.getHeight());
     CHECK(overlay.cardBounds().getHeight() > oneHigh);
     CHECK(overlay.chooseVoiceButton(1).isVisible() &&
           overlay.voiceRowBounds(1).contains(overlay.chooseVoiceButton(1).getBounds().getCentre()));
@@ -360,7 +362,7 @@ void severalLeadsOnTheFilesPage()
     // scroll bar, the last ones scrolled to.
     giveSingers(model, 9);
     overlay.refresh();
-    CHECK(overlay.cardBounds().getHeight() <= 562 && overlay.voiceScrollBar().isVisible());
+    CHECK(overlay.cardBounds().getHeight() <= 590 && overlay.voiceScrollBar().isVisible());
     const int last = model.voiceCount() - 1;
     CHECK(overlay.voiceRowBounds(last).isEmpty() && !overlay.voiceRowBounds(0).isEmpty());
     overlay.scrollLinesTo(100); // held to the lines

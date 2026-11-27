@@ -57,6 +57,27 @@ int main()
     CHECK(nameOf(error, sorted, 1) == "error - Harmo Itsuki" && sorted.roles[1] == VoiceRole::harmony && sorted.singers[1] == 0);
     CHECK(nameOf(error, sorted, 2) == "error - Lead vocal - rei" && sorted.roles[2] == VoiceRole::lead && sorted.singers[2] == 1);
     CHECK(nameOf(error, sorted, 3) == "error - Harmo Rei" && sorted.roles[3] == VoiceRole::harmony && sorted.singers[3] == 1);
+    // ... with a file of another song among them (the user, 2026-11-28): the
+    // song's word is no longer in every name, and was taken for a person -
+    // over Itsuki's and Rei's files, every one of theirs was no one known's.
+    // A word over another person's files is nobody's; the other song's file
+    // names nobody here.
+    auto mixed = error;
+    mixed.push_back(at("煙幕_乾音(NEW)", {{0, 20}}));
+    sorted = wizard::sortDropped(mixed);
+    CHECK(sorted.singerNames == std::vector<juce::String>({"Itsuki", "Rei"}));
+    CHECK(sorted.singers == std::vector<int>({0, 0, 1, 1, -1}) && nameOf(mixed, sorted, 4) == juce::String::fromUTF8("煙幕_乾音(NEW)"));
+    // ... the song's word missing from one name: the same.
+    auto untitled = error;
+    untitled[1] = at("Harmo Rei", {{31, 35}});
+    sorted = wizard::sortDropped(untitled);
+    CHECK(sorted.singerNames == std::vector<juce::String>({"Itsuki", "rei"}) && // as first written
+          sorted.singers == std::vector<int>({0, 0, 1, 1}));
+    // Words always together are one name.
+    sorted = wizard::sortDropped({at("song - Lead - Mizuki Itsuki", {{0, 10}}), at("song - Harmo - Mizuki Itsuki", {{0, 10}}),
+                                  at("song - Lead - Oboro", {{10, 20}})});
+    CHECK(sorted.singerNames == std::vector<juce::String>({"Mizuki Itsuki", "Oboro"}) &&
+          sorted.singers == std::vector<int>({0, 0, 1}));
     // ... names saying nobody: one singer; lead or harmony by who sings alone
     // (the sound never says who: the user, 2026-11-28).
     const auto plain = errorSong(false);

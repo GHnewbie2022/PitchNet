@@ -24,6 +24,8 @@ constexpr int kBigDropHeight = 210;  // ... before any file: all the page has
 constexpr int kNoteHeight = 26;      // the reminder under it
 constexpr int kPreviewButton = 40;   // ▶／■
 constexpr int kSingerHeight = 28;    // a singer's name above their rows
+constexpr int kNameLineY = 18;       // ... its line, from the top (the name's middle)
+constexpr int kBackingGap = kSingerHeight; // the accompaniment's line above it, as spaced
 constexpr int kIndent = 14;          // a singer's rows, under their name
 // The items of a row's menu.
 constexpr int kMenuLead = 1, kMenuHarmony = 2, kMenuAddLead = 3, kMenuAddHarmony = 4, kMenuRemove = 5,
@@ -177,7 +179,7 @@ int WizardOverlay::hintHeight() const { return takesDrops() ? 0 : kHintHeight; }
 
 int WizardOverlay::filesFixedHeight() const
 {
-    return kPad + kTitleHeight + hintHeight() + kGap + (takesDrops() ? kDropHeight + kGap : 0) +
+    return kPad + kTitleHeight + hintHeight() + kGap + (takesDrops() ? kDropHeight + kGap : 0) + kBackingGap +
            kRowHeight + kGap + kMessageHeight + kGap + kFooterHeight + kPad;
 }
 
@@ -346,7 +348,7 @@ juce::Rectangle<int> WizardOverlay::backingRow() const
     if (emptyStart())
         return {};
     const auto voices = voicesArea();
-    return voices.withY(voices.getBottom()).withHeight(kRowHeight);
+    return voices.withY(voices.getBottom() + kBackingGap).withHeight(kRowHeight);
 }
 
 juce::Button& WizardOverlay::chooseVoiceButton(int index)
@@ -660,12 +662,12 @@ void WizardOverlay::paint(juce::Graphics& g)
                 const auto font = AppFont::getBoldFont(14.0f);
                 g.setFont(font);
                 g.setColour(singer < 0 ? APP_COLOR_ALERT_WARNING : wizardui::kText);
-                const auto text = bounds.withTrimmedTop(8);
+                const auto text = bounds.withTrimmedTop(kNameLineY - 10).withHeight(20);
                 const int width = std::min(text.getWidth() - 20,
                                            static_cast<int>(std::ceil(juce::GlyphArrangement::getStringWidth(font, name))) + 2);
                 g.drawText(name, text.withWidth(width), juce::Justification::centredLeft, true);
                 g.setColour(wizardui::kOutline);
-                g.fillRect(juce::Rectangle<int>(text.getX() + width + 10, text.getCentreY(),
+                g.fillRect(juce::Rectangle<int>(text.getX() + width + 10, bounds.getY() + kNameLineY,
                                                 std::max(0, text.getRight() - (text.getX() + width + 10)), 1));
                 continue;
             }
@@ -688,9 +690,10 @@ void WizardOverlay::paint(juce::Graphics& g)
                 label << juce::String::fromUTF8(" \xe2\x96\xbe");
             row(bounds, label, name, TR("wizard.drop_here"), chooser, false, namesSingers() ? kIndent : 0);
         }
-        // A line between the voices and the accompaniment (the user, 2026-11-28).
+        // A line between the voices and the accompaniment, spaced as a
+        // singer's name line is (the user, 2026-11-28).
         g.setColour(wizardui::kOutline);
-        g.fillRect(backingRow().withHeight(1).translated(0, -1));
+        g.fillRect(backingRow().withHeight(1).withY(backingRow().getY() - kBackingGap + kNameLineY));
         row(backingRow(), TR("wizard.backing"), model.backing.getFileName(),
             model.existingProject ? TR("wizard.no_backing") : TR("wizard.drop_here"), true,
             model.offersReferences);
