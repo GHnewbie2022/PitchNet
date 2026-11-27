@@ -27,8 +27,16 @@ public:
 
     CoordinateMapper() = default;
 
+    /** How far out the view zooms: MIN_PIXELS_PER_SECOND (the plug-in's, as
+     *  ever), or lower where the whole of a long song is to fit in the view
+     *  (the standalone sets it at start; the user, 2026-11-27: Shift+F
+     *  stopped at 20 px/s, half a minute of a 4-minute song). The view never
+     *  zooms out past the whole timeline either way. */
+    static inline float minPixelsPerSecond = MIN_PIXELS_PER_SECOND;
+    static void setMinPixelsPerSecond(float pps) { minPixelsPerSecond = juce::jlimit(0.1f, MIN_PIXELS_PER_SECOND, pps); }
+
     // Zoom settings
-    void setPixelsPerSecond(float pps) { pixelsPerSecond = juce::jlimit(MIN_PIXELS_PER_SECOND, MAX_PIXELS_PER_SECOND, pps); }
+    void setPixelsPerSecond(float pps) { pixelsPerSecond = juce::jlimit(minPixelsPerSecond, MAX_PIXELS_PER_SECOND, pps); }
     void setPixelsPerSemitone(float pps) { pixelsPerSemitone = juce::jlimit(MIN_PIXELS_PER_SEMITONE, MAX_PIXELS_PER_SEMITONE, pps); }
     float getPixelsPerSecond() const { return pixelsPerSecond; }
     float getPixelsPerSemitone() const { return pixelsPerSemitone; }

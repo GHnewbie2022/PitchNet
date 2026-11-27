@@ -278,6 +278,41 @@ void typedOnTheToolbar()
   toolbar.setLocatorsShown(false);
   CHECK(!left.isVisible() && !right.isVisible());
 }
+
+// 7. Zoom to full length (Shift+F) on a 4-minute song (the user,
+// 2026-11-27): the plug-in's view stops at 20 px/s; the standalone's
+// (CoordinateMapper::setMinPixelsPerSecond) has the whole of it in view.
+void zoomToTheWholeSong(PianoRollComponent &roll)
+{
+  Project project;
+  constexpr int frames = 20685; // 240 s
+  auto &audio = project.getAudioData();
+  audio.sampleRate = SAMPLE_RATE;
+  audio.melSpectrogram.resize(frames);
+  audio.f0.assign(frames, 0.0f);
+  audio.voicedMask.assign(frames, false);
+  audio.warpMap.setLength(static_cast<double>(frames));
+  audio.waveform.setSize(1, frames * HOP_SIZE);
+  audio.waveform.clear();
+  audio.originalWaveform = audio.waveform;
+  PitchUndoManager history;
+  show(roll, project, history);
+  const double seconds = roll.getTimelineLength();
+  CHECK(seconds > 239.0);
+  roll.zoomToFullLength();
+  CHECK(std::abs(roll.getPixelsPerSecond() - MIN_PIXELS_PER_SECOND) < 1.0e-3f); // the plug-in's, as ever
+  CoordinateMapper::setMinPixelsPerSecond(1.0f);
+  roll.setPixelsPerSecond(100.0f);
+  roll.zoomToFullLength();
+  const float whole = static_cast<float>(roll.getVisibleContentWidth() / seconds);
+  CHECK(std::abs(roll.getPixelsPerSecond() - whole) < 0.05f);
+  CHECK(roll.getPixelsPerSecond() * seconds <= roll.getVisibleContentWidth() + 1.0);
+  // Never further out than the whole song.
+  roll.setPixelsPerSecond(0.5f);
+  CHECK(roll.getPixelsPerSecond() >= whole - 0.05f);
+  (void)picture(roll); // the ruler drawn that far out
+  CoordinateMapper::setMinPixelsPerSecond(MIN_PIXELS_PER_SECOND);
+}
 } // namespace
 
 int main()
@@ -289,6 +324,7 @@ int main()
     eachByItself(roll);
     notShown(roll);
     theAccompanimentLane(roll);
+    zoomToTheWholeSong(roll);
   }
   {
     typedOnTheToolbar();

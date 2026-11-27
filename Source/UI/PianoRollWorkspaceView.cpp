@@ -641,6 +641,8 @@ void PianoRollWorkspaceView::timerCallback()
   updateOverviewAnimation();
 
   const float pps = pianoRoll.getPixelsPerSecond();
+  if (zoomXSlider.getMinimum() != CoordinateMapper::minPixelsPerSecond)
+    zoomXSlider.setRange(CoordinateMapper::minPixelsPerSecond, MAX_PIXELS_PER_SECOND, 0.1);
   if (std::abs(zoomXSlider.getValue() - pps) > 0.05)
     zoomXSlider.setValue(pps, juce::dontSendNotification);
 

@@ -1,4 +1,5 @@
 #include "OverviewPanel.h"
+#include "CoordinateMapper.h"
 #include "VisualWaveformEnvelope.h"
 #include "../../Utils/ScaleUtils.h"
 #include <algorithm>
@@ -515,7 +516,7 @@ void OverviewPanel::mouseDrag(const juce::MouseEvent &e) {
   const double minVisibleTime =
       static_cast<double>(state.visibleWidth) / MAX_PIXELS_PER_SECOND;
   const double maxVisibleTime =
-      static_cast<double>(state.visibleWidth) / MIN_PIXELS_PER_SECOND;
+      static_cast<double>(state.visibleWidth) / CoordinateMapper::minPixelsPerSecond;
 
   double visibleTime = dragStartVisibleTime;
   double startTime = dragStartStartTime;
@@ -553,7 +554,7 @@ void OverviewPanel::mouseDrag(const juce::MouseEvent &e) {
   }
 
   const float newPps =
-      juce::jlimit(MIN_PIXELS_PER_SECOND, MAX_PIXELS_PER_SECOND,
+      juce::jlimit(CoordinateMapper::minPixelsPerSecond, MAX_PIXELS_PER_SECOND,
                    static_cast<float>(state.visibleWidth / visibleTime));
   if (onZoomChanged)
     onZoomChanged(newPps);

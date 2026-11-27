@@ -3799,6 +3799,7 @@ int main(int argc, char **argv)
           clip.peaks = referenceaudio::peaksOf(loaded.audio, loaded.rate);
           laneClip = std::move(clip);
           CoordinateMapper::setLaneHeight(40);
+          CoordinateMapper::setMinPixelsPerSecond(1.0f); // the standalone's, as the lane is
         }
       }
       else if (arg == "--lane-selected")

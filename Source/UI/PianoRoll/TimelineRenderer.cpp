@@ -3,6 +3,19 @@
 #include "../../Utils/UI/TimecodeFont.h"
 #include "../../Utils/UI/Theme.h"
 
+namespace
+{
+// Zoomed out past 10 px/s (the standalone, a whole song in view): a labelled
+// tick every 30 s, 60 s... at least 60 px apart.
+float sparseTickSeconds(float pixelsPerSecond)
+{
+  for (const float seconds : {15.0f, 30.0f, 60.0f, 120.0f, 300.0f})
+    if (2.0f * seconds * pixelsPerSecond >= 60.0f)
+      return seconds;
+  return 600.0f;
+}
+} // namespace
+
 void TimelineRenderer::drawTimeline(juce::Graphics &g, const TimelineParams &params)
 {
   if (!coordMapper)
@@ -113,8 +126,10 @@ void TimelineRenderer::drawTimeline(juce::Graphics &g, const TimelineParams &par
     secondsPerTick = 2.0f;
   else if (pixelsPerSecond >= 25.0f)
     secondsPerTick = 5.0f;
-  else
+  else if (pixelsPerSecond >= 10.0f)
     secondsPerTick = 10.0f;
+  else
+    secondsPerTick = sparseTickSeconds(pixelsPerSecond);
 
   // Ticks are labelled in HOST time and drawn at the matching project time.
   const auto firstTick = static_cast<float>(
@@ -291,8 +306,10 @@ void TimelineRenderer::drawLoopTimeline(juce::Graphics &g, const LoopParams &par
       secondsPerTick = 2.0f;
     else if (pixelsPerSecond >= 25.0f)
       secondsPerTick = 5.0f;
-    else
+    else if (pixelsPerSecond >= 10.0f)
       secondsPerTick = 10.0f;
+    else
+      secondsPerTick = sparseTickSeconds(pixelsPerSecond);
 
     const double majorTickSeconds = secondsPerTick * 2.0;
     const double visibleStart = coordMapper->projectToTimeline(scrollX / pixelsPerSecond);

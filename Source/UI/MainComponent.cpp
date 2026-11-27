@@ -647,6 +647,8 @@ MainComponent::MainComponent(bool enableAudioDevice)
   {
     // The accompaniment's lane under the ruler (the plug-in has none).
     CoordinateMapper::setLaneHeight(kAccompanimentLaneHeight);
+    // Zoomed out as far as a whole song needs (Shift+F); the plug-in stops at 20 px/s.
+    CoordinateMapper::setMinPixelsPerSecond(1.0f);
     pianoRoll.onLaneClipSelectionChanged = [this] {
       if (commandManager)
         commandManager->commandStatusChanged();

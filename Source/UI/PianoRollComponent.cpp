@@ -2197,9 +2197,9 @@ void PianoRollComponent::applyModifierZoomDrag(const juce::MouseEvent &e)
     const double totalTime = getTimelineLength();
     const float minPpsX =
         (visibleWidth > 0 && totalTime > 0.0)
-            ? std::max(MIN_PIXELS_PER_SECOND,
+            ? std::max(CoordinateMapper::minPixelsPerSecond,
                        static_cast<float>(visibleWidth / totalTime))
-            : MIN_PIXELS_PER_SECOND;
+            : CoordinateMapper::minPixelsPerSecond;
     const float newPpsX = juce::jlimit(minPpsX, MAX_PIXELS_PER_SECOND,
                                        pixelsPerSecond * zoomFactorX);
 
@@ -3134,9 +3134,9 @@ void PianoRollComponent::mouseWheelMove(const juce::MouseEvent &e,
   const float minPps = std::max(MIN_PIXELS_PER_SEMITONE, minPpsForFill);
   const float minPpsX =
       (visibleWidth > 0 && totalTime > 0.0)
-          ? std::max(MIN_PIXELS_PER_SECOND,
+          ? std::max(CoordinateMapper::minPixelsPerSecond,
                      static_cast<float>(visibleWidth / totalTime))
-          : MIN_PIXELS_PER_SECOND;
+          : CoordinateMapper::minPixelsPerSecond;
 
   bool isOverPianoKeys = e.x < pianoKeysWidth;
   bool isOverTimeline = e.y < headerHeight;
@@ -3270,9 +3270,9 @@ void PianoRollComponent::mouseMagnify(const juce::MouseEvent &e,
   const double totalTime = getTimelineLength();
   const float minPpsX =
       (visibleWidth > 0 && totalTime > 0.0)
-          ? std::max(MIN_PIXELS_PER_SECOND,
+          ? std::max(CoordinateMapper::minPixelsPerSecond,
                      static_cast<float>(visibleWidth / totalTime))
-          : MIN_PIXELS_PER_SECOND;
+          : CoordinateMapper::minPixelsPerSecond;
   float mouseX = static_cast<float>(e.x - pianoKeysWidth);
   double timeAtMouse = xToTime(mouseX + static_cast<float>(scrollX));
 
@@ -4001,9 +4001,9 @@ void PianoRollComponent::setPixelsPerSecond(float pps, bool centerOnCursor)
   const double totalTime = getTimelineLength();
   const float minPpsX =
       (visibleWidth > 0 && totalTime > 0.0)
-          ? std::max(MIN_PIXELS_PER_SECOND,
+          ? std::max(CoordinateMapper::minPixelsPerSecond,
                      static_cast<float>(visibleWidth / totalTime))
-          : MIN_PIXELS_PER_SECOND;
+          : CoordinateMapper::minPixelsPerSecond;
   float newPps =
       juce::jlimit(minPpsX, MAX_PIXELS_PER_SECOND, pps);
 
@@ -4048,9 +4048,9 @@ void PianoRollComponent::zoomHorizontallyBy(float factor)
 
   const double totalTime = getTimelineLength();
   const float minPps = totalTime > 0.0
-                           ? std::max(MIN_PIXELS_PER_SECOND,
+                           ? std::max(CoordinateMapper::minPixelsPerSecond,
                                       static_cast<float>(visibleWidth / totalTime))
-                           : MIN_PIXELS_PER_SECOND;
+                           : CoordinateMapper::minPixelsPerSecond;
   const float newPps =
       juce::jlimit(minPps, MAX_PIXELS_PER_SECOND, pixelsPerSecond * factor);
   if (std::abs(newPps - pixelsPerSecond) < 0.01f)
@@ -4123,9 +4123,9 @@ bool PianoRollComponent::zoomToNotes()
     const double margin = span * 0.05;
     const double totalTime = getTimelineLength();
     const float minPps = totalTime > 0.0
-                             ? std::max(MIN_PIXELS_PER_SECOND,
+                             ? std::max(CoordinateMapper::minPixelsPerSecond,
                                         static_cast<float>(visibleWidth / totalTime))
-                             : MIN_PIXELS_PER_SECOND;
+                             : CoordinateMapper::minPixelsPerSecond;
     pixelsPerSecond = juce::jlimit(
         minPps, MAX_PIXELS_PER_SECOND,
         static_cast<float>(visibleWidth / (span + margin * 2.0)));

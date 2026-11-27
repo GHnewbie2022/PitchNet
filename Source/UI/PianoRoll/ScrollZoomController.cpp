@@ -1,4 +1,5 @@
 #include "ScrollZoomController.h"
+#include "CoordinateMapper.h"
 #include "../../Utils/UI/Theme.h"
 
 ScrollZoomController::ScrollZoomController() {
@@ -81,7 +82,7 @@ void ScrollZoomController::handleMouseWheel(const juce::MouseEvent& e, const juc
 
             float zoomFactor = 1.0f + wheel.deltaY * 0.3f;
             float newPps = coordMapper->getPixelsPerSecond() * zoomFactor;
-            newPps = juce::jlimit(MIN_PIXELS_PER_SECOND, MAX_PIXELS_PER_SECOND, newPps);
+            newPps = juce::jlimit(CoordinateMapper::minPixelsPerSecond, MAX_PIXELS_PER_SECOND, newPps);
             coordMapper->setPixelsPerSecond(newPps);
 
             double newScrollX = timeAtMouse * newPps - mouseX;
@@ -129,7 +130,7 @@ void ScrollZoomController::handleMouseWheel(const juce::MouseEvent& e, const juc
 
         // Apply horizontal zoom
         float newPpsX = coordMapper->getPixelsPerSecond() * zoomFactor;
-        newPpsX = juce::jlimit(MIN_PIXELS_PER_SECOND, MAX_PIXELS_PER_SECOND, newPpsX);
+        newPpsX = juce::jlimit(CoordinateMapper::minPixelsPerSecond, MAX_PIXELS_PER_SECOND, newPpsX);
         coordMapper->setPixelsPerSecond(newPpsX);
 
         // Apply vertical zoom
@@ -171,7 +172,7 @@ void ScrollZoomController::handleMagnify(const juce::MouseEvent& e, float scaleF
     double timeAtMouse = coordMapper->xToTime(mouseX + static_cast<float>(coordMapper->getScrollX()));
 
     float newPps = coordMapper->getPixelsPerSecond() * scaleFactor;
-    newPps = juce::jlimit(MIN_PIXELS_PER_SECOND, MAX_PIXELS_PER_SECOND, newPps);
+    newPps = juce::jlimit(CoordinateMapper::minPixelsPerSecond, MAX_PIXELS_PER_SECOND, newPps);
 
     float newMouseX = static_cast<float>(timeAtMouse * newPps);
     coordMapper->setScrollX(std::max(0.0, static_cast<double>(newMouseX - mouseX)));
@@ -199,7 +200,7 @@ void ScrollZoomController::setPixelsPerSecond(float pps, bool centerOnCursor, do
         return;
 
     float oldPps = coordMapper->getPixelsPerSecond();
-    float newPps = juce::jlimit(MIN_PIXELS_PER_SECOND, MAX_PIXELS_PER_SECOND, pps);
+    float newPps = juce::jlimit(CoordinateMapper::minPixelsPerSecond, MAX_PIXELS_PER_SECOND, pps);
 
     if (std::abs(oldPps - newPps) < 0.01f)
         return;
