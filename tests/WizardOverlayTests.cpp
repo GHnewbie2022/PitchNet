@@ -8,6 +8,7 @@
 #include "TestAssert.h"
 
 #include <cstdio>
+#include <map>
 #include <vector>
 
 namespace
@@ -67,6 +68,25 @@ void theWelcomeScreen()
     welcome.clearButton().triggerClick();
     pump();
     CHECK(cleared == 1);
+    // "Clear" just right of the heading, left of "Open another file…".
+    CHECK(welcome.clearButton().getX() < welcome.recentPanelBounds().getCentreX() &&
+          welcome.clearButton().getRight() < welcome.openButton().getX());
+    // When each was last opened, when known: shown for a recording too.
+    {
+        WelcomeOverlay timed;
+        timed.setSize(1280, 800);
+        std::map<juce::String, juce::Time> opened;
+        opened[paths[1]] = juce::Time::getCurrentTime();
+        const auto wav = tempFile("take.wav");
+        juce::StringArray two{paths[1], wav.getFullPathName()};
+        timed.setRecentFiles(two, opened);
+        CHECK(timed.recentCount() == 2);
+        CHECK(timed.recentWhen(0).startsWith(TR("welcome.today").upToFirstOccurrenceOf("{", false, false)));
+        CHECK(timed.recentWhen(1).isEmpty()); // a recording not known to have been opened: nothing
+        opened[wav.getFullPathName()] = juce::Time::getCurrentTime() - juce::RelativeTime::days(1);
+        timed.setRecentFiles(two, opened);
+        CHECK(timed.recentWhen(1).isNotEmpty());
+    }
     // Each a row to press, inside the panel, "Open another file…" at its head.
     welcome.recentRow(2).triggerClick();
     pump();

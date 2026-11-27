@@ -5,6 +5,7 @@
 #include "../../Utils/Localization.h"
 
 #include <functional>
+#include <map>
 #include <memory>
 #include <vector>
 
@@ -27,8 +28,10 @@ public:
     WelcomeOverlay();
     ~WelcomeOverlay() override; // where RecentRow is whole
 
-    /** The newest first; those that are still there are listed, kMaxRecent at most. */
-    void setRecentFiles(const juce::StringArray& paths);
+    /** The newest first; those that are still there are listed, kMaxRecent
+     *  at most; `opened`: when each was last opened, as far as known (else a
+     *  project's last save is shown, a recording's nothing). */
+    void setRecentFiles(const juce::StringArray& paths, const std::map<juce::String, juce::Time>& opened = {});
 
     /** A recent file's row: what it is, and when it changed as words
      *  ("Today 16:21", "Yesterday 09:05", "11/26"; `now` given for tests). */
@@ -57,6 +60,7 @@ public:
     juce::Button& wizardCard() { return guidedCard; }
     juce::Button& openButton() { return openFileButton; }
     juce::Button& recentRow(int index);
+    juce::String recentWhen(int index) const; // the time a row shows
     juce::Rectangle<int> recentPanelBounds() const { return panel; }
     juce::Button& clearButton() { return clearRecentButton; }
     UiScaleChoice& uiScaleChoice() { return scaleChoice; }
@@ -68,6 +72,7 @@ public:
 private:
     void refreshLocalisedText();
     int cardHeight() const;
+    int headingWidth() const; // "Recent", as painted
 
     class RecentRow;
     wizardui::ChoiceCard freeModeCard, guidedCard;

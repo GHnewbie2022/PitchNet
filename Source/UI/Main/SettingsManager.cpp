@@ -191,6 +191,9 @@ void SettingsManager::loadConfig()
             }
           }
         }
+        if (auto *opened = configObj->getProperty("recentOpened").getDynamicObject())
+          for (const auto &entry : opened->getProperties())
+            recentOpened[entry.name.toString()] = static_cast<juce::int64>(entry.value);
 
         if (configObj->hasProperty("windowWidth"))
           windowWidth = static_cast<int>(configObj->getProperty("windowWidth"));
@@ -299,6 +302,15 @@ void SettingsManager::saveConfig()
     for (const auto &path : recentFiles)
       recentArray.add(path);
     config->setProperty("recentFiles", recentArray);
+    // When each was last opened: the files still in the list only.
+    auto *opened = new juce::DynamicObject();
+    for (const auto &[path, ms] : recentOpened)
+      if (recentFiles.contains(path))
+        opened->setProperty(juce::Identifier(path), ms);
+    if (!opened->getProperties().isEmpty())
+      config->setProperty("recentOpened", juce::var(opened));
+    else
+      delete opened;
   }
 
   config->setProperty("windowWidth", windowWidth);

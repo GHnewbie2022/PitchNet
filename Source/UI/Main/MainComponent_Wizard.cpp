@@ -57,7 +57,8 @@ void MainComponent::showWelcome() {
     welcomeOverlay->onClearRecent = [this] { clearRecentFiles(); };
     welcomeOverlay->onUiScaleChanged = [this](int percent) { chooseUiScale(percent); };
   }
-  welcomeOverlay->setRecentFiles(recentFiles);
+  welcomeOverlay->setRecentFiles(recentFiles, settingsManager ? settingsManager->getRecentOpened()
+                                                              : std::map<juce::String, juce::Time>{});
   welcomeOverlay->setUiScale(
       juce::roundToInt(juce::Desktop::getInstance().getGlobalScaleFactor() * 100.0f));
   layOutStartScreen(*welcomeOverlay, welcomeOverlay->naturalCardSize());

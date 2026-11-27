@@ -1,5 +1,6 @@
 #pragma once
 
+#include <map>
 #include "../../Audio/PitchDetectorType.h"
 #include "../../Audio/SynthesisEngineType.h"
 #include "../../Audio/Vocoder.h"
@@ -54,6 +55,17 @@ public:
   juce::File getLastFilePath() const { return lastFilePath; }
   void setRecentFiles(const juce::StringArray &files) { recentFiles = files; }
   const juce::StringArray &getRecentFiles() const { return recentFiles; }
+  // When each recent file was last opened (the welcome screen says so); kept
+  // for the files in the list only.
+  void setRecentOpened(const juce::String &path, juce::Time when) { recentOpened[path] = when.toMilliseconds(); }
+  std::map<juce::String, juce::Time> getRecentOpened() const
+  {
+    std::map<juce::String, juce::Time> times;
+    for (const auto &[path, ms] : recentOpened)
+      if (recentFiles.contains(path))
+        times[path] = juce::Time(ms);
+    return times;
+  }
   void setWindowSize(int w, int h)
   {
     windowWidth = w;
@@ -160,6 +172,7 @@ private:
   std::optional<ExportHelper::ExportSettings> exportSettings;
   juce::File lastFilePath;
   juce::StringArray recentFiles;
+  std::map<juce::String, juce::int64> recentOpened; // path -> ms since 1970
   int windowWidth = 1000;
   int windowHeight = 628;
   bool overviewVisible = false;

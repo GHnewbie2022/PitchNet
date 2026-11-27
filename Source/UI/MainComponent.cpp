@@ -1798,10 +1798,14 @@ void MainComponent::paintOverChildren(juce::Graphics &g)
 {
   const bool settingsOverlayVisible =
       settingsOverlay != nullptr && settingsOverlay->isVisible();
+  // Nor across the welcome screen's or the wizard's card: painted over the
+  // children, the line under the toolbar crossed them (the user, 2026-11-27:
+  // "looks like a broken picture").
+  const bool startScreenVisible = (welcomeOverlay != nullptr && welcomeOverlay->isVisible()) || wizardIsShowing();
 
   constexpr int scrollBarWidth = 8;
   const int y = toolbar.getBottom();
-  if (!settingsOverlayVisible && y < getHeight())
+  if (!settingsOverlayVisible && !startScreenVisible && y < getHeight())
   {
     const int viewLeft = workspace.getX() + workspace.getMainViewX();
     const int viewRight = workspace.getX() + workspace.getMainViewRight();
@@ -1854,7 +1858,7 @@ void MainComponent::clearRecentFiles()
   refreshRecentFilesMenu();
   if (welcomeOverlay != nullptr)
   {
-    welcomeOverlay->setRecentFiles(recentFiles);
+    welcomeOverlay->setRecentFiles(recentFiles, settingsManager ? settingsManager->getRecentOpened() : std::map<juce::String, juce::Time>{});
     layOutStartScreen(*welcomeOverlay, welcomeOverlay->naturalCardSize());
   }
 }
@@ -2302,6 +2306,7 @@ void MainComponent::addRecentFile(const juce::File &file)
   {
     settingsManager->setLastFilePath(file);
     settingsManager->setRecentFiles(recentFiles);
+    settingsManager->setRecentOpened(fullPath, juce::Time::getCurrentTime());
     settingsManager->saveConfig();
   }
   refreshRecentFilesMenu();
@@ -2348,7 +2353,7 @@ void MainComponent::openRecentFile(const juce::File &file)
     }
     refreshRecentFilesMenu();
     if (welcomeOverlay != nullptr && welcomeOverlay->isVisible())
-      welcomeOverlay->setRecentFiles(recentFiles);
+      welcomeOverlay->setRecentFiles(recentFiles, settingsManager ? settingsManager->getRecentOpened() : std::map<juce::String, juce::Time>{});
     return;
   }
 

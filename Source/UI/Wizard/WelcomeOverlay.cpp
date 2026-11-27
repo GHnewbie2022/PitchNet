@@ -1,5 +1,8 @@
 #include "WelcomeOverlay.h"
 
+#include <cmath>
+#include <optional>
+
 namespace
 {
 constexpr int kWidth = 620;
@@ -27,16 +30,21 @@ const juce::Colour kKindColours[] = {juce::Colour(0xFFE8A33Du),  // a project of
 class WelcomeOverlay::RecentRow final : public juce::Button
 {
 public:
-    explicit RecentRow(const juce::File& fileToShow) : juce::Button(fileToShow.getFileName()), file(fileToShow)
+    RecentRow(const juce::File& fileToShow, std::optional<juce::Time> opened)
+        : juce::Button(fileToShow.getFileName()), file(fileToShow)
     {
         setMouseCursor(juce::MouseCursor::PointingHandCursor);
         setTooltip(file.getFullPathName());
         kind = kindOf(file);
-        // A project's last save; a recording's own date says nothing of when
-        // it was last used, so none.
-        if (kind != Kind::audio)
+        // When it was last opened; not known (opened before this was kept),
+        // a project's last save - a recording's own date says nothing of
+        // when it was last used, so none.
+        if (opened)
+            when = whenText(*opened, juce::Time::getCurrentTime());
+        else if (kind != Kind::audio)
             when = whenText(file.getLastModificationTime(), juce::Time::getCurrentTime());
     }
+    const juce::String& whenShown() const { return when; }
 
     void paintButton(juce::Graphics& g, bool over, bool down) override
     {
@@ -153,7 +161,7 @@ WelcomeOverlay::WelcomeOverlay()
     addAndMakeVisible(freeModeCard);
     addAndMakeVisible(guidedCard);
     addAndMakeVisible(openFileButton);
-    clearRecentButton.justification = juce::Justification::centredRight;
+    clearRecentButton.justification = juce::Justification::centredLeft;
     clearRecentButton.onClick = [this]
     {
         if (onClearRecent)
@@ -178,7 +186,7 @@ void WelcomeOverlay::refreshLocalisedText()
     repaint();
 }
 
-void WelcomeOverlay::setRecentFiles(const juce::StringArray& paths)
+void WelcomeOverlay::setRecentFiles(const juce::StringArray& paths, const std::map<juce::String, juce::Time>& opened)
 {
     for (auto& button : recentButtons)
         removeChildComponent(button.get());
@@ -190,7 +198,9 @@ void WelcomeOverlay::setRecentFiles(const juce::StringArray& paths)
         if (!file.existsAsFile())
             continue;
         recentFiles.push_back(file);
-        auto button = std::make_unique<RecentRow>(file);
+        const auto known = opened.find(path);
+        auto button = std::make_unique<RecentRow>(
+            file, known != opened.end() ? std::optional<juce::Time>(known->second) : std::nullopt);
         button->onClick = [this, file]
         {
             if (onOpenRecent)
@@ -211,11 +221,24 @@ juce::Button& WelcomeOverlay::recentRow(int index)
     return *recentButtons[static_cast<size_t>(juce::jlimit(0, static_cast<int>(recentButtons.size()) - 1, index))];
 }
 
+juce::String WelcomeOverlay::recentWhen(int index) const
+{
+    return index >= 0 && index < static_cast<int>(recentButtons.size())
+               ? recentButtons[static_cast<size_t>(index)]->whenShown()
+               : juce::String();
+}
+
 int WelcomeOverlay::cardHeight() const
 {
     const int rows = recentButtons.empty() ? kEmptyHeight : kRowHeight * static_cast<int>(recentButtons.size());
     return kPad + kTitleHeight + kGap + kCardsHeight + kGap + 6 + kPanelPad + kPanelHeadHeight + 4 + rows +
            kPanelPad + kPad;
+}
+
+int WelcomeOverlay::headingWidth() const
+{
+    return static_cast<int>(std::ceil(juce::GlyphArrangement::getStringWidth(AppFont::getBoldFont(14.0f),
+                                                                             TR("welcome.recent"))));
 }
 
 juce::Point<int> WelcomeOverlay::naturalCardSize() const { return {kWidth, cardHeight()}; }
@@ -241,8 +264,9 @@ void WelcomeOverlay::resized()
     auto inside = panel.reduced(kPanelPad);
     auto head = inside.removeFromTop(kPanelHeadHeight);
     openFileButton.setBounds(head.removeFromRight(kOpenWidth).withSizeKeepingCentre(kOpenWidth, 28));
-    head.removeFromRight(6);
-    clearRecentButton.setBounds(head.removeFromRight(kClearWidth));
+    // "Clear" beside the heading it clears (the user, 2026-11-27).
+    head.removeFromLeft(10 + headingWidth() + 10);
+    clearRecentButton.setBounds(head.removeFromLeft(kClearWidth));
     inside.removeFromTop(4);
     for (auto& button : recentButtons)
         button->setBounds(inside.removeFromTop(kRowHeight));
