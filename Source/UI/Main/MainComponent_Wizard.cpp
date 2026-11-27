@@ -68,7 +68,7 @@ void MainComponent::showWelcome() {
 }
 
 // The wizard's widest and tallest card (the key check with 3 stretches shown).
-static const juce::Point<int> kWizardCardSize{660, 590}; // the files page at its highest (WizardOverlay)
+static const juce::Point<int> kWizardCardSize{660, 550}; // the files page at its highest (WizardOverlay)
 
 void MainComponent::layOutStartScreen(juce::Component &overlay, juce::Point<int> cardSize) {
   // The cards are drawn 1.3 times their own size whatever the window is, so

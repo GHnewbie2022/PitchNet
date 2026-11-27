@@ -158,8 +158,10 @@ void theFilesOfANewProject()
     overlay.refresh();
 
     // Before any file: the box, large, and the reminder under it; no rows,
-    // nothing to hear, no tick.
+    // nothing to hear, no tick; no title over the box (the user, 2026-11-28:
+    // its button says it).
     const auto big = overlay.dropBoxBounds();
+    CHECK(big.getY() == overlay.cardBounds().getY() + 24);
     CHECK(big.getHeight() >= 200 && !overlay.alignNoteBounds().isEmpty() &&
           overlay.alignNoteBounds().getY() >= big.getBottom());
     CHECK(!overlay.chooseVoiceButton().isVisible() && !overlay.chooseBackingButton().isVisible());
@@ -176,6 +178,7 @@ void theFilesOfANewProject()
     CHECK(overlay.takeDroppedFile(voice, overlay.cardBounds().getBottomLeft().translated(8, -8)));
     CHECK(model.voices[0] == voice);
     CHECK(overlay.dropBoxBounds().getHeight() < 100 && overlay.alignNoteBounds().isEmpty());
+    CHECK(overlay.dropBoxBounds().getY() == overlay.cardBounds().getY() + 24);
     CHECK(overlay.chooseVoiceButton().isVisible() && overlay.chooseBackingButton().isVisible());
     CHECK(overlay.previewButton().isVisible() && !overlay.previewBarBounds().isEmpty() &&
           !overlay.alignedSwitch().isVisible());
@@ -362,7 +365,7 @@ void severalLeadsOnTheFilesPage()
     // scroll bar, the last ones scrolled to.
     giveSingers(model, 9);
     overlay.refresh();
-    CHECK(overlay.cardBounds().getHeight() <= 590 && overlay.voiceScrollBar().isVisible());
+    CHECK(overlay.cardBounds().getHeight() <= 550 && overlay.voiceScrollBar().isVisible());
     const int last = model.voiceCount() - 1;
     CHECK(overlay.voiceRowBounds(last).isEmpty() && !overlay.voiceRowBounds(0).isEmpty());
     overlay.scrollLinesTo(100); // held to the lines
@@ -435,6 +438,8 @@ void severalLeadsOnTheFilesPage()
     shown.setVisible(true);
     shown.refresh();
     CHECK(!shown.chooseFilesButton().isVisible() && shown.dropBoxBounds().isEmpty());
+    // ... its title and hint over the rows.
+    CHECK(shown.voiceRowBounds(0).getY() >= shown.cardBounds().getY() + 24 + 28 + 22);
     // Each one can be chosen again (the user, 2026-11-27), by its button or
     // a file dropped on its row; dropped anywhere else, the accompaniment.
     CHECK(!shown.voiceRowBounds(1).isEmpty() && shown.chooseVoiceButton(1).isVisible());

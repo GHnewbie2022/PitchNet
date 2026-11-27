@@ -161,6 +161,7 @@ private:
     int lineCount() const { return static_cast<int>(lines().size()); }
     static int lineHeight(const Line& line);
     int hintHeight() const;      // an open project's hint (a new one's box says it)
+    int filesHeading() const;    // the files page's title, hint and gap (an open project's)
     int filesFixedHeight() const; // the files page but its lines
     int linesHeight() const;      // the lines': as many as fit, kLinesShown rows' worth at most
     int linesShown() const;       // from firstLine, whole

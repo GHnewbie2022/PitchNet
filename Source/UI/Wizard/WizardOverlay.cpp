@@ -131,7 +131,7 @@ int WizardOverlay::cardHeight() const
     {
     case wizard::Page::files:
         if (emptyStart())
-            return kPad + kTitleHeight + kGap + kBigDropHeight + kNoteHeight + kGap + kMessageHeight + kGap +
+            return kPad + filesHeading() + kBigDropHeight + kNoteHeight + kGap + kMessageHeight + kGap +
                    kFooterHeight + kPad;
         return filesFixedHeight() + linesHeight();
     case wizard::Page::analysing:
@@ -177,9 +177,14 @@ int WizardOverlay::lineHeight(const Line& line) { return line.voice < 0 ? kSinge
 
 int WizardOverlay::hintHeight() const { return takesDrops() ? 0 : kHintHeight; }
 
+// A new project's page has no title: the box says what to do, and its
+// button is "Choose files…" already (the user, 2026-11-28). An open
+// project's page keeps its title and hint.
+int WizardOverlay::filesHeading() const { return takesDrops() ? 0 : kTitleHeight + hintHeight() + kGap; }
+
 int WizardOverlay::filesFixedHeight() const
 {
-    return kPad + kTitleHeight + hintHeight() + kGap + (takesDrops() ? kDropHeight + kGap : 0) + kBackingGap +
+    return kPad + filesHeading() + (takesDrops() ? kDropHeight + kGap : 0) + kBackingGap +
            kRowHeight + kGap + kMessageHeight + kGap + kFooterHeight + kPad;
 }
 
@@ -221,7 +226,7 @@ int WizardOverlay::maxFirstLine() const
 juce::Rectangle<int> WizardOverlay::filesTop() const
 {
     auto area = card.reduced(kPad);
-    area.removeFromTop(kTitleHeight + hintHeight() + kGap);
+    area.removeFromTop(filesHeading());
     return area;
 }
 
@@ -578,7 +583,8 @@ void WizardOverlay::paint(juce::Graphics& g)
     {
     case wizard::Page::files:
     {
-        title(TR("wizard.files_title"));
+        if (!takesDrops())
+            title(TR("wizard.files_title"));
         g.setColour(APP_COLOR_TEXT_MUTED);
         g.setFont(AppFont::getFont(12.5f));
         if (hintHeight() > 0)
