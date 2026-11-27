@@ -376,6 +376,8 @@
   "export.track": "트랙",
   "export.range": "범위",
   "lane.accompaniment": "반주",
+  "tooltip.left_locator": "왼쪽 로케이터(더블클릭으로 시간 입력)",
+  "tooltip.right_locator": "오른쪽 로케이터(더블클릭으로 시간 입력)",
   "export.range_whole": "프로젝트 전체",
   "export.range_locators": "왼쪽·오른쪽 로케이터 사이",
   "export.track_voice": "보컬",

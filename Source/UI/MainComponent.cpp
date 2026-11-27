@@ -651,6 +651,10 @@ MainComponent::MainComponent(bool enableAudioDevice)
       if (commandManager)
         commandManager->commandStatusChanged();
     };
+    // The locators' times beside the playhead's; one typed is set as a
+    // triangle dragged there would be.
+    toolbar.setLocatorsShown(true);
+    toolbar.onLocatorEntered = [this](bool right, double seconds) { setLocatorTyped(right, seconds); };
     // Each lead has its own history (LeadTracks); the canvas edits the
     // first lead's to begin with.
     if (session.firstEditable() == nullptr)
@@ -1972,6 +1976,7 @@ void MainComponent::mouseDoubleClick(const juce::MouseEvent &e)
 void MainComponent::timerCallback()
 {
   refreshToolbarKey();
+  refreshToolbarLocators(); // dragged on the ruler, set with P, or another lead's
   if (leadLoadTotal > 0)
     continueLeadLoad(); // a session's leads, one after another
   if (++leadScriptTicks >= 30)
@@ -4997,7 +5002,16 @@ bool MainComponent::perform(const ApplicationCommandTarget::InvocationInfo &info
     return true;
 
   case CommandIDs::zoomToFullLength:
+  {
+    // The user, 2026-11-27: Shift+F seemed to do nothing. Said, to tell a
+    // key that never came from a zoom that came to nothing.
+    const double before = pianoRoll.getPixelsPerSecond();
     pianoRoll.zoomToFullLength();
+    LOG("command: zoom to full length, " + juce::String(before, 2) + " -> " +
+        juce::String(pianoRoll.getPixelsPerSecond(), 2) + " px/s, timeline " +
+        juce::String(pianoRoll.getTimelineLength(), 2) + " s, view " +
+        juce::String(pianoRoll.getVisibleContentWidth()) + " px");
+  }
     return true;
 
   default:

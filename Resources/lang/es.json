@@ -376,6 +376,8 @@
   "export.track": "Pista",
   "export.range": "Rango",
   "lane.accompaniment": "Acomp.",
+  "tooltip.left_locator": "Localizador izquierdo (doble clic para escribir un tiempo)",
+  "tooltip.right_locator": "Localizador derecho (doble clic para escribir un tiempo)",
   "export.range_whole": "Todo el proyecto",
   "export.range_locators": "Entre los localizadores",
   "export.track_voice": "Voz",

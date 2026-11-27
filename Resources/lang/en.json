@@ -411,6 +411,8 @@
   "canvas.warp": "Warp",
   "restore.separation": "Note Separation",
   "tooltip.playhead_time": "Playhead time. Click to type a time or copy it",
+  "tooltip.left_locator": "Left locator (double-click to type a time)",
+  "tooltip.right_locator": "Right locator (double-click to type a time)",
   "mixer.missing": "File not found",
   "mixer.loading": "Loading…",
   "mixer.add_track": "Add track",

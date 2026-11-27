@@ -369,6 +369,8 @@
   "canvas.warp": "伸缩",
   "restore.separation": "音符切点",
   "tooltip.playhead_time": "Playhead 时间：点一下可输入或复制",
+  "tooltip.left_locator": "左定位点（双击输入时间）",
+  "tooltip.right_locator": "右定位点（双击输入时间）",
   "mixer.missing": "找不到文件",
   "mixer.loading": "加载中…",
   "mixer.add_track": "新增轨道",

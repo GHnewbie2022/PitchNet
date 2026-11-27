@@ -152,7 +152,9 @@ public:
         place = newPlace;
         selected = isSelected;
         applying = true;
-        slider.setDoubleClickReturnValue(true, row.editable ? kEditableDefaultDb : kReferenceDefaultDb);
+        // Cmd+click (or a double click) puts it back to 0 dB (the user,
+        // 2026-11-27; Cubase's).
+        slider.setDoubleClickReturnValue(true, 0.0, juce::ModifierKeys::commandModifier);
         slider.setValue(row.gainDb, juce::dontSendNotification);
         mute.setToggleState(row.muted, juce::dontSendNotification);
         solo.setToggleState(row.solo, juce::dontSendNotification);

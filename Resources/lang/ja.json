@@ -368,6 +368,8 @@
   "canvas.warp": "ワープ",
   "restore.separation": "ノートの分割",
   "tooltip.playhead_time": "再生ヘッドの時間。クリックで入力・コピー",
+  "tooltip.left_locator": "左ロケーター（ダブルクリックで時間を入力）",
+  "tooltip.right_locator": "右ロケーター（ダブルクリックで時間を入力）",
   "mixer.missing": "ファイルが見つかりません",
   "mixer.loading": "読み込み中…",
   "mixer.add_track": "トラックを追加",

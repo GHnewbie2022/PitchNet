@@ -418,6 +418,8 @@
   "export.track": "Дорожка",
   "export.range": "Диапазон",
   "lane.accompaniment": "Аккомп.",
+  "tooltip.left_locator": "Левый локатор (двойной щелчок — ввести время)",
+  "tooltip.right_locator": "Правый локатор (двойной щелчок — ввести время)",
   "export.range_whole": "Весь проект",
   "export.range_locators": "Между локаторами",
   "export.track_voice": "Голос",

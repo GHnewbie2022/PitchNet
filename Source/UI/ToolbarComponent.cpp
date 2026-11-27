@@ -171,6 +171,49 @@ ToolbarComponent::ToolbarComponent()
         updateTimeDisplay();
     };
 
+    // The left and right locators (setLocatorsShown): "L", "R" and each one's
+    // time, a double click to type it (Return sets it, Escape keeps it).
+    for (auto *tag : {&leftLocatorTag, &rightLocatorTag})
+    {
+        addChildComponent(*tag);
+        tag->setColour(juce::Label::textColourId, juce::Colour(0xFF7CD992u));
+        tag->setFont(TimecodeFont::getBoldFont(11.5f));
+        tag->setJustificationType(juce::Justification::centredLeft);
+        tag->setInterceptsMouseClicks(false, false);
+        tag->setBorderSize({0, 0, 0, 0}); // a letter: no room to spare
+    }
+    leftLocatorTag.setText("L", juce::dontSendNotification);
+    rightLocatorTag.setText("R", juce::dontSendNotification);
+    for (const bool right : {false, true})
+    {
+        auto &label = right ? rightLocatorLabel : leftLocatorLabel;
+        addChildComponent(label);
+        label.setFont(TimecodeFont::getBoldFont(12.5f).withHorizontalScale(0.92f));
+        label.setJustificationType(juce::Justification::centredLeft);
+        label.setEditable(false, true, true); // a double click
+        label.setColour(juce::Label::textWhenEditingColourId, juce::Colour(APP_COLOR_TEXT_PRIMARY));
+        label.setColour(juce::Label::backgroundWhenEditingColourId, juce::Colours::black.withAlpha(0.35f));
+        label.setColour(juce::Label::outlineWhenEditingColourId, juce::Colour(0xFF7CD992u).withAlpha(0.6f));
+        label.onEditorShow = [&label]()
+        {
+            if (auto *editor = label.getCurrentTextEditor())
+            {
+                editor->setFont(label.getFont());
+                editor->setJustification(juce::Justification::centredLeft);
+                editor->setInputRestrictions(12, "0123456789:. ");
+                editor->selectAll();
+            }
+        };
+        label.onTextChange = [this, right, &label]()
+        {
+            const auto typed = timecode::parse(label.getText().toStdString());
+            if (typed && onLocatorEntered)
+                onLocatorEntered(right, *typed);
+            refreshLocatorText();
+        };
+    }
+    refreshLocatorText();
+
     // Zoom slider
     addAndMakeVisible(zoomLabel);
     addAndMakeVisible(zoomSlider);
@@ -453,9 +496,31 @@ void ToolbarComponent::resized()
                             transportCapsuleH);
     }
 
+    // The locators right of the edit tools, one over the other; the file
+    // name after them.
+    int afterLocators = toolContainerBounds.getRight() + 14;
+    {
+        constexpr int locatorWidth = 92, tagWidth = 12;
+        const int locatorLeft = afterLocators;
+        const bool locatorsFit = locatorsShown && locatorLeft + locatorWidth <= scaleSelectionButton.getX() - 12;
+        const int half = transportCapsuleH / 2;
+        for (const bool rightOne : {false, true})
+        {
+            auto &tag = rightOne ? rightLocatorTag : leftLocatorTag;
+            auto &label = rightOne ? rightLocatorLabel : leftLocatorLabel;
+            const int y = transportCapsuleY + (rightOne ? half : 0);
+            tag.setVisible(locatorsFit);
+            label.setVisible(locatorsFit);
+            tag.setBounds(locatorLeft, y, tagWidth, half);
+            label.setBounds(locatorLeft + tagWidth, y, locatorWidth - tagWidth, half);
+        }
+        if (locatorsFit)
+            afterLocators += locatorWidth + 10;
+    }
+
     // The open project's file name, between the edit tools and the scale.
     {
-        const int left = toolContainerBounds.getRight() + 14;
+        const int left = afterLocators;
         const int right = scaleSelectionButton.getX() - 12;
         const int width = std::max(0, right - left);
         const bool showName = documentFile != juce::File{} && width >= 60;
@@ -816,6 +881,38 @@ void ToolbarComponent::setProgress(float progress)
 void ToolbarComponent::setStatusMessage(const juce::String &message)
 {
     juce::ignoreUnused(message);
+}
+
+void ToolbarComponent::setLocatorsShown(bool shown)
+{
+    if (locatorsShown == shown)
+        return;
+    locatorsShown = shown;
+    resized();
+}
+
+void ToolbarComponent::setLocators(double leftSeconds, double rightSeconds, bool set)
+{
+    if (locatorSeconds[0] == leftSeconds && locatorSeconds[1] == rightSeconds && locatorsSet == set)
+        return;
+    locatorSeconds[0] = leftSeconds;
+    locatorSeconds[1] = rightSeconds;
+    locatorsSet = set;
+    refreshLocatorText();
+}
+
+void ToolbarComponent::refreshLocatorText()
+{
+    for (const bool right : {false, true})
+    {
+        auto &label = right ? rightLocatorLabel : leftLocatorLabel;
+        if (label.isBeingEdited())
+            continue; // not over what is being typed
+        label.setText(formatTime(locatorSeconds[right ? 1 : 0]), juce::dontSendNotification);
+        label.setColour(juce::Label::textColourId,
+                        locatorsSet ? APP_COLOR_TEXT_PRIMARY : juce::Colour(APP_COLOR_TEXT_MUTED));
+        label.setTooltip(TR(right ? "tooltip.right_locator" : "tooltip.left_locator"));
+    }
 }
 
 void ToolbarComponent::updateTimeDisplay()

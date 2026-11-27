@@ -144,9 +144,24 @@ void whatItShows()
     CHECK(panel.rowBounds("v").getBottom() < panel.rowBounds("a").getY());
     CHECK(panel.rowBounds("a").getBottom() < panel.rowBounds("b").getY());
     CHECK(panel.rowBounds("b").getBottom() < panel.addReferenceButton().getY());
-    // A double click puts a fader back: 0 dB for the voice, -6 for a reference track.
+    // Cmd+click (or a double click) puts a fader back to 0 dB, any track's.
     CHECK(panel.fader("v")->getDoubleClickReturnValue() == 0.0);
-    CHECK(panel.fader("a")->getDoubleClickReturnValue() == -6.0);
+    CHECK(panel.fader("a")->getDoubleClickReturnValue() == 0.0);
+    {
+        auto* fader = panel.fader("a");
+        const auto at = fader->getLocalBounds().getCentre().toFloat().translated(-30.0f, 0.0f);
+        const auto mods = juce::ModifierKeys(juce::ModifierKeys::commandModifier | juce::ModifierKeys::leftButtonModifier);
+        const juce::MouseEvent click(juce::Desktop::getInstance().getMainMouseSource(), at, mods, 1.0f, 0, 0, 0, 0,
+                                     fader, fader, juce::Time::getCurrentTime(), at, juce::Time::getCurrentTime(), 1,
+                                     false);
+        heard.said.clear();
+        fader->mouseDown(click);
+        fader->mouseUp(click.withNewPosition(at));
+        pump();
+        CHECK(fader->getValue() == 0.0);
+        CHECK(heard.only("gain a 0.0"));
+        panel.setState(state); // back as the session has it
+    }
     // The same rows given again: nothing is said of the height.
     panel.setState(state);
     CHECK(heard.heights == 2);

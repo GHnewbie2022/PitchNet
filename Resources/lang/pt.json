@@ -418,6 +418,8 @@
   "export.track": "Faixa",
   "export.range": "Intervalo",
   "lane.accompaniment": "Acomp.",
+  "tooltip.left_locator": "Localizador esquerdo (clique duplo para digitar um tempo)",
+  "tooltip.right_locator": "Localizador direito (clique duplo para digitar um tempo)",
   "export.range_whole": "Projeto inteiro",
   "export.range_locators": "Entre os localizadores",
   "export.track_voice": "Voz",

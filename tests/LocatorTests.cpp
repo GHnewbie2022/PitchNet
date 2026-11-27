@@ -4,6 +4,8 @@
 // plug-in's ruler as before). The real PianoRollComponent and the mouse
 // calls the App gets.
 #include "../Source/UI/PianoRollComponent.h"
+#include "../Source/UI/ToolbarComponent.h"
+#include "../Source/Models/SongLocators.h"
 #include "../Source/UI/PianoRoll/PianoRollInteractionContext.h"
 #include "../Source/Undo/KeyFlagEdits.h"
 #include "../Source/Undo/PitchUndoManager.h"
@@ -234,6 +236,48 @@ void theAccompanimentLane(PianoRollComponent &roll)
   CHECK(sameImage(without, picture(roll)));
   roll.setLaneClip(std::nullopt);
 }
+
+// 6. The locators' times on the toolbar (the user, 2026-11-27): shown as
+// MM:SS:mmm, dim with none set; a double click types one, which is said
+// once; the rule for what it makes of the two (locators::typed, as the
+// window calls it): never past the other, a frame short of it.
+void typedOnTheToolbar()
+{
+  const double frame = static_cast<double>(HOP_SIZE) / SAMPLE_RATE;
+  auto made = locators::typed(30.0, 45.5, true, false, 40.0, frame);
+  CHECK(made && made->first == 40.0 && made->second == 45.5);
+  made = locators::typed(30.0, 45.5, true, false, 50.0, frame); // the left past the right
+  CHECK(made && made->first == 50.0 && std::abs(made->second - (50.0 + frame)) < 1.0e-12);
+  made = locators::typed(30.0, 45.5, true, true, 20.0, frame); // the right before the left
+  CHECK(made && std::abs(made->first - (20.0 - frame)) < 1.0e-12 && made->second == 20.0);
+  made = locators::typed(0.0, 0.0, false, false, 10.0, frame); // none yet
+  CHECK(made && made->first == 10.0 && made->second == 14.0);
+  made = locators::typed(0.0, 0.0, false, true, 2.0, frame);
+  CHECK(made && made->first == 0.0 && made->second == 2.0);
+  CHECK(!locators::typed(30.0, 45.5, true, true, 0.0, frame));
+  made = locators::typed(30.0, 45.5, true, false, -3.0, frame);
+  CHECK(made && made->first == 0.0);
+
+  ToolbarComponent toolbar;
+  toolbar.setSize(1400, 60);
+  toolbar.setLocatorsShown(true);
+  toolbar.setLocators(30.0, 45.5, true);
+  auto &left = toolbar.locatorLabel(false);
+  auto &right = toolbar.locatorLabel(true);
+  CHECK(left.isVisible() && right.isVisible());
+  CHECK(left.getText() == "00:30:000" && right.getText() == "00:45:500");
+  CHECK(left.getBounds().getBottom() <= right.getY()); // the left over the right
+  CHECK(!left.isEditableOnSingleClick() && left.isEditableOnDoubleClick());
+  std::vector<std::pair<bool, double>> said;
+  toolbar.onLocatorEntered = [&](bool isRight, double seconds) { said.push_back({isRight, seconds}); };
+  right.setText("01:02:500", juce::sendNotificationSync);
+  CHECK(said.size() == 1 && said[0].first && std::abs(said[0].second - 62.5) < 1.0e-9);
+  CHECK(right.getText() == "00:45:500"); // shown as the window says until it does
+  left.setText("garbage", juce::sendNotificationSync);
+  CHECK(said.size() == 1 && left.getText() == "00:30:000");
+  toolbar.setLocatorsShown(false);
+  CHECK(!left.isVisible() && !right.isVisible());
+}
 } // namespace
 
 int main()
@@ -245,6 +289,9 @@ int main()
     eachByItself(roll);
     notShown(roll);
     theAccompanimentLane(roll);
+  }
+  {
+    typedOnTheToolbar();
   }
   std::printf("LocatorTests: all passed\n");
   return 0;

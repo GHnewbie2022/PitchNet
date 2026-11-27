@@ -672,6 +672,32 @@ void MainComponent::publishLaneClip() {
   pianoRoll.setLaneClip(std::move(clip));
 }
 
+void MainComponent::setLocatorTyped(bool right, double seconds) {
+  auto *project = getProject();
+  if (project == nullptr || isPluginMode())
+    return;
+  // Never past the other one (a frame short of it), as when it is dragged.
+  const auto loop = project->getLoopRange();
+  const auto made = locators::typed(loop.startSeconds, loop.endSeconds, loop.endSeconds > loop.startSeconds, right,
+                                    seconds, static_cast<double>(HOP_SIZE) / SAMPLE_RATE);
+  if (!made)
+    return;
+  project->setLoopRange(made->first, made->second);
+  project->setLoopEnabled(loop.enabled); // the cycle as it was
+  if (pianoRoll.onLoopRangeChanged)
+    pianoRoll.onLoopRangeChanged(project->getLoopRange());
+  leadTracks.syncLocatorsFromCanvas();
+  refreshToolbarLocators();
+}
+
+void MainComponent::refreshToolbarLocators() {
+  const auto *project = getProject();
+  if (project == nullptr || isPluginMode())
+    return;
+  const auto &loop = project->getLoopRange();
+  toolbar.setLocators(loop.startSeconds, loop.endSeconds, loop.endSeconds > loop.startSeconds);
+}
+
 void MainComponent::refreshMixerPanel() {
   if (isPluginMode())
     return;

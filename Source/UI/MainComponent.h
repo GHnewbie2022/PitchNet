@@ -628,6 +628,8 @@ private:
   juce::String selectedLeadShown; // the lead on the canvas when the panel last looked
   static constexpr int kAccompanimentLaneHeight = 40;
   void publishLaneClip(); // the accompaniment, to the piano roll's lane
+  void setLocatorTyped(bool right, double seconds); // the toolbar's locator typed
+  void refreshToolbarLocators();
   void refreshMixerPanel();
   void connectMixerPanel();
   void selectTrack(const juce::String &id);

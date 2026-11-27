@@ -86,6 +86,13 @@ public:
     bool isHostTransportAvailable() const { return hostTransportAvailable; }
     void setToolGroupEnabled(bool enabled);
     void setCurrentTime(double time);
+    // The left and right locators beside the time (the standalone; the user,
+    // 2026-11-27, as Cubase's transport shows them): each double-clicked to
+    // type a time. `set` false: none yet (shown dim).
+    void setLocatorsShown(bool shown);
+    void setLocators(double leftSeconds, double rightSeconds, bool set);
+    std::function<void(bool right, double seconds)> onLocatorEntered;
+    juce::Label& locatorLabel(bool right) { return right ? rightLocatorLabel : leftLocatorLabel; }
     // The open project's file name (tooltip: its full path); empty hides it.
     void setDocumentName(const juce::File& file);
     // The project's recording, its full path on a line under the name (which
@@ -199,6 +206,11 @@ private:
     juce::Rectangle<int> timeCapsuleBounds;      // For drawing centered time capsule
 
     juce::Label timeLabel;
+    juce::Label leftLocatorTag, rightLocatorTag, leftLocatorLabel, rightLocatorLabel;
+    bool locatorsShown = false;
+    double locatorSeconds[2] = {0.0, 0.0};
+    bool locatorsSet = false;
+    void refreshLocatorText();
     juce::Label documentLabel;
     juce::File documentFile;
     juce::Label sourceLabel;
