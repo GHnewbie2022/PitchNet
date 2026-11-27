@@ -4826,6 +4826,7 @@ int main(int argc, char **argv)
   // files chosen; files: none chosen; files-project: n leads named);
   // --drop <file>...: on `files`, those files read and sorted as a drop is
   // (wizard::measure, sortDropped), the line said under them too; --drag: the box lit as when files are dragged over;
+  // --preview-at <seconds>: the files heard together, played to there;
   // --scroll <first>: the list scrolled to that line.
   if (argc >= 5 && juce::String::fromUTF8(argv[3]) == "--wizard-shot")
   {
@@ -4840,6 +4841,7 @@ int main(int argc, char **argv)
     int voices = 1, scroll = 0;
     juce::Array<juce::File> drop;
     bool drag = false;
+    double previewAt = -1.0;
     std::vector<std::pair<int, int>> modes;
     for (int i = 5; i < argc; ++i)
     {
@@ -4861,6 +4863,8 @@ int main(int argc, char **argv)
         drop.add(juce::File::getCurrentWorkingDirectory().getChildFile(next()));
       else if (arg == "--drag")
         drag = true;
+      else if (arg == "--preview-at")
+        previewAt = next().getDoubleValue();
       else if (arg == "--mode")
       {
         // --mode <stretch, from 1> <mode, ScaleMode's number: 1 major, 2 minor, 11 mixolydian...>
@@ -5032,6 +5036,12 @@ int main(int argc, char **argv)
     overlay.scrollLinesTo(scroll);
     if (drag)
       overlay.setDragOver(true);
+    if (previewAt >= 0.0)
+    {
+      overlay.previewIsPlaying = [] { return true; };
+      overlay.previewSeconds = [previewAt] { return previewAt; };
+      overlay.refresh();
+    }
     std::printf("wizard %s (%s): card %s, shot %s\n", page.toRawUTF8(),
                 Localization::getInstance().getLanguage().toRawUTF8(),
                 overlay.cardBounds().toString().toRawUTF8(), writePng(overlay, output) ? "ok" : "FAILED");

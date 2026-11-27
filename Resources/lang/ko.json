@@ -475,5 +475,8 @@
   "wizard.sep": ", ",
   "wizard.sep_major": "; ",
   "wizard.sorted_no_band": "반주 없음",
-  "wizard.new_singer": "새 가수"
+  "wizard.new_singer": "새 가수",
+  "wizard.must_align": "모든 트랙의 시작점이 같아야 합니다",
+  "wizard.preview_play": "모두 함께 재생",
+  "wizard.preview_stop": "정지"
 }

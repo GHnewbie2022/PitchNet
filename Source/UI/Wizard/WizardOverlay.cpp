@@ -20,6 +20,9 @@ constexpr int kCardsHeight = 104;
 constexpr int kWaitHeight = 90;
 constexpr int kScrollWidth = 8;
 constexpr int kDropHeight = 64;      // the box to drop every track in
+constexpr int kBigDropHeight = 210;  // ... before any file: all the page has
+constexpr int kNoteHeight = 26;      // the reminder under it
+constexpr int kPreviewButton = 40;   // ▶／■
 constexpr int kSingerHeight = 28;    // a singer's name above their rows
 constexpr int kIndent = 14;          // a singer's rows, under their name
 // The items of a row's menu.
@@ -47,6 +50,12 @@ WizardOverlay::WizardOverlay(wizard::Model& modelToShow) : model(modelToShow)
     {
         if (onChooseFiles)
             onChooseFiles();
+    };
+    preview.onClick = [this]
+    {
+        if (onPreviewPlayStop)
+            onPreviewPlayStop();
+        refresh();
     };
     voiceScroll.setAutoHide(false);
     voiceScroll.addListener(this);
@@ -91,7 +100,7 @@ WizardOverlay::WizardOverlay(wizard::Model& modelToShow) : model(modelToShow)
     };
     automatic.setEnabled(false); // the rules are not written yet
     keyCheck.setModel(&model);
-    for (auto* child : std::initializer_list<juce::Component*>{&chooseFiles, &voiceScroll,
+    for (auto* child : std::initializer_list<juce::Component*>{&chooseFiles, &preview, &voiceScroll,
                                                                &chooseBacking, &cancel, &start, &alignedToggle,
                                                                &referenceBox, &keyCheck, &manual, &automatic})
         addChildComponent(child);
@@ -119,6 +128,9 @@ int WizardOverlay::cardHeight() const
     switch (model.page)
     {
     case wizard::Page::files:
+        if (emptyStart())
+            return kPad + kTitleHeight + kGap + kBigDropHeight + kNoteHeight + kGap + kMessageHeight + kGap +
+                   kFooterHeight + kPad;
         return filesFixedHeight() + linesHeight();
     case wizard::Page::analysing:
         return kPad + kWaitHeight + kPad;
@@ -214,7 +226,65 @@ juce::Rectangle<int> WizardOverlay::filesTop() const
 
 juce::Rectangle<int> WizardOverlay::dropBoxBounds() const
 {
-    return takesDrops() ? filesTop().removeFromTop(kDropHeight) : juce::Rectangle<int>();
+    if (!takesDrops())
+        return {};
+    return filesTop().removeFromTop(emptyStart() ? kBigDropHeight : kDropHeight);
+}
+
+juce::Rectangle<int> WizardOverlay::alignNoteBounds() const
+{
+    if (!emptyStart())
+        return {};
+    auto area = filesTop();
+    area.removeFromTop(kBigDropHeight);
+    return area.removeFromTop(kNoteHeight);
+}
+
+double WizardOverlay::previewLength() const
+{
+    double longest = 0.0;
+    for (const auto& file : model.previewFiles())
+        if (const auto found = model.peaks.find(file.getFullPathName()); found != model.peaks.end())
+            longest = std::max(longest, static_cast<double>(found->second.size()) / referenceaudio::kPeaksPerSecond);
+    return longest;
+}
+
+// The bar's columns: the loudest of the accompaniment, and of the voices,
+// in each - made again only when the files, their peaks or the bar change.
+void WizardOverlay::rebuildWave()
+{
+    const auto files = model.previewFiles();
+    juce::String key = juce::String(previewBar.getWidth());
+    for (const auto& file : files)
+    {
+        const auto found = model.peaks.find(file.getFullPathName());
+        key << "|" << file.getFullPathName() << ":" << (found == model.peaks.end() ? 0 : (int) found->second.size());
+    }
+    if (key == waveFor)
+        return;
+    waveFor = key;
+    const int columns = std::max(0, previewBar.getWidth());
+    waveBand.assign(static_cast<size_t>(columns), 0.0f);
+    waveVoices.assign(static_cast<size_t>(columns), 0.0f);
+    const double length = previewLength();
+    if (columns == 0 || length <= 0.0)
+        return;
+    const double perColumn = length * referenceaudio::kPeaksPerSecond / columns;
+    for (const auto& file : files)
+    {
+        const auto found = model.peaks.find(file.getFullPathName());
+        if (found == model.peaks.end())
+            continue;
+        auto& into = file == model.backing ? waveBand : waveVoices;
+        const auto& p = found->second;
+        for (int c = 0; c < columns; ++c)
+        {
+            const auto from = static_cast<size_t>(c * perColumn);
+            const auto to = std::min(p.size(), static_cast<size_t>((c + 1) * perColumn) + 1);
+            for (size_t i = from; i < to; ++i)
+                into[static_cast<size_t>(c)] = std::max(into[static_cast<size_t>(c)], p[i]);
+        }
+    }
 }
 
 juce::Rectangle<int> WizardOverlay::voicesArea() const
@@ -222,11 +292,15 @@ juce::Rectangle<int> WizardOverlay::voicesArea() const
     auto area = filesTop();
     if (takesDrops())
         area.removeFromTop(kDropHeight + kGap);
+    if (emptyStart())
+        return area.withHeight(0);
     return area.removeFromTop(linesHeight());
 }
 
 juce::Rectangle<int> WizardOverlay::lineBounds(int line) const
 {
+    if (emptyStart())
+        return {}; // no rows yet
     if (line < firstLine || line >= firstLine + linesShown())
         return {};
     const auto all = lines();
@@ -258,6 +332,8 @@ juce::Rectangle<int> WizardOverlay::singerLineBounds(int singer) const
 
 int WizardOverlay::rowAt(juce::Point<int> position) const
 {
+    if (emptyStart())
+        return -1; // no rows shown yet
     const auto all = lines();
     for (int line = firstLine; line < firstLine + linesShown(); ++line)
         if (all[static_cast<size_t>(line)].voice >= 0 && lineBounds(line).contains(position))
@@ -267,6 +343,8 @@ int WizardOverlay::rowAt(juce::Point<int> position) const
 
 juce::Rectangle<int> WizardOverlay::backingRow() const
 {
+    if (emptyStart())
+        return {};
     const auto voices = voicesArea();
     return voices.withY(voices.getBottom()).withHeight(kRowHeight);
 }
@@ -326,19 +404,27 @@ void WizardOverlay::refresh()
         const auto line = static_cast<size_t>(firstLine + row);
         // An open project's leads too: one chosen again is analysed anew
         // (the user, 2026-11-27). A singer's name has none.
-        chooseVoices[row]->setVisible(files && row < linesShown() && all[line].voice >= 0 &&
+        chooseVoices[row]->setVisible(files && !emptyStart() && row < linesShown() && all[line].voice >= 0 &&
                                       (!model.existingProject || !model.existingVoiceNames.empty()));
     }
     chooseFiles.setVisible(files && takesDrops());
-    const bool scrolling = files && scrolls();
+    const bool scrolling = files && !emptyStart() && scrolls();
     voiceScroll.setVisible(scrolling);
     if (scrolling)
     {
         voiceScroll.setRangeLimits(0.0, lineCount(), juce::dontSendNotification);
         voiceScroll.setCurrentRange(firstLine, linesShown(), juce::dontSendNotification);
     }
-    chooseBacking.setVisible(files);
-    alignedToggle.setVisible(files);
+    chooseBacking.setVisible(files && !emptyStart());
+    // An open project's tick; a new project's files are heard instead (the
+    // user, 2026-11-28: said to start together before they are dropped).
+    alignedToggle.setVisible(files && !takesDrops());
+    preview.setVisible(files && previews());
+    if (files && onPreviewSync)
+        onPreviewSync();
+    shownPlaying = previewIsPlaying && previewIsPlaying();
+    preview.setButtonText(juce::String::fromUTF8(shownPlaying ? "\xe2\x96\xa0" : "\xe2\x96\xb6"));
+    preview.setTitle(TR(shownPlaying ? "wizard.preview_stop" : "wizard.preview_play"));
     alignedToggle.setEnabled(model.hasBacking());
     alignedToggle.setToggleState(model.aligned, juce::dontSendNotification);
     // The session's reference tracks, to choose the accompaniment from.
@@ -380,7 +466,7 @@ void WizardOverlay::refresh()
 
 void WizardOverlay::visibilityChanged()
 {
-    if (isShowing() && model.page == wizard::Page::keyCheck)
+    if (isShowing() && (model.page == wizard::Page::keyCheck || (model.page == wizard::Page::files && previews())))
         startTimerHz(20);
     else
         stopTimer();
@@ -388,6 +474,16 @@ void WizardOverlay::visibilityChanged()
 
 void WizardOverlay::timerCallback()
 {
+    if (model.page == wizard::Page::files)
+    {
+        // The files heard together: where they are, and ▶ once they end.
+        const bool playing = previewIsPlaying && previewIsPlaying();
+        if (playing != shownPlaying)
+            refresh();
+        else if (playing)
+            repaint(previewBar.getUnion(previewTime).expanded(4));
+        return;
+    }
     if (onTick)
         onTick();
 }
@@ -407,19 +503,39 @@ void WizardOverlay::resized()
         {
             // "Choose files…" in the box, under its words.
             auto box = dropBoxBounds().reduced(0, 10);
-            box.removeFromTop(box.getHeight() / 2);
-            chooseFiles.setBounds(box.withSizeKeepingCentre(150, std::min(box.getHeight(), 28)));
+            if (emptyStart())
+                chooseFiles.setBounds(box.withSizeKeepingCentre(170, 32).translated(0, 22));
+            else
+            {
+                box.removeFromTop(box.getHeight() / 2);
+                chooseFiles.setBounds(box.withSizeKeepingCentre(150, std::min(box.getHeight(), 28)));
+            }
         }
         voiceScroll.setBounds(voicesArea().removeFromRight(kScrollWidth));
         chooseBacking.setBounds(backingRow().removeFromRight(kChooseWidth).reduced(0, 4));
         referenceBox.setBounds(backingWell());
-        // The tick beside the buttons it lets go (the user, 2026-11-27: where
-        // the eye already is when about to start).
         auto footer = card.reduced(kPad).removeFromBottom(kFooterHeight);
         start.setBounds(footer.removeFromRight(130));
         footer.removeFromRight(10);
         cancel.setBounds(footer.removeFromRight(96));
         footer.removeFromRight(18);
+        previewBar = previewTime = {};
+        alignedText = {};
+        if (takesDrops())
+        {
+            if (!previews())
+                break; // nothing to hear yet
+            // The files heard together: ▶, the song's waveform, the time.
+            preview.setBounds(footer.removeFromLeft(kPreviewButton).withSizeKeepingCentre(kPreviewButton, kPreviewButton - 6));
+            footer.removeFromLeft(10);
+            previewTime = footer.removeFromRight(96);
+            footer.removeFromRight(6);
+            previewBar = footer.reduced(0, 2);
+            rebuildWave();
+            break;
+        }
+        // An open project's tick, beside the buttons it lets go (the user,
+        // 2026-11-27: where the eye already is when about to start).
         const int textWidth = juce::jmin(footer.getWidth() - 44,
                                          static_cast<int>(std::ceil(juce::GlyphArrangement::getStringWidth(
                                              AppFont::getFont(13.5f), TR("wizard.aligned")))) + 4);
@@ -502,9 +618,31 @@ void WizardOverlay::paint(juce::Graphics& g)
             g.fillPath(dashed);
             auto words = dropBoxBounds().reduced(12, 10);
             g.setColour(dragOver ? wizardui::kChosen : wizardui::kText);
-            g.setFont(AppFont::getFont(14.5f));
-            g.drawFittedText(TR("wizard.drop_all"), words.removeFromTop(words.getHeight() / 2),
-                             juce::Justification::centred, 1, 0.85f);
+            if (emptyStart())
+            {
+                g.setFont(AppFont::getFont(17.0f));
+                g.drawFittedText(TR("wizard.drop_all"), words.withSizeKeepingCentre(words.getWidth(), 26).translated(0, -18),
+                                 juce::Justification::centred, 1, 0.85f);
+                // Before anything is dropped: they must start together.
+                g.setColour(APP_COLOR_ALERT_WARNING);
+                g.setFont(AppFont::getFont(14.0f));
+                g.drawFittedText(TR("wizard.must_align"), alignNoteBounds().withTrimmedTop(6),
+                                 juce::Justification::centred, 1, 0.85f);
+            }
+            else
+            {
+                g.setFont(AppFont::getFont(14.5f));
+                g.drawFittedText(TR("wizard.drop_all"), words.removeFromTop(words.getHeight() / 2),
+                                 juce::Justification::centred, 1, 0.85f);
+            }
+        }
+        if (emptyStart())
+        {
+            area.setTop(alignNoteBounds().getBottom() + kGap);
+            g.setColour(APP_COLOR_ALERT_WARNING);
+            g.setFont(AppFont::getFont(12.5f));
+            g.drawFittedText(message, area.removeFromTop(kMessageHeight), juce::Justification::centredLeft, 2, 0.9f);
+            break;
         }
         const auto all = lines();
         const bool chooser = !model.existingProject || !model.existingVoiceNames.empty();
@@ -550,6 +688,9 @@ void WizardOverlay::paint(juce::Graphics& g)
                 label << juce::String::fromUTF8(" \xe2\x96\xbe");
             row(bounds, label, name, TR("wizard.drop_here"), chooser, false, namesSingers() ? kIndent : 0);
         }
+        // A line between the voices and the accompaniment (the user, 2026-11-28).
+        g.setColour(wizardui::kOutline);
+        g.fillRect(backingRow().withHeight(1).translated(0, -1));
         row(backingRow(), TR("wizard.backing"), model.backing.getFileName(),
             model.existingProject ? TR("wizard.no_backing") : TR("wizard.drop_here"), true,
             model.offersReferences);
@@ -560,6 +701,42 @@ void WizardOverlay::paint(juce::Graphics& g)
         g.setColour(APP_COLOR_ALERT_WARNING);
         g.setFont(AppFont::getFont(12.5f));
         g.drawFittedText(message, area.removeFromTop(kMessageHeight), juce::Justification::centredLeft, 2, 0.9f);
+        if (!previewBar.isEmpty())
+        {
+            // The song's waveform: the accompaniment grey, the voices over
+            // it; where it plays from; the time.
+            g.setColour(wizardui::kInset);
+            g.fillRoundedRectangle(previewBar.toFloat(), 6.0f);
+            const float mid = static_cast<float>(previewBar.getCentreY());
+            const float half = previewBar.getHeight() * 0.5f - 3.0f;
+            const auto column = [&](const std::vector<float>& wave, juce::Colour colour)
+            {
+                g.setColour(colour);
+                for (size_t c = 0; c < wave.size(); ++c)
+                {
+                    const float h = std::max(0.5f, std::min(1.0f, std::sqrt(wave[c])) * half);
+                    g.fillRect(juce::Rectangle<float>(static_cast<float>(previewBar.getX() + static_cast<int>(c)), mid - h, 1.0f, h * 2.0f));
+                }
+            };
+            column(waveBand, wizardui::kOutline.brighter(0.35f));
+            column(waveVoices, wizardui::kChosen.withAlpha(0.85f));
+            const double length = previewLength();
+            const double now = previewSeconds ? previewSeconds() : 0.0;
+            if (length > 0.0)
+            {
+                const int x = previewBar.getX() + juce::roundToInt(previewBar.getWidth() * juce::jlimit(0.0, 1.0, now / length));
+                g.setColour(wizardui::kText);
+                g.fillRect(x, previewBar.getY(), 2, previewBar.getHeight());
+            }
+            const auto clock = [](double t)
+            {
+                const int whole = static_cast<int>(t);
+                return juce::String(whole / 60) + ":" + juce::String(whole % 60).paddedLeft('0', 2);
+            };
+            g.setColour(APP_COLOR_TEXT_MUTED);
+            g.setFont(AppFont::getFont(12.5f));
+            g.drawText(clock(now) + " / " + clock(length), previewTime, juce::Justification::centredLeft, false);
+        }
         break;
     }
     case wizard::Page::analysing:
@@ -587,11 +764,19 @@ bool WizardOverlay::keyPressed(const juce::KeyPress& key)
             onCancel();
         return true;
     }
-    // The space bar is the transport's, on the key check too.
+    // The space bar is the transport's, on the key check too; on a new
+    // project's files page, it plays the files together.
     if (key == juce::KeyPress::spaceKey && model.page == wizard::Page::keyCheck)
     {
         if (keyCheck.onPlayStop)
             keyCheck.onPlayStop();
+        return true;
+    }
+    if (key == juce::KeyPress::spaceKey && model.page == wizard::Page::files && previews())
+    {
+        if (onPreviewPlayStop)
+            onPreviewPlayStop();
+        refresh();
         return true;
     }
     return true; // nothing under the overlay takes the keyboard
@@ -657,7 +842,7 @@ juce::String WizardOverlay::sortedMessage(const std::vector<wizard::DroppedFile>
 
 juce::Rectangle<int> WizardOverlay::voiceLabelBounds(int index) const
 {
-    if (model.existingProject)
+    if (model.existingProject || emptyStart())
         return {};
     auto row = voiceRow(index);
     if (row.isEmpty())
@@ -679,8 +864,35 @@ void WizardOverlay::mouseMove(const juce::MouseEvent& event)
     setMouseCursor(onName ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
 }
 
+void WizardOverlay::seekTo(int x)
+{
+    const double length = previewLength();
+    if (length <= 0.0 || previewBar.getWidth() <= 0 || !onPreviewSeek)
+        return;
+    onPreviewSeek(length * juce::jlimit(0.0, 1.0, (x - previewBar.getX()) / static_cast<double>(previewBar.getWidth())));
+    repaint(previewBar.getUnion(previewTime).expanded(4));
+}
+
+void WizardOverlay::mouseDown(const juce::MouseEvent& event)
+{
+    seeking = model.page == wizard::Page::files && previewBar.contains(event.getPosition());
+    if (seeking)
+        seekTo(event.x);
+}
+
+void WizardOverlay::mouseDrag(const juce::MouseEvent& event)
+{
+    if (seeking)
+        seekTo(event.x);
+}
+
 void WizardOverlay::mouseUp(const juce::MouseEvent& event)
 {
+    if (seeking)
+    {
+        seeking = false;
+        return;
+    }
     if (model.page != wizard::Page::files || model.existingProject)
         return;
     for (const auto& line : lines())
@@ -765,8 +977,9 @@ bool WizardOverlay::takeDroppedFiles(const juce::Array<juce::File>& files, juce:
         return false;
     if (!model.existingProject && onFilesDropped)
     {
-        // One file on a row is that row's; anything else is sorted.
-        if (files.size() == 1 && (rowAt(position) >= 0 || backingRow().contains(position)))
+        // One file on a row is that row's; anything else is sorted (and
+        // everything, before there are rows).
+        if (files.size() == 1 && !emptyStart() && (rowAt(position) >= 0 || backingRow().contains(position)))
             return takeDroppedFile(files.getFirst(), position);
         onFilesDropped(files);
         return true;

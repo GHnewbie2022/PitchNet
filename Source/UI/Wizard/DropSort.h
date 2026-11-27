@@ -58,6 +58,7 @@ struct DroppedFile
     double quiet = 0.0;      // accompaniment::quietShare
     bool read = true;        // false: could not be read (its sound unknown)
     std::vector<bool> active; // each half second: heard (accompaniment::activeBlocks)
+    std::vector<float> peaks; // referenceaudio::peaksOf: the files page draws them
 };
 
 /** A file read for the sorting (in the background: it reads all of it). */
@@ -66,10 +67,10 @@ inline DroppedFile measure(const juce::File& file)
     const auto read = referenceaudio::read(file, 0);
     if (!read.ok())
         return {file, 0.0, false, {}};
-    auto active = accompaniment::activeBlocks(referenceaudio::peaksOf(read.audio, read.rate),
-                                              referenceaudio::kPeaksPerSecond);
+    auto peaks = referenceaudio::peaksOf(read.audio, read.rate);
+    auto active = accompaniment::activeBlocks(peaks, referenceaudio::kPeaksPerSecond);
     const double quiet = accompaniment::quietShare(active);
-    return {file, quiet, true, std::move(active)};
+    return {file, quiet, true, std::move(active), std::move(peaks)};
 }
 
 struct DropSorted

@@ -53,6 +53,15 @@ public:
     std::function<void()> onChooseFiles;     // the box's "Choose files…"
     /** A row's menu: what was chosen for the row (its voice's index). */
     std::function<void(int, RowChoice)> onRowChoice;
+    /** A new project's files heard together (the user, 2026-11-28): ▶／■
+     *  (or the space bar), and the bar of the song's waveform pressed or
+     *  dragged (seconds); what plays is the window's (StemPreview). */
+    std::function<void()> onPreviewPlayStop;
+    std::function<void(double)> onPreviewSeek;
+    std::function<bool()> previewIsPlaying;
+    std::function<double()> previewSeconds;
+    /** The page shows other files (asked at every refresh): what plays follows. */
+    std::function<void()> onPreviewSync;
     std::function<void()> onChooseBacking, onStart, onCancel;
     std::function<void(bool)> onAligned;
     /** One of the session's reference tracks chosen as the accompaniment
@@ -94,6 +103,8 @@ public:
     void mouseWheelMove(const juce::MouseEvent& event, const juce::MouseWheelDetails& wheel) override;
     void mouseUp(const juce::MouseEvent& event) override;
     void mouseMove(const juce::MouseEvent& event) override;
+    void mouseDown(const juce::MouseEvent& event) override;
+    void mouseDrag(const juce::MouseEvent& event) override;
 
     // For tests and screenshots.
     /** The "Choose…" of lead `index` (shown when its row is). */
@@ -103,8 +114,18 @@ public:
     /** The first line shown; scrolled to `first` (held to the lines). */
     int firstLineShown() const { return firstLine; }
     void scrollLinesTo(int first);
-    /** The box to drop every track in (a new project's); empty otherwise. */
+    /** The box to drop every track in (a new project's); empty otherwise.
+     *  Before any file, it is all the page has, large, with the reminder
+     *  under it that every track must start together. */
     juce::Rectangle<int> dropBoxBounds() const;
+    juce::Rectangle<int> alignNoteBounds() const; // the reminder; empty once there are files
+    /** The new project's files played together: its button, and the bar of
+     *  the song's waveform (empty before any file, and for an open project,
+     *  which has the tick instead). */
+    juce::Button& previewButton() { return preview; }
+    juce::Rectangle<int> previewBarBounds() const { return previewBar; }
+    /** The song's length the bar is drawn for (seconds): its files' peaks. */
+    double previewLength() const;
     bool dragIsOver() const { return dragOver; }
     /** One line of the rows: a singer's name (voice -1), or a row. */
     struct Line
@@ -146,6 +167,10 @@ private:
     int maxFirstLine() const;
     bool scrolls() const { return maxFirstLine() > 0; }
     bool takesDrops() const { return !model.existingProject; } // the box to drop every track in
+    bool emptyStart() const { return takesDrops() && !model.hasFiles(); }
+    bool previews() const { return takesDrops() && model.hasFiles(); }
+    void rebuildWave();
+    void seekTo(int x);
     /** A singer's name above their rows: two or more singers, or rows of no
      *  one known. */
     bool namesSingers() const;
@@ -161,11 +186,16 @@ private:
     juce::String message;
     juce::Rectangle<int> card;
     juce::Rectangle<int> alignedText; // the tick's words, beside the buttons
+    juce::Rectangle<int> previewBar, previewTime;
     int firstLine = 0;
     bool dragOver = false;
+    bool seeking = false;       // pressed on the bar: drags move it
+    bool shownPlaying = false;  // as the button shows it
+    std::vector<float> waveBand, waveVoices; // a column each of previewBar
+    juce::String waveFor;       // what the columns were made of
 
     juce::OwnedArray<wizardui::PillButton> chooseVoices; // kLinesShown: for the lines shown
-    wizardui::PillButton chooseFiles;
+    wizardui::PillButton chooseFiles, preview;
     juce::ScrollBar voiceScroll{true};
     wizardui::PillButton chooseBacking, cancel, start{true};
     StyledToggleButton alignedToggle;

@@ -69,23 +69,26 @@ void fill(Project& project, int frames)
     audio.warpMap.setLength(static_cast<double>(frames));
 }
 
-// 29. A new project: both files and the tick, before it may go on.
+// 29. A new project: a row's recording and the accompaniment, before it
+// may go on - no tick: its files are said to start together before they are
+// dropped, and heard together on the page (the user, 2026-11-28).
 void aNewProjectNeedsBothFilesAndTheTick()
 {
     auto model = wizard::Model::fresh();
     CHECK(model.page == wizard::Page::files && !model.existingProject);
-    CHECK(!model.canAnalyse());
+    CHECK(!model.canAnalyse() && !model.hasFiles() && model.previewFiles().isEmpty());
     model.setVoice(0, voiceFile);
-    CHECK(!model.canAnalyse());
-    model.aligned = true; // a tick with no accompaniment to tick for
-    CHECK(!model.canAnalyse());
+    CHECK(!model.canAnalyse() && model.hasFiles());
     model.setBacking(backingFile);
-    CHECK(!model.aligned && !model.canAnalyse()); // the tick was not for this file
-    model.aligned = true;
-    CHECK(model.canAnalyse());
+    CHECK(!model.aligned && model.canAnalyse());
+    CHECK(model.previewFiles() == juce::Array<juce::File>({voiceFile, backingFile}));
     CHECK(!model.nothingToAsk());
     model.setVoice(0, juce::File{});
-    CHECK(!model.canAnalyse());
+    CHECK(!model.canAnalyse() && model.hasFiles() && model.previewFiles() == juce::Array<juce::File>({backingFile}));
+    // Each file's peaks, kept for the page's waveform (none: nothing kept).
+    model.keepPeaks(backingFile, {0.1f, 0.5f});
+    model.keepPeaks(voiceFile, {});
+    CHECK(model.peaks.size() == 1 && model.peaks[backingFile.getFullPathName()].size() == 2);
 }
 
 // 29b. Several singers (the user, 2026-11-28: nobody says how many - the
@@ -105,7 +108,6 @@ void severalLeads()
     model.setVoice(1, b);
     model.setVoice(5, c); // no such row
     model.setBacking(backingFile);
-    model.aligned = true;
     CHECK(!model.canAnalyse()); // the harmony's row has none
     model.setVoice(2, b);
     CHECK(model.voicesClash() && !model.canAnalyse()); // b twice

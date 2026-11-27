@@ -124,6 +124,14 @@ void MainComponent::showWizard(bool fromWelcome) {
       wizardTakeFile(file, index);
     };
     wizardOverlay->onFilesDropped = [this](const juce::Array<juce::File> &files) { wizardTakeFiles(files); };
+    wizardOverlay->onPreviewPlayStop = [this] { wizardPreviewPlayStop(); };
+    wizardOverlay->onPreviewSeek = [this](double seconds) { wizardPreviewSeek(seconds); };
+    wizardOverlay->previewIsPlaying = [this] { return wizardPreview != nullptr && wizardPreview->isPlaying(); };
+    wizardOverlay->previewSeconds = [this] { return wizardPreview != nullptr ? wizardPreview->position() : 0.0; };
+    wizardOverlay->onPreviewSync = [this] {
+      if (wizardPreview != nullptr)
+        wizardPreview->setFiles(wizardModel.previewFiles());
+    };
     wizardOverlay->onChooseReference = [this](const juce::String &id) {
       // One of the session's reference tracks, or (an empty id) none.
       if (id.isEmpty())
@@ -203,6 +211,8 @@ void MainComponent::showWizardPage(wizard::Page page, const juce::String &messag
   if (wizardOverlay == nullptr)
     return;
   wizardModel.page = page;
+  if (page != wizard::Page::files)
+    wizardPreview.reset(); // what was heard on the files page stops
   wizardOverlay->setMessage(message);
   layOutStartScreen(*wizardOverlay, kWizardCardSize);
   wizardOverlay->setVisible(true);
@@ -214,6 +224,7 @@ void MainComponent::showWizardPage(wizard::Page page, const juce::String &messag
 void MainComponent::closeWizard(bool cancelled) {
   ++wizardGeneration; // what is on its way is for a wizard that is gone
   afterAudioLoaded = nullptr;
+  wizardPreview.reset();
   wizardLeaveKeyCheck();
   if (wizardOverlay != nullptr)
     wizardOverlay->setVisible(false);
@@ -406,6 +417,40 @@ void MainComponent::wizardChooseFiles() {
                            });
 }
 
+// A new project's files heard together (the user, 2026-11-28: to be sure
+// they start together): ▶／■ and the bar of the song's waveform. Played
+// from disk beside the engine (StemPreview), made at the first ▶.
+void MainComponent::wizardPreviewPlayStop() {
+  auto *engine = editorController ? editorController->getAudioEngine() : nullptr;
+  if (wizardOverlay == nullptr || engine == nullptr || wizardModel.page != wizard::Page::files ||
+      wizardModel.existingProject)
+    return;
+  if (wizardPreview == nullptr)
+    wizardPreview = std::make_unique<StemPreview>(&engine->getDeviceManager());
+  wizardPreview->setFiles(wizardModel.previewFiles());
+  if (wizardPreview->isPlaying()) {
+    wizardPreview->stop();
+    LOG("wizard preview: stop at " + juce::String(wizardPreview->position(), 2) + " s");
+  } else {
+    wizardPreview->play();
+    LOG("wizard preview: play " + juce::String(wizardPreview->fileCount()) + " files from " +
+        juce::String(wizardPreview->position(), 2) + " s of " + juce::String(wizardPreview->length(), 2));
+  }
+  wizardOverlay->refresh();
+}
+
+void MainComponent::wizardPreviewSeek(double seconds) {
+  auto *engine = editorController ? editorController->getAudioEngine() : nullptr;
+  if (wizardOverlay == nullptr || engine == nullptr || wizardModel.page != wizard::Page::files ||
+      wizardModel.existingProject)
+    return;
+  if (wizardPreview == nullptr)
+    wizardPreview = std::make_unique<StemPreview>(&engine->getDeviceManager());
+  wizardPreview->setFiles(wizardModel.previewFiles());
+  wizardPreview->seek(seconds);
+  LOG("wizard preview: from " + juce::String(wizardPreview->position(), 2) + " s");
+}
+
 // The file just chosen, read in the background: an accompaniment quiet too
 // often for one (`voiceIndex` -1), or a lead too seldom (accompaniment::quietShare).
 void MainComponent::wizardCheckFile(const juce::File &file, int voiceIndex) {
@@ -413,13 +458,15 @@ void MainComponent::wizardCheckFile(const juce::File &file, int voiceIndex) {
   juce::Component::SafePointer<MainComponent> safeThis(this);
   juce::Thread::launch([safeThis, file, check, voiceIndex]() {
     const auto read = referenceaudio::read(file, 0);
-    const double quiet =
-        read.ok() ? accompaniment::quietShare(referenceaudio::peaksOf(read.audio, read.rate),
-                                              referenceaudio::kPeaksPerSecond)
-                  : 0.0;
-    juce::MessageManager::callAsync([safeThis, file, check, quiet, voiceIndex]() {
-      if (safeThis == nullptr || check != safeThis->wizardVoiceCheck || safeThis->wizardOverlay == nullptr ||
-          safeThis->wizardModel.page != wizard::Page::files)
+    auto peaks = read.ok() ? referenceaudio::peaksOf(read.audio, read.rate) : std::vector<float>{};
+    const double quiet = read.ok() ? accompaniment::quietShare(peaks, referenceaudio::kPeaksPerSecond) : 0.0;
+    juce::MessageManager::callAsync([safeThis, file, check, quiet, voiceIndex, peaks = std::move(peaks)]() mutable {
+      if (safeThis == nullptr || safeThis->wizardOverlay == nullptr || safeThis->wizardModel.page != wizard::Page::files)
+        return;
+      // Its peaks for the page's waveform, whatever was chosen since.
+      safeThis->wizardModel.keepPeaks(file, std::move(peaks));
+      safeThis->wizardOverlay->refresh();
+      if (check != safeThis->wizardVoiceCheck)
         return;
       auto &model = safeThis->wizardModel;
       // Still where it was chosen for.
@@ -952,6 +999,10 @@ void MainComponent::runWizardScript() {
   auto &overlay = *wizardOverlay;
   if (word == "choosefiles" && overlay.onChooseFiles)
     overlay.onChooseFiles();
+  else if (word == "preview" && overlay.onPreviewPlayStop)
+    overlay.onPreviewPlayStop();
+  else if (word == "seek" && overlay.onPreviewSeek)
+    overlay.onPreviewSeek(line.fromFirstOccurrenceOf(" ", false, false).getDoubleValue());
   else if (word == "row" && overlay.onRowChoice) {
     // "row <n> lead|harmony|addlead|addharmony|remove|newsinger|singer <k>" (1-based):
     // what the row's menu would choose.

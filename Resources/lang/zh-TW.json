@@ -548,5 +548,8 @@
   "wizard.sep": "、",
   "wizard.sep_major": "；",
   "wizard.sorted_no_band": "沒有伴奏",
-  "wizard.new_singer": "新的歌手"
+  "wizard.new_singer": "新的歌手",
+  "wizard.must_align": "所有音軌必須齊頭",
+  "wizard.preview_play": "全部一起播放",
+  "wizard.preview_stop": "停止"
 }

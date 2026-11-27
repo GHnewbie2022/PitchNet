@@ -505,5 +505,8 @@
   "wizard.sep": "、",
   "wizard.sep_major": "；",
   "wizard.sorted_no_band": "伴奏なし",
-  "wizard.new_singer": "新しい歌い手"
+  "wizard.new_singer": "新しい歌い手",
+  "wizard.must_align": "すべてのトラックの頭を揃えてください",
+  "wizard.preview_play": "すべて一緒に再生",
+  "wizard.preview_stop": "停止"
 }

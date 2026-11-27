@@ -167,6 +167,11 @@ target_link_libraries(WizardOverlayTests PRIVATE pitchnet_ui)
 target_compile_features(WizardOverlayTests PRIVATE cxx_std_17)
 add_test(NAME WizardOverlayTests COMMAND WizardOverlayTests)
 
+add_executable(StemPreviewTests StemPreviewTests.cpp)
+target_link_libraries(StemPreviewTests PRIVATE pitchnet_ui)
+target_compile_features(StemPreviewTests PRIVATE cxx_std_17)
+add_test(NAME StemPreviewTests COMMAND StemPreviewTests)
+
 add_executable(KeyFlagGestureTests KeyFlagGestureTests.cpp)
 target_link_libraries(KeyFlagGestureTests PRIVATE pitchnet_ui)
 target_compile_features(KeyFlagGestureTests PRIVATE cxx_std_17)

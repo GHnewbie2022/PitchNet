@@ -27,6 +27,7 @@
 #include "ToolbarComponent.h"
 #include "Wizard/WelcomeOverlay.h"
 #include "Wizard/WizardOverlay.h"
+#include "Wizard/StemPreview.h"
 #include "Workspace/WorkspaceComponent.h"
 
 #include <atomic>
@@ -686,6 +687,7 @@ private:
   wizard::Model wizardModel;
   std::unique_ptr<WelcomeOverlay> welcomeOverlay;
   std::unique_ptr<WizardOverlay> wizardOverlay;
+  std::unique_ptr<StemPreview> wizardPreview; // a new project's files heard together (made at the first ▶)
   bool wizardFromWelcome = false;
   bool wizardKeyCheckActive = false; // the engine is set up for the key check
   bool wizardVoiceToo = true;        // the key check plays the voice as well (on to begin with: the user, 2026-11-27)
@@ -703,6 +705,8 @@ private:
   void wizardTakeFiles(const juce::Array<juce::File> &files); // several dropped: sorted
   void wizardRowChoice(int index, wizard::Model::RowChoice choice);
   void wizardChooseFiles();
+  void wizardPreviewPlayStop();
+  void wizardPreviewSeek(double seconds);
   // Once, when loadAudioFile has shown its project (true) or given up.
   std::function<void(bool)> afterAudioLoaded;
 

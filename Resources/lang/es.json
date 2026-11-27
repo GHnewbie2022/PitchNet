@@ -475,5 +475,8 @@
   "wizard.sep": ", ",
   "wizard.sep_major": "; ",
   "wizard.sorted_no_band": "sin acompañamiento",
-  "wizard.new_singer": "Cantante nuevo"
+  "wizard.new_singer": "Cantante nuevo",
+  "wizard.must_align": "Todas las pistas deben empezar en el mismo punto",
+  "wizard.preview_play": "Reproducir todo junto",
+  "wizard.preview_stop": "Detener"
 }

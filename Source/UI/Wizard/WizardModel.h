@@ -13,6 +13,7 @@
 #include <cmath>
 #include <tuple>
 #include <utility>
+#include <map>
 #include <vector>
 
 /**
@@ -276,6 +277,8 @@ public:
      *  lead among them is given an empty lead row to fill. */
     void takeSorted(const std::vector<DroppedFile>& files, const DropSorted& sorted)
     {
+        for (const auto& file : files)
+            keepPeaks(file.file, file.peaks);
         singerNames = sorted.singerNames;
         if (singerNames.empty())
             singerNames.resize(1);
@@ -385,15 +388,44 @@ public:
 
     bool hasBacking() const { return backing != juce::File{}; }
 
-    /** The files page may go on. A new project needs every lead's
-     *  recording - none twice, none the accompaniment - the accompaniment
-     *  and the tick; an open one needs the tick only if it has an
-     *  accompaniment. */
+    /** A new project's page has a file yet (a row's, the accompaniment). */
+    bool hasFiles() const
+    {
+        return hasBacking() || std::any_of(voices.begin(), voices.end(), [](const juce::File& f) { return f != juce::File{}; });
+    }
+
+    /** What the page plays together (the user, 2026-11-28: heard to be sure
+     *  they start together): every row's recording, then the accompaniment. */
+    juce::Array<juce::File> previewFiles() const
+    {
+        juce::Array<juce::File> files;
+        for (const auto& voice : voices)
+            if (voice != juce::File{})
+                files.addIfNotAlreadyThere(voice);
+        if (hasBacking())
+            files.addIfNotAlreadyThere(backing);
+        return files;
+    }
+
+    /** Each file read so far, its peaks (referenceaudio::peaksOf), by its
+     *  full path: the page draws the song's waveform from them. */
+    std::map<juce::String, std::vector<float>> peaks;
+    void keepPeaks(const juce::File& file, std::vector<float> filePeaks)
+    {
+        if (!filePeaks.empty())
+            peaks[file.getFullPathName()] = std::move(filePeaks);
+    }
+
+    /** The files page may go on. A new project needs every row's recording
+     *  - none twice, none the accompaniment - and the accompaniment; an open
+     *  one needs the tick only if it has an accompaniment. */
     bool canAnalyse() const
     {
         if (existingProject)
             return !voicesClash() && (!hasBacking() || aligned);
-        return firstVoiceMissing() < 0 && !voicesClash() && hasBacking() && aligned;
+        // A new project's files are said to start together before they are
+        // dropped, and heard together on the page (the user, 2026-11-28).
+        return firstVoiceMissing() < 0 && !voicesClash() && hasBacking();
     }
 
     /** An open project whose accompaniment was confirmed before: there is

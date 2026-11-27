@@ -548,5 +548,8 @@
   "wizard.sep": ", ",
   "wizard.sep_major": "; ",
   "wizard.sorted_no_band": "no instrumental",
-  "wizard.new_singer": "New singer"
+  "wizard.new_singer": "New singer",
+  "wizard.must_align": "All tracks must start at the same point",
+  "wizard.preview_play": "Play all together",
+  "wizard.preview_stop": "Stop"
 }

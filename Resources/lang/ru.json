@@ -517,5 +517,8 @@
   "wizard.sep": ", ",
   "wizard.sep_major": "; ",
   "wizard.sorted_no_band": "без аккомпанемента",
-  "wizard.new_singer": "Новый певец"
+  "wizard.new_singer": "Новый певец",
+  "wizard.must_align": "Все дорожки должны начинаться в одной точке",
+  "wizard.preview_play": "Воспроизвести всё вместе",
+  "wizard.preview_stop": "Стоп"
 }

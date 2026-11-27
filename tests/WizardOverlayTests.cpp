@@ -128,18 +128,24 @@ void theWelcomeScreen()
     CHECK(sizes == std::vector<int>{200} && picker.getPercent() == 200);
 }
 
-// The files page of a new project: both files and the tick, then on.
+// The files page of a new project (the user, 2026-11-28): before any file,
+// a large box and the reminder that every track must start together; once
+// there are files, the rows, the accompaniment under a line, and the files
+// heard together where the tick was - no tick to go on.
 void theFilesOfANewProject()
 {
     auto model = wizard::Model::fresh();
     WizardOverlay overlay(model);
     overlay.setSize(1280, 800);
     overlay.setVisible(true);
-    int started = 0, cancelled = 0, voiceAsked = 0, backingAsked = 0;
+    int started = 0, cancelled = 0, voiceAsked = 0, backingAsked = 0, played = 0;
+    std::vector<double> seeks;
     overlay.onStart = [&] { ++started; };
     overlay.onCancel = [&] { ++cancelled; };
     overlay.onChooseVoice = [&](int index) { voiceAsked += index == 0 ? 1 : 100; };
     overlay.onChooseBacking = [&] { ++backingAsked; };
+    overlay.onPreviewPlayStop = [&] { ++played; };
+    overlay.onPreviewSeek = [&](double seconds) { seeks.push_back(seconds); };
     // As the window does.
     overlay.onFileDropped = [&](const juce::File& file, int voice)
     {
@@ -149,44 +155,85 @@ void theFilesOfANewProject()
             model.setBacking(file);
         overlay.refresh();
     };
-    overlay.onAligned = [&](bool on)
-    {
-        model.aligned = on && model.hasBacking();
-        overlay.refresh();
-    };
     overlay.refresh();
 
+    // Before any file: the box, large, and the reminder under it; no rows,
+    // nothing to hear, no tick.
+    const auto big = overlay.dropBoxBounds();
+    CHECK(big.getHeight() >= 200 && !overlay.alignNoteBounds().isEmpty() &&
+          overlay.alignNoteBounds().getY() >= big.getBottom());
+    CHECK(!overlay.chooseVoiceButton().isVisible() && !overlay.chooseBackingButton().isVisible());
+    CHECK(overlay.voiceRowBounds(0).isEmpty() && overlay.backingRowBounds().isEmpty() &&
+          overlay.voiceLabelBounds(0).isEmpty());
+    CHECK(!overlay.previewButton().isVisible() && overlay.previewBarBounds().isEmpty());
+    CHECK(!overlay.alignedSwitch().isVisible() && !overlay.startButton().isEnabled());
+    CHECK(overlay.chooseFilesButton().isVisible() && big.contains(overlay.chooseFilesButton().getBounds()));
+    CHECK(overlay.keyPressed(juce::KeyPress(juce::KeyPress::spaceKey)) && played == 0); // nothing to hear
+
+    // A file: the rows, the box small again, the reminder gone; the files
+    // heard together where the tick was.
+    const auto voice = tempFile("voice.wav"), backing = tempFile("backing.wav"), other = tempFile("other.wav");
+    CHECK(overlay.takeDroppedFile(voice, overlay.cardBounds().getBottomLeft().translated(8, -8)));
+    CHECK(model.voices[0] == voice);
+    CHECK(overlay.dropBoxBounds().getHeight() < 100 && overlay.alignNoteBounds().isEmpty());
     CHECK(overlay.chooseVoiceButton().isVisible() && overlay.chooseBackingButton().isVisible());
-    CHECK(!overlay.startButton().isEnabled());
-    CHECK(!overlay.alignedSwitch().isEnabled()); // nothing to be aligned yet
+    CHECK(overlay.previewButton().isVisible() && !overlay.previewBarBounds().isEmpty() &&
+          !overlay.alignedSwitch().isVisible());
+    CHECK(overlay.previewBarBounds().getCentreY() == overlay.startButton().getBounds().getCentreY() ||
+          std::abs(overlay.previewBarBounds().getCentreY() - overlay.startButton().getBounds().getCentreY()) <= 2);
+    CHECK(overlay.previewBarBounds().getRight() < overlay.cancelButton().getX());
+    CHECK(!overlay.startButton().isEnabled()); // no accompaniment yet
     overlay.chooseVoiceButton().triggerClick();
     overlay.chooseBackingButton().triggerClick();
     pump();
     CHECK(voiceAsked == 1 && backingAsked == 1);
-
-    // Dropped on the accompaniment's row: the accompaniment, though the
-    // voice's row is the first one empty.
-    const auto voice = tempFile("voice.wav"), backing = tempFile("backing.wav"),
-               other = tempFile("other.wav");
+    // The accompaniment: on (no tick to give).
     CHECK(overlay.takeDroppedFile(backing, overlay.backingRowBounds().getCentre()));
-    CHECK(model.backing == backing && model.voices[0] == juce::File{});
-    // Dropped beside the rows: the first one empty.
-    CHECK(overlay.takeDroppedFile(voice, overlay.cardBounds().getBottomLeft().translated(8, -8)));
-    CHECK(model.voices[0] == voice);
-    CHECK(!overlay.startButton().isEnabled()); // the tick is missing
-    CHECK(overlay.alignedSwitch().isEnabled());
-
-    overlay.alignedSwitch().triggerClick();
-    pump();
-    CHECK(model.aligned && overlay.startButton().isEnabled());
+    CHECK(model.backing == backing && overlay.startButton().isEnabled());
     overlay.startButton().triggerClick();
     pump();
     CHECK(started == 1);
 
-    // Another accompaniment has not been said to be aligned.
+    // Heard together: ▶ and the space bar; the bar pressed and dragged puts
+    // it there, by the song's length from the files' peaks (60 s here).
+    overlay.previewButton().triggerClick();
+    pump();
+    CHECK(overlay.keyPressed(juce::KeyPress(juce::KeyPress::spaceKey)) && played == 2);
+    CHECK(overlay.previewLength() == 0.0);
+    overlay.mouseDown(juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(),
+                                       overlay.previewBarBounds().getCentre().toFloat(), {}, 1.0f, 0, 0, 0, 0, &overlay,
+                                       &overlay, juce::Time::getCurrentTime(),
+                                       overlay.previewBarBounds().getCentre().toFloat(), juce::Time::getCurrentTime(), 1,
+                                       false));
+    CHECK(seeks.empty()); // no peaks yet: no length to go by
+    model.keepPeaks(voice, std::vector<float>(static_cast<size_t>(referenceaudio::kPeaksPerSecond * 60), 0.5f));
+    model.keepPeaks(backing, std::vector<float>(static_cast<size_t>(referenceaudio::kPeaksPerSecond * 40), 0.2f));
+    overlay.refresh();
+    CHECK(std::abs(overlay.previewLength() - 60.0) < 1e-9);
+    const auto bar = overlay.previewBarBounds();
+    const auto press = [&](juce::Point<int> at, bool drag)
+    {
+        const juce::MouseEvent event(juce::Desktop::getInstance().getMainMouseSource(), at.toFloat(), {}, 1.0f, 0, 0, 0,
+                                     0, &overlay, &overlay, juce::Time::getCurrentTime(), bar.getCentre().toFloat(),
+                                     juce::Time::getCurrentTime(), 1, drag);
+        if (drag)
+            overlay.mouseDrag(event);
+        else
+            overlay.mouseDown(event);
+    };
+    press(bar.getCentre(), false);
+    CHECK(seeks.size() == 1 && std::abs(seeks[0] - 30.0) < 60.0 / bar.getWidth() + 1e-9);
+    press({bar.getRight() + 40, bar.getCentreY()}, true); // dragged past the end: the end
+    CHECK(seeks.size() == 2 && std::abs(seeks[1] - 60.0) < 1e-9);
+    overlay.mouseUp(juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), bar.getCentre().toFloat(), {},
+                                     1.0f, 0, 0, 0, 0, &overlay, &overlay, juce::Time::getCurrentTime(),
+                                     bar.getCentre().toFloat(), juce::Time::getCurrentTime(), 1, false));
+    press({bar.getX() + 5, bar.getY() - 30}, true); // a drag not begun on the bar
+    CHECK(seeks.size() == 2);
+
+    // Another accompaniment: still on.
     CHECK(overlay.takeDroppedFile(other, overlay.backingRowBounds().getCentre()));
-    CHECK(model.backing == other && !model.aligned);
-    CHECK(!overlay.startButton().isEnabled() && !overlay.alignedSwitch().getToggleState());
+    CHECK(model.backing == other && overlay.startButton().isEnabled());
 
     // The keyboard: escape cancels; the menu's shortcuts are let through;
     // nothing else reaches what is under the overlay.
@@ -261,6 +308,7 @@ void severalLeadsOnTheFilesPage()
         model.applyRowChoice(index, choice);
         overlay.refresh();
     };
+    model.setBacking(tempFile("band.wav")); // a file: the rows show (before any, the box alone)
     overlay.refresh();
     const int oneHigh = overlay.cardBounds().getHeight();
     // The box: right under the title, above the rows, with its button.
@@ -397,12 +445,14 @@ void severalLeadsOnTheFilesPage()
     open.replaceVoice(1, tempFile("again.wav"));
     shown.refresh(); // the row names the file it will be (drawn)
 
-    // The tick beside the buttons it lets go (the user, 2026-11-27).
-    const auto tick = overlay.alignedSwitch().getBounds();
-    CHECK(tick.getCentreY() == overlay.startButton().getBounds().getCentreY() ||
-          std::abs(tick.getCentreY() - overlay.startButton().getBounds().getCentreY()) <= 1);
-    CHECK(tick.getRight() < overlay.alignedTextBounds().getX() + 1 &&
-          overlay.alignedTextBounds().getRight() < overlay.cancelButton().getX());
+    // An open project's tick, beside the buttons it lets go (the user,
+    // 2026-11-27); no files to hear together.
+    const auto tick = shown.alignedSwitch().getBounds();
+    CHECK(shown.alignedSwitch().isVisible() && !shown.previewButton().isVisible());
+    CHECK(tick.getCentreY() == shown.startButton().getBounds().getCentreY() ||
+          std::abs(tick.getCentreY() - shown.startButton().getBounds().getCentreY()) <= 1);
+    CHECK(tick.getRight() < shown.alignedTextBounds().getX() + 1 &&
+          shown.alignedTextBounds().getRight() < shown.cancelButton().getX());
 }
 
 // An open project: its recording is the voice, an accompaniment is optional.

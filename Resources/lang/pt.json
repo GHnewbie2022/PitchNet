@@ -517,5 +517,8 @@
   "wizard.sep": ", ",
   "wizard.sep_major": "; ",
   "wizard.sorted_no_band": "sem acompanhamento",
-  "wizard.new_singer": "Novo cantor"
+  "wizard.new_singer": "Novo cantor",
+  "wizard.must_align": "Todas as faixas devem começar no mesmo ponto",
+  "wizard.preview_play": "Reproduzir tudo junto",
+  "wizard.preview_stop": "Parar"
 }
