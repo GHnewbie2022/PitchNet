@@ -13,6 +13,7 @@ class MenuHandler : public juce::MenuBarModel {
 public:
     static constexpr int kRecentFileMenuBaseId = 0x3000;
     static constexpr int kMaxRecentMenuItems = 10;
+    static constexpr int kNoteColouringBaseId = 0x3100; // + NoteRenderer::Colouring
 
     MenuHandler();
     ~MenuHandler() override = default;
@@ -22,6 +23,10 @@ public:
     void setCommandManager(juce::ApplicationCommandManager* mgr) { commandManager = mgr; }
     void setRecentFiles(const juce::StringArray& files) { recentFiles = files; }
     void setOnRecentFileSelected(std::function<void(const juce::File&)> cb) { onRecentFileSelected = std::move(cb); }
+    /** The standalone's View menu: how notes are coloured (0..2), the one
+     *  in use ticked. */
+    std::function<int()> noteColouring;
+    std::function<void(int)> onNoteColouringChosen;
 
     // MenuBarModel interface
     juce::StringArray getMenuBarNames() override;

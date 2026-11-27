@@ -445,6 +445,102 @@ void severalLeads()
     panel.setState(state);
     CHECK(!panel.canRemove("a") && panel.canRemove("r"));
 }
+
+// 6. Colours (the user, 2026-11-28): the strip at a row's left edge pressed,
+// sixteen to choose from, the one it has ringed; a swatch pressed is said.
+// The accompaniment first in the list, whatever the order given, and not
+// counted in "Track N".
+void coloursAndTheAccompaniment()
+{
+    MixerPanel panel;
+    panel.setSize(210, 600);
+    std::vector<std::pair<juce::String, int>> chosen;
+    panel.onColourChanged = [&](const juce::String& id, int colour) { chosen.push_back({id, colour}); };
+    std::unique_ptr<MixerPanel::ColourGrid> shown;
+    juce::Rectangle<int> shownBy;
+    panel.showColours = [&](std::unique_ptr<MixerPanel::ColourGrid> grid, juce::Rectangle<int> area)
+    {
+        shown = std::move(grid);
+        shownBy = area;
+    };
+    int selected = 0;
+    panel.onSelect = [&](const juce::String&) { ++selected; };
+
+    auto band = row("band", "error - Inst");
+    band.instrumental = true;
+    band.colour = 1;
+    auto lead = row("lead", "", true);
+    lead.colour = 6;
+    auto demo = row("demo", "demo");
+    MixerPanel::State state;
+    state.rows = {lead, demo, band};
+    state.selectedId = "lead";
+    panel.setState(state);
+    CHECK(panel.getState().rows.front().id == "band" && panel.getState().rows[1].id == "lead" &&
+          panel.getState().rows[2].id == "demo");
+    CHECK(panel.rowBounds("band").getY() == 0 && panel.rowBounds("lead").getY() > panel.rowBounds("band").getY());
+    // The first lead, unnamed, is still "Track 1".
+    auto* leadRow = panel.rowComponent("lead");
+    CHECK(leadRow != nullptr);
+    click(*leadRow, panel.nameBounds("lead").getCentre(), 2);
+    CHECK(panel.renameEditor("lead") != nullptr &&
+          panel.renameEditor("lead")->getText() == TR("mixer.track_n").replace("{n}", "1"));
+    panel.renameEditor("lead")->onEscapeKey();
+    selected = 0;
+
+    // The strip: at the left edge, the row's full height, a hand over it.
+    auto* strip = panel.colourStrip("lead");
+    CHECK(strip != nullptr && strip->getX() == 0 && strip->getWidth() >= 10 &&
+          strip->getHeight() == leadRow->getHeight());
+    CHECK(strip->getMouseCursor() == juce::MouseCursor(juce::MouseCursor::PointingHandCursor));
+    click(*strip, {5, 30});
+    CHECK(shown != nullptr && shown->currentColour() == 6 && selected == 0 && chosen.empty());
+    // 16, 4 by 4, each apart; a press between them is nothing.
+    for (int colour = 1; colour <= MixerPanel::kColourCount; ++colour)
+    {
+        CHECK(!shown->swatchBounds(colour).isEmpty() && shown->getLocalBounds().contains(shown->swatchBounds(colour)));
+        CHECK(shown->colourAt(shown->swatchBounds(colour).getCentre()) == colour);
+        for (int other = 1; other < colour; ++other)
+            CHECK(!shown->swatchBounds(colour).intersects(shown->swatchBounds(other)));
+        CHECK(MixerPanel::colourFor(colour) != MixerPanel::colourFor(colour == 1 ? 2 : colour - 1));
+        // Of low saturation; the first white (the accompaniment's).
+        CHECK(MixerPanel::colourFor(colour).getSaturation() <= 0.42f);
+    }
+    CHECK(MixerPanel::colourFor(1).getSaturation() < 0.02f && MixerPanel::colourFor(1).getBrightness() > 0.85f);
+    CHECK(shown->swatchBounds(5).getY() > shown->swatchBounds(4).getY()); // a row of 4
+    CHECK(shown->colourAt({0, 0}) == 0);
+    shown->mouseUp(mouse(*shown, {0, 0}));
+    CHECK(chosen.empty());
+    shown->mouseUp(mouse(*shown, shown->swatchBounds(9).getCentre()));
+    CHECK(chosen.size() == 1 && chosen.front().first == "lead" && chosen.front().second == 9);
+    // A right press on the strip: the row's menu, not the colours.
+    shown.reset();
+    strip->mouseDown(mouse(*strip, {5, 30}, 1, juce::ModifierKeys::rightButtonModifier));
+    strip->mouseUp(mouse(*strip, {5, 30}, 1, juce::ModifierKeys::rightButtonModifier));
+    CHECK(shown == nullptr && selected == 1);
+    pump();
+    juce::PopupMenu::dismissAllActiveMenus();
+    pump();
+    // Room above the first row, level with the canvas's accompaniment
+    // lane: the rows lower by it, the panel higher by it; never less than none.
+    const int high = panel.getPreferredHeight();
+    const int bandTop = panel.rowBounds("band").getY();
+    panel.setTopInset(MixerPanel::insetToMeet(150, 130));
+    CHECK(panel.getTopInset() == 20 && panel.rowBounds("band").getY() == bandTop + 20 &&
+          panel.getPreferredHeight() == high + 20);
+    CHECK(panel.rowBounds("band").getHeight() == MixerPanel::kRowHeight);
+    CHECK(MixerPanel::insetToMeet(100, 130) == 0);
+    panel.setTopInset(0);
+    CHECK(panel.rowBounds("band").getY() == bandTop && panel.getPreferredHeight() == high);
+    // An empty row has its strip too.
+    auto empty = row("empty", "", true);
+    empty.hasContent = false;
+    state.rows = {lead, empty, band};
+    panel.setState(state);
+    CHECK(panel.colourStrip("empty") != nullptr);
+    click(*panel.colourStrip("empty"), {5, 30});
+    CHECK(shown != nullptr);
+}
 } // namespace
 
 int main()
@@ -455,6 +551,7 @@ int main()
     aNameChanged();
     filesDropped();
     severalLeads();
+    coloursAndTheAccompaniment();
     std::printf("MixerPanelTests: all passed\n");
     return 0;
 }

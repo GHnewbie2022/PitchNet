@@ -3783,6 +3783,7 @@ int main(int argc, char **argv)
     const double to = range.fromFirstOccurrenceOf(":", false, false).getDoubleValue();
     std::optional<PianoRollComponent::LaneClip> laneClip;
     bool laneSelected = false;
+    juce::String noteColouring; // the standalone's View menu (NoteRenderer::Colouring)
     for (int k = 5; k + 1 < argc; ++k)
     {
       const juce::String arg = juce::String::fromUTF8(argv[k]);
@@ -3794,16 +3795,18 @@ int main(int argc, char **argv)
         {
           PianoRollComponent::LaneClip clip;
           clip.name = file.getFileNameWithoutExtension();
-          clip.colour = juce::Colour(0xFFE8A33Du);
+          clip.colour = juce::Colour(0xFFE6E6E6u); // the accompaniment's white
           clip.lengthSeconds = static_cast<double>(loaded.audio.getNumSamples()) / loaded.rate;
           clip.peaks = referenceaudio::peaksOf(loaded.audio, loaded.rate);
           laneClip = std::move(clip);
-          CoordinateMapper::setLaneHeight(40);
+          CoordinateMapper::setLaneHeight(60); // the standalone's (MainComponent::kAccompanimentLaneHeight)
           CoordinateMapper::setMinPixelsPerSecond(1.0f); // the standalone's, as the lane is
         }
       }
       else if (arg == "--lane-selected")
         laneSelected = juce::String::fromUTF8(argv[k + 1]) == "1";
+      else if (arg == "--note-colouring")
+        noteColouring = juce::String::fromUTF8(argv[k + 1]); // accuracy|track[:RRGGBB]|key
     }
     PianoRollComponent roll;
     roll.setSize(1400, 700);
@@ -3820,6 +3823,13 @@ int main(int argc, char **argv)
       }
     }
     roll.refreshScaleFromProject();
+    if (noteColouring.isNotEmpty())
+      roll.setNoteColouring(noteColouring.startsWith("track")  ? NoteRenderer::Colouring::track
+                            : noteColouring.startsWith("key") ? NoteRenderer::Colouring::key
+                                                              : NoteRenderer::Colouring::accuracy,
+                            juce::Colour(0xFF000000u | static_cast<juce::uint32>(
+                                                           noteColouring.fromFirstOccurrenceOf(":", false, false)
+                                                               .getHexValue32())));
     {
       // What the ruler shows of the key (spec section 15).
       const auto flags = roll.keyFlags();
@@ -4732,7 +4742,15 @@ int main(int argc, char **argv)
       r.gainDb = dB;
       return r;
     };
-    state.rows.push_back(row("v", "晚餐歌_LeadVocal 1", true, 1, 0.0f));
+    if (which == "colours")
+    {
+      // The colours to choose from, the second ringed (a row's strip pressed).
+      MixerPanel::ColourGrid grid(2, nullptr);
+      std::printf("colour grid %d x %d, shot %s\n", grid.getWidth(), grid.getHeight(),
+                  writePng(grid, output) ? "ok" : "FAILED");
+      return 0;
+    }
+    state.rows.push_back(row("v", "晚餐歌_LeadVocal 1", true, 2, 0.0f));
     state.selectedId = "v";
     if (which == "none")
     {
@@ -4741,7 +4759,7 @@ int main(int argc, char **argv)
     }
     else if (which != "voice")
     {
-      state.rows.push_back(row("a", "晚餐歌_伴奏", false, 2, -6.0f));
+      state.rows.push_back(row("a", "晚餐歌_伴奏", false, 1, -6.0f)); // the accompaniment: white, listed first
       state.rows[1].instrumental = true;
       state.rows.push_back(row("b", "Original singer (reference)", false, 3, -9.5f));
       if (which == "muted")

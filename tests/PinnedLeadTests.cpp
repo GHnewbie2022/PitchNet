@@ -7,6 +7,7 @@
 #include "../Source/Undo/KeyFlagEdits.h"
 #include "../Source/Undo/PitchUndoManager.h"
 #include "../Source/Utils/PitchCurveProcessor.h"
+#include "../Source/Utils/ScaleUtils.h"
 #include "TestAssert.h"
 
 #include <cmath>
@@ -168,6 +169,78 @@ void faintNotes(PianoRollComponent &roll)
   (void)picture(roll);
   roll.setPinnedPreviewsOutsideTrackView(false);
 }
+
+// How notes are coloured (the standalone's View menu, the user, 2026-11-28):
+// by pitch accuracy (the plug-in's, and the start), in the edited lead's
+// track colour - the other leads' faint ones in theirs - or by the key each
+// note is sung in.
+void noteColours(PianoRollComponent &roll)
+{
+  const juce::Colour blue(0xFF1983E0u), red(0xFFF95D5Du);
+  // A pitch in a key, on the reference's grid; none or chromatic: all are.
+  CHECK(NoteRenderer::inKey(60.0f, 440, 0, ScaleMode::Major) && !NoteRenderer::inKey(61.0f, 440, 0, ScaleMode::Major));
+  CHECK(NoteRenderer::inKey(61.4f, 440, 2, ScaleMode::Major) && !NoteRenderer::inKey(60.4f, 440, 2, ScaleMode::Major));
+  const float sharp = ScaleUtils::getReferenceOffsetSemitones(446);
+  CHECK(NoteRenderer::inKey(60.0f + sharp + 0.4f, 446, 0, ScaleMode::Major) &&
+        !NoteRenderer::inKey(61.0f + sharp - 0.4f, 446, 0, ScaleMode::Major));
+  CHECK(NoteRenderer::inKey(61.0f, 440, -1, ScaleMode::Major) && NoteRenderer::inKey(61.0f, 440, 0, ScaleMode::Chromatic));
+
+  Project project;
+  fill(project);
+  project.addNote(Note(100, 140, 61.0f)); // C#: out of C major
+  project.addNote(Note(200, 230, 65.0f)); // F: in C major, out of D major
+  setKey(project, {});
+  project.setScaleMode(ScaleMode::Major); // C major shown, as the toolbar picks it
+  PitchUndoManager history;
+  show(roll, project, history);
+  const auto noteAt = [&](float midi) -> const Note &
+  {
+    for (const auto &note : project.getNotes())
+      if (std::abs(note.getMidiNote() - midi) < 0.01f)
+        return note;
+    return project.getNotes().front();
+  };
+
+  // As it was: the pitch's accuracy (all on a semitone: blue).
+  CHECK(roll.getNoteColouring() == NoteRenderer::Colouring::accuracy);
+  CHECK(roll.noteBodyColour(noteAt(61.0f)) == blue && roll.noteBodyColour(noteAt(60.0f)) == blue);
+
+  // By the key: C# out of C major red, the rest blue.
+  roll.setNoteColouring(NoteRenderer::Colouring::key, {});
+  CHECK(roll.noteBodyColour(noteAt(61.0f)) == red);
+  for (const float in : {60.0f, 62.0f, 64.0f, 65.0f})
+    CHECK(roll.noteBodyColour(noteAt(in)) == blue);
+  // D major from frame 150: E still in, F out; C# before the change still out.
+  setKey(project, {KeyChange{150, 2, ScaleMode::Major}});
+  roll.refreshScaleFromProject();
+  CHECK(roll.keyAt(0.0).first == 0 && roll.keyAt(250.0 * HOP_SIZE / SAMPLE_RATE).first == 2);
+  CHECK(roll.noteBodyColour(noteAt(64.0f)) == blue && roll.noteBodyColour(noteAt(65.0f)) == red &&
+        roll.noteBodyColour(noteAt(61.0f)) == red);
+
+  // The track's colour: every note of the edited lead in it.
+  const juce::Colour own(0xFF7FA7C9u);
+  roll.setNoteColouring(NoteRenderer::Colouring::track, own);
+  for (const float midi : {60.0f, 61.0f, 65.0f})
+    CHECK(roll.noteBodyColour(noteAt(midi)) == own.brighter(0.3f));
+
+  // The other lead's faint note: grey, but in its own colour under track colouring.
+  auto lead = other();
+  roll.setPinnedPreviewsOutsideTrackView(true);
+  roll.setRegionPreviews(previewOf(*lead));
+  const juce::Point<int> body(static_cast<int>(PianoRollComponent::pianoKeysWidth + 120 * kPixelsPerFrame),
+                              static_cast<int>(PianoRollComponent::headerHeight +
+                                               (MAX_MIDI_NOTE - 63.0f) * roll.getPixelsPerSemitone() -
+                                               static_cast<float>(roll.getScrollY()) +
+                                               roll.getPixelsPerSemitone() * 0.5f) -
+                                  10); // off its centre line (its pitch curve, white)
+  const auto inTrack = picture(roll).getPixelAt(body.x, body.y);
+  CHECK(inTrack.getSaturation() > 0.25f && std::abs(inTrack.getHue() - juce::Colours::orange.getHue()) < 0.05f);
+  roll.setNoteColouring(NoteRenderer::Colouring::accuracy, own);
+  CHECK(picture(roll).getPixelAt(body.x, body.y).getSaturation() < 0.05f);
+  roll.setRegionPreviews(nullptr);
+  lead.reset();
+  roll.setPinnedPreviewsOutsideTrackView(false);
+}
 } // namespace
 
 int main()
@@ -177,6 +250,11 @@ int main()
     PianoRollComponent roll;
     roll.setSize(1100, 400);
     faintNotes(roll);
+  }
+  {
+    PianoRollComponent roll;
+    roll.setSize(1100, 400);
+    noteColours(roll);
   }
   std::printf("PinnedLeadTests: all passed\n");
   return 0;

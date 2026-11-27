@@ -393,6 +393,12 @@ PianoRollComponent::PianoRollComponent()
   timelineRenderer = std::make_unique<TimelineRenderer>();
   waveformBackgroundRenderer = std::make_unique<WaveformBackgroundRenderer>();
   noteRenderer = std::make_unique<NoteRenderer>();
+  // Key colouring: each note by the key of the stretch it starts in.
+  noteRenderer->setInKey([this](const Note &note) {
+    const auto [root, mode] =
+        keyAt(projectToTimeline(static_cast<double>(note.getStartFrame()) * HOP_SIZE / SAMPLE_RATE));
+    return NoteRenderer::inKey(note.getAdjustedMidiNote(), pitchReferenceHz, root, mode);
+  });
   pitchCurveRenderer = std::make_unique<PitchCurveRenderer>();
   // Track mode draws inactive regions with their own renderer instances. They
   // get no interaction handlers, so drags, hovers and selections on the
@@ -1024,6 +1030,36 @@ void PianoRollComponent::setPinnedPreviewsOutsideTrackView(bool shown)
   repaint();
 }
 
+void PianoRollComponent::setNoteColouring(NoteRenderer::Colouring mode, juce::Colour activeTrack)
+{
+  if (mode == noteColouring && activeTrack == activeTrackColour)
+    return;
+  noteColouring = mode;
+  activeTrackColour = activeTrack;
+  noteRenderer->setColouring(mode, activeTrack);
+  pinnedLayer = {}; // the other leads' faint notes, drawn again
+  repaint();
+}
+
+std::pair<int, ScaleMode> PianoRollComponent::keyAt(double seconds) const
+{
+  const bool scaleViewActive = selectedScaleMode != ScaleMode::None && selectedScaleMode != ScaleMode::Chromatic;
+  std::pair<int, ScaleMode> key{previewScaleRootNote.value_or(selectedScaleRootNote),
+                                scaleViewActive ? previewScaleMode.value_or(selectedScaleMode) : selectedScaleMode};
+  if (project != nullptr && !project->getKeyChanges().empty())
+  {
+    // As the grid shades the rows (drawGrid): the first stretch in the
+    // toolbar's key, each later one in its own.
+    const auto stretches = keyflags::stretches(*project);
+    for (size_t i = 1; i < stretches.size(); ++i)
+      if (stretches[i].startSeconds <= seconds)
+        key = {stretches[i].root, stretches[i].mode};
+  }
+  return key;
+}
+
+juce::Colour PianoRollComponent::noteBodyColour(const Note &note) const { return noteRenderer->bodyColour(note); }
+
 void PianoRollComponent::setRegionPreviews(MainViewRegionPreviewList previews)
 {
   regionPreviews = std::move(previews);
@@ -1302,6 +1338,12 @@ void PianoRollComponent::drawPinnedTrackNotes(
                 .getSmallestIntegerContainer());
 
         previewNoteRenderer->setProject(region.project.get());
+        // Track colouring: the other leads in their own colours (the user,
+        // 2026-11-28), else grey (desaturated below).
+        previewNoteRenderer->setColouring(noteColouring == NoteRenderer::Colouring::track
+                                              ? NoteRenderer::Colouring::track
+                                              : NoteRenderer::Colouring::accuracy,
+                                          region.outlineColour);
         previewNoteRenderer->setFillBodies(!outlines);
         previewNoteRenderer->setOutlineColour(
             outlines ? std::optional<juce::Colour>(region.outlineColour)
@@ -1312,7 +1354,8 @@ void PianoRollComponent::drawPinnedTrackNotes(
     };
 
     drawPass(bodies, false);
-    bodies.desaturate();
+    if (noteColouring != NoteRenderer::Colouring::track)
+      bodies.desaturate();
     {
       // Darker than inactive regions (0.6), so pinned notes read as
       // background reference; the outline stays at full strength.
@@ -1327,6 +1370,7 @@ void PianoRollComponent::drawPinnedTrackNotes(
     previewNoteRenderer->setProject(nullptr);
     previewNoteRenderer->setFillBodies(true);
     previewNoteRenderer->setOutlineColour(std::nullopt);
+    previewNoteRenderer->setColouring(NoteRenderer::Colouring::accuracy);
   }
 
   juce::Graphics::ScopedSaveState opaque(g);

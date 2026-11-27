@@ -211,6 +211,32 @@ void theAccompanimentLane(PianoRollComponent &roll)
   CHECK(std::abs(bounds.getX() - flagX(0)) <= 1.0f && std::abs(bounds.getRight() - flagX(200)) <= 1.0f);
   CHECK(!sameImage(without, picture(roll)));
 
+  // No block of colour over it (the user, 2026-11-28): inside the clip,
+  // above a quiet waveform, the lane's own grey; the waveform in the clip's
+  // colour. Selected: a faint fill.
+  {
+    auto quiet = clip;
+    std::fill(quiet.peaks.begin(), quiet.peaks.end(), 0.1f);
+    quiet.peaks.front() = 1.0f; // the loudest, drawn full height: the rest low
+    roll.setLaneClip(quiet);
+    const juce::Point<int> above(bounds.getCentreX(), bounds.getY() + 5);
+    const juce::Point<int> onWave(bounds.getCentreX(), bounds.getCentreY());
+    auto image = picture(roll);
+    CHECK(image.getPixelAt(above.x, above.y) == juce::Colour(0xFF1B1B1Bu));
+    const auto wave = image.getPixelAt(onWave.x, onWave.y);
+    CHECK(std::abs(wave.getHue() - juce::Colours::orange.getHue()) < 0.03f && wave.getBrightness() > 0.6f);
+    roll.mouseDown(mouse(roll, onWave.toFloat()));
+    roll.mouseUp(mouse(roll, onWave.toFloat(), 0));
+    CHECK(roll.isLaneClipSelected());
+    image = picture(roll);
+    CHECK(image.getPixelAt(above.x, above.y) != juce::Colour(0xFF1B1B1Bu));
+    const juce::Point<float> away(flagX(220), static_cast<float>(bounds.getCentreY()));
+    roll.mouseDown(mouse(roll, away)); // let go
+    roll.mouseUp(mouse(roll, away, 0));
+    CHECK(!roll.isLaneClipSelected());
+    roll.setLaneClip(clip);
+  }
+
   int told = 0;
   roll.onLoopRangeChanged = [&](const LoopRange &) { ++told; };
   CHECK(!roll.keyPressed(juce::KeyPress('p'))); // nothing selected

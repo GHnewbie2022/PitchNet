@@ -153,6 +153,30 @@ void severalLeads()
         CHECK(dropped.voices[1] == files[0].file && dropped.roleOf(1) == wizard::VoiceRole::harmony && dropped.singerOf(1) == 0);
         CHECK(dropped.voices[2] == files[2].file && dropped.singerOf(2) == 1);
         CHECK(dropped.backing == files[1].file && !dropped.aligned);
+        // Tidied names (the user, 2026-11-28): part, number, singer.
+        CHECK(dropped.tidyTrackNames); // on, unless switched off
+        CHECK(wizard::tidyNames(dropped) == std::vector<juce::String>({"Lead_Rei", "Harmo_Rei", "Lead_Itsuki"}));
+        CHECK(wizard::tidyAccompanimentName() == "Inst");
+        // Two leads of one singer: numbered, each; nobody named: the part alone.
+        auto two = dropped;
+        two.roles[1] = wizard::VoiceRole::lead;
+        CHECK(wizard::tidyNames(two) == std::vector<juce::String>({"Lead_1_Rei", "Lead_2_Rei", "Lead_Itsuki"}));
+        auto nobody = wizard::Model::fresh();
+        nobody.voices = {juce::File("/s/a.wav"), juce::File("/s/b.wav"), juce::File("/s/c.wav")};
+        nobody.roles = {wizard::VoiceRole::lead, wizard::VoiceRole::harmony, wizard::VoiceRole::harmony};
+        nobody.singers = {0, 0, 0};
+        nobody.singerNames = {juce::String()};
+        CHECK(wizard::tidyNames(nobody) == std::vector<juce::String>({"Lead", "Harmo_1", "Harmo_2"}));
+        // Two singers both unnamed (made on the page): alike names made apart.
+        nobody.singers = {0, 1, 1};
+        nobody.singerNames = {juce::String(), juce::String()};
+        nobody.roles = {wizard::VoiceRole::lead, wizard::VoiceRole::lead, wizard::VoiceRole::harmony};
+        CHECK(wizard::tidyNames(nobody) == std::vector<juce::String>({"Lead", "Lead_2", "Harmo"}));
+        // A row no singer is known for: the part alone.
+        nobody.singers = {0, -1, -1};
+        nobody.singerNames = {"Mizuki Itsuki"};
+        nobody.roles = {wizard::VoiceRole::lead, wizard::VoiceRole::lead, wizard::VoiceRole::lead};
+        CHECK(wizard::tidyNames(nobody) == std::vector<juce::String>({"Lead_Mizuki Itsuki", "Lead_1", "Lead_2"}));
         // A singer the names give without a lead of theirs gets an empty
         // lead row to fill.
         wizard::DropSorted noLead;

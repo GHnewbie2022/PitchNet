@@ -631,11 +631,21 @@ private:
   // it is where files dropped on the canvas go, and is not saved.
   juce::String selectedTrackId;
   juce::String selectedLeadShown; // the lead on the canvas when the panel last looked
-  static constexpr int kAccompanimentLaneHeight = 40;
+  // As high as a row of the list, the accompaniment's beside it (the user,
+  // 2026-11-28).
+  static constexpr int kAccompanimentLaneHeight = MixerPanel::kRowHeight;
+
+public:
+  static constexpr int kWizardCardWidth = 660, kWizardCardHeight = 584; // the wizard's files page at its highest
+
+private:
+  void alignTrackListToLane(); // the list's first row beside the lane
   void publishLaneClip(); // the accompaniment, to the piano roll's lane
   void setLocatorTyped(bool right, double seconds); // the toolbar's locator typed
   void refreshToolbarLocators();
   void refreshMixerPanel();
+  void trackColoursChanged(); // a track's colour chosen: the list, the lane, the leads' notes
+  void applyNoteColouring();  // the View menu's choice, with the edited lead's colour
   void connectMixerPanel();
   void selectTrack(const juce::String &id);
   void addEmptyTrack();
@@ -699,6 +709,10 @@ private:
   std::vector<juce::String> wizardExistingIds; // an open project's leads, as the files page lists them
   std::vector<std::pair<juce::String, juce::File>> wizardLoads; // still to be read, in turn
   std::vector<juce::String> wizardCreatedIds; // leads this wizard added (taken away if never read)
+  // A new project's tracks' names, by track id (tidied, or the files'), and
+  // whether its accompaniment is named "Inst" (wizard::tidyNames).
+  std::map<juce::String, juce::String> wizardTrackNames;
+  bool wizardTidyBacking = false;
   int wizardLoadsDoneBefore = 0; // read before wizardLoads (a new project's first)
   int wizardVoiceCheck = 0;      // the accompaniment chosen last, its check in the background
   void wizardCheckFile(const juce::File &file, int voiceIndex); // -1: the accompaniment

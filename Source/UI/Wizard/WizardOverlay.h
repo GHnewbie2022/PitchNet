@@ -64,6 +64,9 @@ public:
     std::function<void()> onPreviewSync;
     std::function<void()> onChooseBacking, onStart, onCancel;
     std::function<void(bool)> onAligned;
+    /** A new project's "tidy track names" switched (wizard::tidyNames; the
+     *  user, 2026-11-28): kept for the next time. */
+    std::function<void(bool)> onTidyNames;
     /** One of the session's reference tracks chosen as the accompaniment
      *  (its id), or none of them (an empty id). */
     std::function<void(const juce::String&)> onChooseReference;
@@ -137,6 +140,8 @@ public:
     juce::Button& chooseBackingButton() { return chooseBacking; }
     juce::Button& alignedSwitch() { return alignedToggle; }
     juce::Rectangle<int> alignedTextBounds() const { return alignedText; }
+    juce::Button& tidyNamesSwitch() { return tidyToggle; }
+    juce::Rectangle<int> tidyNamesTextBounds() const { return tidyText; }
     /** The list of the session's reference tracks, shown when the model offers them. */
     juce::ComboBox& referenceChoice() { return referenceBox; }
     juce::Button& startButton() { return start; }
@@ -187,6 +192,10 @@ private:
     juce::String message;
     juce::Rectangle<int> card;
     juce::Rectangle<int> alignedText; // the tick's words, beside the buttons
+    juce::Rectangle<int> tidyText;    // "tidy track names", beside its switch
+    int tidyHeight() const;           // its line over the buttons: a new project's
+    void setTidy(bool tidy);
+    void paintTidyText(juce::Graphics& g) const;
     juce::Rectangle<int> previewBar, previewTime;
     int firstLine = 0;
     bool dragOver = false;
@@ -199,7 +208,7 @@ private:
     wizardui::PillButton chooseFiles, preview;
     juce::ScrollBar voiceScroll{true};
     wizardui::PillButton chooseBacking, cancel, start{true};
-    StyledToggleButton alignedToggle;
+    StyledToggleButton alignedToggle, tidyToggle;
     StyledComboBox referenceBox;
     juce::Rectangle<int> backingWell() const;
     KeyCheckPage keyCheck;

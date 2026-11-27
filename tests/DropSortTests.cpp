@@ -171,6 +171,29 @@ int main()
     // The one singer has a lead: theirs most on its own, though it sings little.
     sorted = wizard::sortDropped({at("a vocal", {{0, 30}}), at("b vocal", {{0, 30}})});
     CHECK(sorted.roles == std::vector<VoiceRole>({VoiceRole::lead, VoiceRole::harmony}));
+
+    // 5. The song's name, for the Save panel (the user, 2026-11-28): the words
+    // every name has, less parts and accompaniment words; else the
+    // accompaniment's name less those; else nothing.
+    const auto u = [](const char* text) { return juce::String::fromUTF8(text); };
+    CHECK(wizard::songTitle({"error - Harmo Itsuki", "error - Harmo Rei", "error - Inst", "error - Lead vocal - Itsuki",
+                             "error - Lead vocal - rei"},
+                            "error - Inst") == "error");
+    CHECK(wizard::songTitle({u("少女レイ Harmo"), u("少女レイ lead vocal"), u("少女レイ Inst")}, u("少女レイ Inst")) ==
+          u("少女レイ"));
+    CHECK(wizard::songTitle({"Always Remember_LV_Hiyori", "always remember_Harmo_Hiyori", "Always Remember_Inst"},
+                            "Always Remember_Inst") == "Always Remember");
+    CHECK(wizard::songTitle({u("六等星_LV"), u("六等星_伴奏")}, u("六等星_伴奏")) == u("六等星"));
+    CHECK(wizard::songTitle({"1999 Lead", "1999 Harmo"}, {}) == "1999"); // a number kept
+    // Another song's file among them: from the accompaniment.
+    CHECK(wizard::songTitle({"error - Lead vocal - rei", u("煙幕_Vo"), "error - Inst"}, "error - Inst") == "error");
+    // Nothing in common, no accompaniment's name: nothing.
+    CHECK(wizard::songTitle({"take one", "other"}, {}).isEmpty());
+    CHECK(wizard::songTitle({"Lead", "Harmo"}, "Inst").isEmpty());
+    // One name: not a song's (it is the recording's).
+    CHECK(wizard::songTitle({"error - Lead vocal - rei"}, {}).isEmpty());
+    // Words alike in bytes are not the same (JUCE's UTF-8 compare): 少女レイ, 少女ハモ.
+    CHECK(wizard::songTitle({u("少女レイ a"), u("少女ハモ a")}, {}).isEmpty());
     std::printf("DropSortTests: all passed\n");
     return 0;
 }

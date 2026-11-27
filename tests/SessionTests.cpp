@@ -100,23 +100,40 @@ void theList()
     CHECK(id.isNotEmpty());
 }
 
-// 2. Colours: each of the eight once, then round again; one given back is taken next.
+// 2. Colours: each of the fifteen past white once, then round again; one
+// given back is taken next. White is the accompaniment's: it takes it when
+// chosen, and the user can give any track any of the sixteen.
 void theColours()
 {
   Session session;
   std::vector<juce::String> ids;
-  for (int i = 0; i < Session::kColourCount; ++i)
+  for (int i = 0; i < Session::kColourCount - 1; ++i)
   {
     ids.push_back(session.addTrack(Kind::reference));
-    CHECK(session.find(ids.back())->colour == i + 1);
+    CHECK(session.find(ids.back())->colour == i + 2);
   }
-  CHECK(session.find(session.addTrack(Kind::reference))->colour == 1);
+  CHECK(session.find(session.addTrack(Kind::reference))->colour == 2);
   Session fresh;
   for (int i = 0; i < 5; ++i)
     ids[static_cast<size_t>(i)] = fresh.addTrack(Kind::reference);
-  fresh.removeTrack(ids[2]); // colour 3
-  CHECK(fresh.find(fresh.addTrack(Kind::reference))->colour == 3);
-  CHECK(fresh.find(fresh.addTrack(Kind::reference))->colour == 6);
+  fresh.removeTrack(ids[2]); // colour 4
+  CHECK(fresh.find(fresh.addTrack(Kind::reference))->colour == 4);
+  CHECK(fresh.find(fresh.addTrack(Kind::reference))->colour == 7);
+
+  // The accompaniment: white once chosen; a lead cannot be it.
+  const auto band = fresh.addTrack(Kind::reference);
+  CHECK(fresh.find(band)->colour != Session::kAccompanimentColour);
+  CHECK(fresh.setAccompaniment(band) && fresh.find(band)->colour == Session::kAccompanimentColour);
+  const auto lead = fresh.addTrack(Kind::editable);
+  CHECK(!fresh.setAccompaniment(lead) && fresh.find(lead)->colour != Session::kAccompanimentColour);
+  // Chosen by the user: any of the sixteen, nothing else.
+  CHECK(fresh.setColour(band, 9) && fresh.find(band)->colour == 9);
+  CHECK(fresh.setColour(lead, Session::kAccompanimentColour) && fresh.find(lead)->colour == 1);
+  CHECK(!fresh.setColour(band, 0) && !fresh.setColour(band, Session::kColourCount + 1) &&
+        fresh.find(band)->colour == 9);
+  CHECK(!fresh.setColour("nobody", 3));
+  // setInstrumental alone (a project read back) leaves the colour as saved.
+  CHECK(fresh.setInstrumental(band) && fresh.find(band)->colour == 9);
 }
 
 // 3. What is heard under mute and solo.

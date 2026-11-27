@@ -68,7 +68,9 @@ void MainComponent::showWelcome() {
 }
 
 // The wizard's widest and tallest card (the key check with 3 stretches shown).
-static const juce::Point<int> kWizardCardSize{660, 550}; // the files page at its highest (WizardOverlay)
+// The files page at its highest (WizardOverlay: 7 lines, with "tidy track
+// names" over the buttons since 2026-11-28).
+static const juce::Point<int> kWizardCardSize{MainComponent::kWizardCardWidth, MainComponent::kWizardCardHeight};
 
 void MainComponent::layOutStartScreen(juce::Component &overlay, juce::Point<int> cardSize) {
   // The cards are drawn 1.3 times their own size whatever the window is, so
@@ -109,6 +111,7 @@ void MainComponent::showWizard(bool fromWelcome) {
   const auto *project = getProject();
   const bool existing = project != nullptr && hasAnalyzedProject();
   wizardModel = existing ? wizard::Model::forSession(session) : wizard::Model::fresh();
+  wizardModel.tidyTrackNames = settingsManager == nullptr || settingsManager->getTidyTrackNames();
   wizardFromWelcome = fromWelcome;
 
   if (wizardOverlay == nullptr) {
@@ -140,6 +143,12 @@ void MainComponent::showWizard(bool fromWelcome) {
         wizardModel.chooseReference(id);
       wizardOverlay->setMessage({});
       wizardOverlay->refresh();
+    };
+    wizardOverlay->onTidyNames = [this](bool tidy) {
+      if (settingsManager != nullptr) {
+        settingsManager->setTidyTrackNames(tidy);
+        settingsManager->saveConfig();
+      }
     };
     wizardOverlay->onAligned = [this](bool on) {
       wizardModel.aligned = on && wizardModel.hasBacking();
@@ -517,6 +526,8 @@ void MainComponent::wizardStart() {
       wizardLoadVoice(0, ++wizardGeneration);
       return;
     }
+    wizardTrackNames.clear(); // an open project's leads keep naming as ever
+    wizardTidyBacking = false;
     wizardLinkBacking();
     return;
   }
@@ -542,13 +553,23 @@ void MainComponent::wizardStart() {
     wizardLoads.clear();
     wizardCreatedIds.clear();
     wizardLoadsDoneBefore = 1; // the first, read already
+    // Named tidied (Lead_rei: the files page's switch) or as their files.
+    std::vector<juce::String> names;
+    for (const auto &voice : wizardModel.voices)
+      names.push_back(voice.getFileNameWithoutExtension());
+    if (wizardModel.tidyTrackNames)
+      names = wizard::tidyNames(wizardModel);
+    wizardTidyBacking = wizardModel.tidyTrackNames;
+    wizardTrackNames.clear();
+    wizardTrackNames[leadTracks.activeId()] = names.front();
     if (auto *first = session.find(leadTracks.activeId()))
-      first->name = wizardModel.voices.front().getFileNameWithoutExtension();
+      first->name = names.front();
     for (size_t i = 1; i < wizardModel.voices.size(); ++i) {
       // Part of how the new project begins: no step to undo.
       const auto id = leadTracks.addLead();
+      wizardTrackNames[id] = names[i];
       if (auto *track = session.find(id))
-        track->name = wizardModel.voices[i].getFileNameWithoutExtension();
+        track->name = names[i];
       wizardVoiceIds.push_back(id);
       wizardCreatedIds.push_back(id);
       wizardLoads.push_back({id, wizardModel.voices[i]});
@@ -622,7 +643,7 @@ void MainComponent::wizardLoadVoice(size_t index, int generation) {
   LOG("wizard: lead " + juce::String(static_cast<int>(index) + 1 + wizardLoadsDoneBefore) + " " +
       file.getFullPathName());
   if (auto *track = session.find(id))
-    track->name = file.getFileNameWithoutExtension();
+    track->name = wizardTrackNames.count(id) > 0 ? wizardTrackNames[id] : file.getFileNameWithoutExtension();
   loadAudioFile(file);
   if (total > 1)
     analysisProgressPopup.setTitle(
@@ -651,8 +672,9 @@ void MainComponent::wizardLinkBacking() {
   showWizardPage(wizard::Page::analysing);
   // One of the session's reference tracks was chosen: it is the one the
   // session names from here on.
-  if (wizardModel.backingTrackId.isNotEmpty() && session.find(wizardModel.backingTrackId) != nullptr)
-    session.setInstrumental(wizardModel.backingTrackId);
+  if (wizardModel.backingTrackId.isNotEmpty() && session.find(wizardModel.backingTrackId) != nullptr &&
+      session.getInstrumentalId() != wizardModel.backingTrackId)
+    session.setAccompaniment(wizardModel.backingTrackId);
   // The tick on the files page is the user's word that the two start at the
   // same place; the session keeps it with the track.
   const auto markAligned = [this] {
@@ -691,8 +713,13 @@ void MainComponent::wizardLinkBacking() {
                               sessionMixer.status(linked->id) == SessionMixer::Status::missing);
   if (chosenTrack || takesItsPlace)
     sessionMixer.replaceReference(linked->id, wizardModel.backing, whenRead);
-  else
-    session.setInstrumental(sessionMixer.addReference(wizardModel.backing, whenRead));
+  else {
+    const auto id = sessionMixer.addReference(wizardModel.backing, whenRead);
+    session.setAccompaniment(id);
+    if (auto *track = session.find(id); track != nullptr && wizardTidyBacking)
+      track->name = wizard::tidyAccompanimentName();
+  }
+  wizardTidyBacking = false;
   refreshMixerPanel();
 }
 

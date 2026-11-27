@@ -45,7 +45,7 @@ public:
         bool muted = false;
         bool solo = false;
         bool heard = true;         // as every track's mute and solo leave it
-        bool instrumental = false; // the wizard finds the key from it
+        bool instrumental = false; // the accompaniment: first in the list (the user, 2026-11-28)
         int colour = 1;            // 1..kColourCount
         // The leads (multi-lead plan, section 2.6):
         bool editing = false;     // the lead on the canvas ("Editing"; the others "Tuned")
@@ -70,7 +70,33 @@ public:
 
     static constexpr double kMinDb = -60.0, kMaxDb = 12.0, kStepDb = 0.5;
     static constexpr float kEditableDefaultDb = 0.0f, kReferenceDefaultDb = -6.0f;
-    static constexpr int kColourCount = 8;
+    static constexpr int kColourCount = 16; // Session::kColourCount
+    static constexpr int kRowHeight = 60;   // the accompaniment lane's too (the user, 2026-11-28)
+
+    /**
+     * The colours a track can have, 4 by 4, the one it has ringed: one
+     * pressed is chosen (the row's colour strip pressed, the user,
+     * 2026-11-28). It closes the box it is shown in.
+     */
+    class ColourGrid final : public juce::Component
+    {
+    public:
+        static constexpr int kColumns = 4, kSwatch = 26, kGap = 8, kPad = 12;
+        ColourGrid(int current, std::function<void(int colour)> picked);
+        /** A colour's swatch (1..kColourCount); and the colour at a point (0: none). */
+        juce::Rectangle<int> swatchBounds(int colour) const;
+        int colourAt(juce::Point<int> point) const;
+        int currentColour() const { return current; }
+
+        void paint(juce::Graphics& g) override;
+        void mouseMove(const juce::MouseEvent& e) override;
+        void mouseExit(const juce::MouseEvent& e) override;
+        void mouseUp(const juce::MouseEvent& e) override;
+
+    private:
+        int current = 1, hovered = 0;
+        std::function<void(int)> onPicked;
+    };
 
     MixerPanel();
     ~MixerPanel() override;
@@ -79,6 +105,13 @@ public:
     const State& getState() const { return state; }
 
     int getPreferredHeight() const override;
+    /** Room above the first row: the window puts it level with the
+     *  accompaniment lane of the canvas, as high as a row (the user,
+     *  2026-11-28). The inset to give, from where each begins in the
+     *  window: never less than nothing. */
+    void setTopInset(int pixels);
+    int getTopInset() const { return topInset; }
+    static int insetToMeet(int laneTop, int listTop) { return std::max(0, laneTop - listTop); }
     void paint(juce::Graphics& g) override;
     void resized() override;
 
@@ -97,6 +130,10 @@ public:
     std::function<void(const juce::String& id)> onLocateFile;
     std::function<void(const juce::String& id)> onRevealFile;
     std::function<void(const juce::String& id, bool on)> onSetInstrumental;
+    std::function<void(const juce::String& id, int colour)> onColourChanged; // a swatch of ColourGrid
+    /** Where the colours are shown: a call-out box by the strip pressed,
+     *  unless this is set (tests: the grid is handed over). */
+    std::function<void(std::unique_ptr<ColourGrid> grid, juce::Rectangle<int> screenArea)> showColours;
     std::function<void(const juce::StringArray& files, const DropPlace& place)> onFilesDropped;
     std::function<void()> onOpenWizard; // "Key / auto-tune…", under the tracks
     std::function<void()> onPreferredHeightChanged;
@@ -135,6 +172,9 @@ public:
     juce::Button& addReferenceButton();
     juce::Button* notesButton(const juce::String& id);
     juce::Button& wizardEntry() { return wizardButton; }
+    /** A row's colour strip: pressed, the colours to choose from. */
+    juce::Component* colourStrip(const juce::String& id);
+    void showColoursFor(const juce::String& id);
     /** The row files are held over: its id, "+" for the row that adds, or empty. */
     juce::String dropHighlight() const { return dropTarget; }
 
@@ -145,6 +185,7 @@ private:
     TrackRow* find(const juce::String& id);
     const TrackRow* find(const juce::String& id) const;
     int placeOf(const juce::String& id) const;
+    int shownPlace(size_t index) const; // "Track N": the accompaniment, first, not counted
     void refreshLocalisedText();
     void applyState(bool rebuilt);
     void setDropTarget(const juce::String& target);
@@ -156,6 +197,8 @@ private:
     CompactSelectionButton wizardButton;
     juce::String dropTarget;
     int lastHeight = 0;
+    int topInset = 0;
+    void heightMayHaveChanged();
 
     LocalisationWatcher languageWatcher{[this] { refreshLocalisedText(); }};
 

@@ -27,6 +27,7 @@ constexpr int kSingerHeight = 28;    // a singer's name above their rows
 constexpr int kNameLineY = 18;       // ... its line, from the top (the name's middle)
 constexpr int kBackingGap = kSingerHeight; // the accompaniment's line above it, as spaced
 constexpr int kIndent = 14;          // a singer's rows, under their name
+constexpr int kTidyGap = 6;          // "tidy track names" over the buttons
 // The items of a row's menu.
 constexpr int kMenuLead = 1, kMenuHarmony = 2, kMenuAddLead = 3, kMenuAddHarmony = 4, kMenuRemove = 5,
               kMenuNewSinger = 6;
@@ -95,6 +96,8 @@ WizardOverlay::WizardOverlay(wizard::Model& modelToShow) : model(modelToShow)
         if (onAligned)
             onAligned(alignedToggle.getToggleState());
     };
+    tidyToggle.setClickingTogglesState(true);
+    tidyToggle.onClick = [this] { setTidy(tidyToggle.getToggleState()); };
     manual.onClick = [this]
     {
         if (onManual)
@@ -103,7 +106,7 @@ WizardOverlay::WizardOverlay(wizard::Model& modelToShow) : model(modelToShow)
     automatic.setEnabled(false); // the rules are not written yet
     keyCheck.setModel(&model);
     for (auto* child : std::initializer_list<juce::Component*>{&chooseFiles, &preview, &voiceScroll,
-                                                               &chooseBacking, &cancel, &start, &alignedToggle,
+                                                               &chooseBacking, &cancel, &start, &alignedToggle, &tidyToggle,
                                                                &referenceBox, &keyCheck, &manual, &automatic})
         addChildComponent(child);
     refreshLocalisedText();
@@ -120,6 +123,7 @@ void WizardOverlay::refreshLocalisedText()
     cancel.setButtonText(TR("dialog.cancel"));
     start.setButtonText(TR("wizard.start"));
     alignedToggle.setTitle(TR("wizard.aligned"));
+    tidyToggle.setTitle(TR("wizard.tidy_names"));
     manual.setTexts(TR("wizard.manual"), TR("wizard.manual_detail"));
     automatic.setTexts(TR("wizard.auto"), TR("wizard.auto_detail"));
     refresh();
@@ -135,7 +139,7 @@ int WizardOverlay::cardHeight() const
             // them (the user, 2026-11-28: it sat high, a gap below); a
             // message, when there is one, under the reminder.
             return kPad + filesHeading() + kBigDropHeight + kNoteHeight + (message.isEmpty() ? 0 : kMessageHeight) +
-                   kGap + kFooterHeight + kPad;
+                   kGap + tidyHeight() + kFooterHeight + kPad;
         return filesFixedHeight() + linesHeight();
     case wizard::Page::analysing:
         return kPad + kWaitHeight + kPad;
@@ -188,7 +192,27 @@ int WizardOverlay::filesHeading() const { return takesDrops() ? 0 : kTitleHeight
 int WizardOverlay::filesFixedHeight() const
 {
     return kPad + filesHeading() + (takesDrops() ? kDropHeight + kGap : 0) + kBackingGap +
-           kRowHeight + kGap + kMessageHeight + kGap + kFooterHeight + kPad;
+           kRowHeight + kGap + kMessageHeight + kGap + tidyHeight() + kFooterHeight + kPad;
+}
+
+int WizardOverlay::tidyHeight() const { return takesDrops() ? kTickHeight + kTidyGap : 0; }
+
+void WizardOverlay::setTidy(bool tidy)
+{
+    model.tidyTrackNames = tidy;
+    tidyToggle.setToggleState(tidy, juce::dontSendNotification);
+    repaint();
+    if (onTidyNames)
+        onTidyNames(tidy);
+}
+
+void WizardOverlay::paintTidyText(juce::Graphics& g) const
+{
+    if (tidyText.isEmpty())
+        return;
+    g.setColour(wizardui::kText);
+    g.setFont(AppFont::getFont(13.5f));
+    g.drawFittedText(TR("wizard.tidy_names"), tidyText, juce::Justification::centredLeft, 1, 0.85f);
 }
 
 int WizardOverlay::linesHeight() const
@@ -429,6 +453,9 @@ void WizardOverlay::refresh()
     // An open project's tick; a new project's files are heard instead (the
     // user, 2026-11-28: said to start together before they are dropped).
     alignedToggle.setVisible(files && !takesDrops());
+    // A new project's tracks are named here: tidied, or as their files.
+    tidyToggle.setVisible(files && takesDrops());
+    tidyToggle.setToggleState(model.tidyTrackNames, juce::dontSendNotification);
     preview.setVisible(files && previews());
     if (files && onPreviewSync)
         onPreviewSync();
@@ -530,9 +557,16 @@ void WizardOverlay::resized()
         cancel.setBounds(footer.removeFromRight(96));
         footer.removeFromRight(18);
         previewBar = previewTime = {};
-        alignedText = {};
+        alignedText = tidyText = {};
         if (takesDrops())
         {
+            // Over the buttons, at the left: "tidy track names".
+            auto tidy = card.reduced(kPad).removeFromBottom(kFooterHeight + kTidyGap + kTickHeight).removeFromTop(kTickHeight);
+            tidyToggle.setBounds(tidy.removeFromLeft(40).withSizeKeepingCentre(40, kTickHeight));
+            tidy.removeFromLeft(4);
+            tidyText = tidy.withWidth(juce::jmin(tidy.getWidth(),
+                                                 static_cast<int>(std::ceil(juce::GlyphArrangement::getStringWidth(
+                                                     AppFont::getFont(13.5f), TR("wizard.tidy_names")))) + 4));
             if (!previews())
                 break; // nothing to hear yet
             // The files heard together: ▶, the song's waveform, the time.
@@ -653,6 +687,7 @@ void WizardOverlay::paint(juce::Graphics& g)
             g.setColour(APP_COLOR_ALERT_WARNING);
             g.setFont(AppFont::getFont(12.5f));
             g.drawFittedText(message, area.removeFromTop(kMessageHeight), juce::Justification::centred, 2, 0.9f);
+            paintTidyText(g);
             break;
         }
         const auto all = lines();
@@ -710,6 +745,7 @@ void WizardOverlay::paint(juce::Graphics& g)
         g.setColour(model.hasBacking() ? wizardui::kText : APP_COLOR_TEXT_MUTED);
         g.setFont(AppFont::getFont(13.5f));
         g.drawFittedText(TR("wizard.aligned"), alignedText, juce::Justification::centredLeft, 1, 0.85f);
+        paintTidyText(g);
         g.setColour(APP_COLOR_ALERT_WARNING);
         g.setFont(AppFont::getFont(12.5f));
         g.drawFittedText(message, area.removeFromTop(kMessageHeight), juce::Justification::centredLeft, 2, 0.9f);
@@ -887,6 +923,12 @@ void WizardOverlay::seekTo(int x)
 
 void WizardOverlay::mouseDown(const juce::MouseEvent& event)
 {
+    // Its words pressed: as the switch.
+    if (model.page == wizard::Page::files && tidyToggle.isVisible() && tidyText.contains(event.getPosition()))
+    {
+        setTidy(!model.tidyTrackNames);
+        return;
+    }
     seeking = model.page == wizard::Page::files && previewBar.contains(event.getPosition());
     if (seeking)
         seekTo(event.x);

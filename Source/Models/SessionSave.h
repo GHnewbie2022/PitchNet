@@ -69,9 +69,17 @@ bool needsName(const Session& session, const Tracks& tracks, bool saveAs);
  *  file's when it alone is written. Without the dot. */
 juce::String nameExtension(const Session& session);
 
-/** What to offer in the Save panel: where it was saved last, else beside
- *  the recording under the recording's name, else in Documents. */
-juce::File suggestedName(const Session& session, const Tracks& tracks);
+/** What to offer in the Save panel: where it was saved last; else, for a
+ *  session file, the song's name (`songTitle`, the wizard's songTitle: the
+ *  user, 2026-11-28) beside the recording; else beside the recording under
+ *  the recording's name; else in Documents. */
+juce::File suggestedName(const Session& session, const Tracks& tracks, const juce::String& songTitle = {});
+
+/** A lead's track file beside the session file: "<session> - <track>",
+ *  without the session's name twice when the track's begins with it
+ *  ("error - Harmo Itsuki" in "error": "error - Harmo Itsuki"; the user,
+ *  2026-11-28). Before it is made a legal file name and unique. */
+juce::String trackFileBase(const juce::String& sessionStem, const juce::String& trackName);
 
 struct TrackTarget
 {

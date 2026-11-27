@@ -381,6 +381,16 @@ public:
   // synchronously, the same click continues into the new region (selecting
   // or dragging the note under the pointer).
   void setRegionPreviews(MainViewRegionPreviewList previews);
+  /** How notes are coloured (NoteRenderer::Colouring; the standalone's View
+   *  menu): in track colouring the edited lead's in `activeTrack`, the other
+   *  leads' faint ones in their own (their outline colour). */
+  void setNoteColouring(NoteRenderer::Colouring mode, juce::Colour activeTrack);
+  NoteRenderer::Colouring getNoteColouring() const { return noteColouring; }
+  /** The key the song is in at a time of the timeline: the first stretch's is
+   *  the one the toolbar shows (or previews); -1 root: none. */
+  std::pair<int, ScaleMode> keyAt(double seconds) const;
+  /** The colour the edited lead's note is drawn in (its gradient's centre). */
+  juce::Colour noteBodyColour(const Note &note) const;
   std::function<void(const juce::String &)> onInactiveRegionClicked;
 
 private:
@@ -605,6 +615,8 @@ private:
   int lockButtonHeight = 28;
   // The accompaniment's lane (PianoRollAccompanimentLane.cpp).
   std::optional<LaneClip> laneClip;
+  NoteRenderer::Colouring noteColouring = NoteRenderer::Colouring::accuracy;
+  juce::Colour activeTrackColour;
   bool laneClipSelected = false;
   float lanePeakScale = 1.0f; // the loudest peak drawn full height
   void drawAccompanimentLane(juce::Graphics &g);

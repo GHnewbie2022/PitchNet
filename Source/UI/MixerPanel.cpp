@@ -8,7 +8,6 @@
 
 namespace
 {
-constexpr int kRowHeight = 60;
 constexpr int kRowGap = 6;
 constexpr int kAddHeight = 34;
 constexpr int kCardGap = 10;
@@ -31,8 +30,12 @@ const juce::Colour dimColour{0xFF7C7C7Cu};
 const juce::Colour dashColour{0x66E6E6E6u};
 const juce::Colour dropColour{0xFFFFFFFFu};
 
-const juce::uint32 kPalette[MixerPanel::kColourCount] = {0xFFE6E6E6u, 0xFF5BC0EBu, 0xFFF4A259u, 0xFF9BC53Du,
-                                                        0xFFE56B6Fu, 0xFFB392F0u, 0xFF4ECDC4u, 0xFFF2D45Cu};
+// Low saturation, 16 (the user, 2026-11-28). The first, white, is the
+// accompaniment's; next to each other, hues apart (given in this order).
+const juce::uint32 kPalette[MixerPanel::kColourCount] = {
+    0xFFE6E6E6u, 0xFF7FA7C9u, 0xFFD0A87Eu, 0xFF9CB380u, 0xFFC98686u, 0xFFA994C9u, 0xFF7FB8B0u, 0xFFCFC08Au,
+    0xFFC98FB0u, 0xFF8E95C9u, 0xFFB5A58Cu, 0xFF86B59Au, 0xFFD09A85u, 0xFF9FB8D0u, 0xFFB08FA0u, 0xFF9A9A9Au};
+static_assert(MixerPanel::kColourCount == Session::kColourCount);
 
 void dashedRound(juce::Graphics& g, juce::Rectangle<float> area, juce::Colour colour)
 {
@@ -79,7 +82,124 @@ private:
     juce::Colour lit;
 };
 
+/** A row's colour strip, at its left edge: pressed, the colours to choose
+ *  from (the user, 2026-11-28: no menu between). Wider while pointed at. */
+class ColourStrip final : public juce::Component, public juce::SettableTooltipClient
+{
+public:
+    ColourStrip()
+    {
+        setMouseCursor(juce::MouseCursor::PointingHandCursor);
+        setRepaintsOnMouseActivity(true);
+    }
+
+    void set(juce::Colour newColour, float newAlpha)
+    {
+        colour = newColour;
+        alpha = newAlpha;
+        repaint();
+    }
+
+    void paint(juce::Graphics& g) override
+    {
+        const bool over = isMouseOver();
+        const float x = over ? 4.0f : 5.0f, width = over ? 5.0f : 3.0f;
+        g.setColour(colour.withAlpha(alpha));
+        g.fillRoundedRectangle(x, 9.0f, width, static_cast<float>(getHeight()) - 18.0f, width * 0.5f);
+    }
+
+    void mouseDown(const juce::MouseEvent& e) override
+    {
+        if (e.mods.isPopupMenu() && getParentComponent() != nullptr)
+            getParentComponent()->mouseDown(e.getEventRelativeTo(getParentComponent())); // the row's menu
+    }
+
+    void mouseUp(const juce::MouseEvent& e) override
+    {
+        if (!e.mods.isPopupMenu() && getLocalBounds().contains(e.getPosition()) && onPress)
+            onPress();
+    }
+
+    std::function<void()> onPress;
+
+private:
+    juce::Colour colour;
+    float alpha = 1.0f;
+};
+
 } // namespace
+
+// ---------------------------------------------------------------------------
+// The colours to choose from
+
+MixerPanel::ColourGrid::ColourGrid(int currentColour, std::function<void(int)> picked)
+    : current(currentColour), onPicked(std::move(picked))
+{
+    const int rows = (kColourCount + kColumns - 1) / kColumns;
+    setSize(2 * kPad + kColumns * kSwatch + (kColumns - 1) * kGap, 2 * kPad + rows * kSwatch + (rows - 1) * kGap);
+    setMouseCursor(juce::MouseCursor::PointingHandCursor);
+}
+
+juce::Rectangle<int> MixerPanel::ColourGrid::swatchBounds(int colour) const
+{
+    if (colour < 1 || colour > kColourCount)
+        return {};
+    const int i = colour - 1;
+    return {kPad + (i % kColumns) * (kSwatch + kGap), kPad + (i / kColumns) * (kSwatch + kGap), kSwatch, kSwatch};
+}
+
+int MixerPanel::ColourGrid::colourAt(juce::Point<int> point) const
+{
+    for (int colour = 1; colour <= kColourCount; ++colour)
+        if (swatchBounds(colour).expanded(kGap / 2).contains(point))
+            return colour;
+    return 0;
+}
+
+void MixerPanel::ColourGrid::paint(juce::Graphics& g)
+{
+    for (int colour = 1; colour <= kColourCount; ++colour)
+    {
+        const auto box = swatchBounds(colour).toFloat();
+        g.setColour(colourFor(colour));
+        g.fillRoundedRectangle(box.reduced(colour == hovered ? 0.0f : 2.0f), 5.0f);
+        if (colour == current)
+        {
+            g.setColour(juce::Colours::white);
+            g.drawRoundedRectangle(box.expanded(3.0f), 7.0f, 2.0f);
+        }
+    }
+}
+
+void MixerPanel::ColourGrid::mouseMove(const juce::MouseEvent& e)
+{
+    const int at = colourAt(e.getPosition());
+    if (at != hovered)
+    {
+        hovered = at;
+        repaint();
+    }
+}
+
+void MixerPanel::ColourGrid::mouseExit(const juce::MouseEvent&)
+{
+    hovered = 0;
+    repaint();
+}
+
+void MixerPanel::ColourGrid::mouseUp(const juce::MouseEvent& e)
+{
+    const int at = colourAt(e.getPosition());
+    if (at == 0)
+        return;
+    current = at;
+    repaint();
+    // The box goes (later: it is closed from the message loop), the choice is said.
+    if (auto* box = findParentComponentOfClass<juce::CallOutBox>())
+        box->dismiss();
+    if (onPicked)
+        onPicked(at);
+}
 
 // ---------------------------------------------------------------------------
 // One track's row
@@ -139,7 +259,8 @@ public:
         editor.onReturnKey = [this] { endRename(true); };
         editor.onEscapeKey = [this] { endRename(false); };
         editor.onFocusLost = [this] { endRename(true); };
-        for (auto* child : std::initializer_list<juce::Component*>{&slider, &mute, &solo, &locate, &notes})
+        strip.onPress = [this] { owner.showColoursFor(row.id); };
+        for (auto* child : std::initializer_list<juce::Component*>{&strip, &slider, &mute, &solo, &locate, &notes})
             addAndMakeVisible(child);
         addChildComponent(editor);
     }
@@ -172,6 +293,8 @@ public:
         notes.setTooltip(TR("mixer.show_notes"));
         locate.setVisible(row.hasContent && row.status == Status::missing);
         locate.setButtonText(TR("mixer.locate"));
+        strip.set(colourFor(row.colour), row.hasContent ? 1.0f : 0.8f);
+        strip.setTooltip(TR("mixer.colour"));
         mute.setTooltip(TR("mixer.mute"));
         solo.setTooltip(TR("mixer.solo"));
         setMouseCursor(row.hasContent ? juce::MouseCursor::NormalCursor : juce::MouseCursor::PointingHandCursor);
@@ -193,6 +316,7 @@ public:
 
     void resized() override
     {
+        strip.setBounds(0, 0, kInsetX - 1, getHeight());
         auto line = juce::Rectangle<int>(kInsetX, kLineOneY, getWidth() - kInsetX - kPadRight, kLineOneHeight);
         if (row.hasContent)
         {
@@ -229,8 +353,6 @@ public:
                 g.fillRoundedRectangle(area, kCorner);
             }
             dashedRound(g, area, dropHere ? dropColour : selected ? colour : dashColour);
-            g.setColour(colour.withAlpha(0.8f));
-            g.fillRoundedRectangle(5.0f, 9.0f, 3.0f, static_cast<float>(getHeight()) - 18.0f, 1.5f);
             auto text = getLocalBounds().withTrimmedLeft(kInsetX).withTrimmedRight(kPadRight);
             g.setFont(AppFont::getFont(15.0f));
             g.setColour(titleColour);
@@ -252,8 +374,6 @@ public:
         }
         g.setColour(dropHere ? dropColour : selected ? colour : colour.withAlpha(kIdleBorderAlpha));
         g.drawRoundedRectangle(area, kCorner, dropHere ? 2.0f : kBorder);
-        g.setColour(colour);
-        g.fillRoundedRectangle(5.0f, 9.0f, 3.0f, static_cast<float>(getHeight()) - 18.0f, 1.5f);
 
         // The name, dimmed when the track is not heard; then its tags.
         const bool playable = row.status == Status::ready;
@@ -366,6 +486,7 @@ public:
 
     juce::TextEditor* editorIfShown() { return renaming ? &editor : nullptr; }
 
+    ColourStrip strip;
     MacroSlider slider;
     MarkButton mute{"M", juce::Colour(0xFFE8A33Du)}, solo{"S", juce::Colour(0xFFE9DC5Au)};
     CompactSelectionButton locate;
@@ -484,16 +605,20 @@ void MixerPanel::refreshLocalisedText()
     addLeadRow->setTitle(TR("mixer.add_lead"));
     addReferenceRow->setTitle(TR("mixer.add_reference"));
     for (size_t i = 0; i < rows.size() && i < state.rows.size(); ++i)
-        rows[i]->set(state.rows[i], static_cast<int>(i) + 1, state.rows[i].id == state.selectedId);
+        rows[i]->set(state.rows[i], shownPlace(i), state.rows[i].id == state.selectedId);
     repaint();
 }
 
-void MixerPanel::setState(const State& newState)
+void MixerPanel::setState(const State& given)
 {
+    // The accompaniment first, whatever the session's order (the user,
+    // 2026-11-28: at the top, beside the accompaniment lane); the rest as given.
+    auto newState = given;
+    std::stable_partition(newState.rows.begin(), newState.rows.end(), [](const Row& row) { return row.instrumental; });
     bool sameRows = newState.rows.size() == state.rows.size();
     for (size_t i = 0; sameRows && i < newState.rows.size(); ++i)
         sameRows = newState.rows[i].id == state.rows[i].id;
-    state = newState;
+    state = std::move(newState);
     applyState(!sameRows);
 }
 
@@ -509,11 +634,32 @@ void MixerPanel::applyState(bool rebuilt)
         }
     }
     for (size_t i = 0; i < rows.size(); ++i)
-        rows[i]->set(state.rows[i], static_cast<int>(i) + 1, state.rows[i].id == state.selectedId);
+        rows[i]->set(state.rows[i], shownPlace(i), state.rows[i].id == state.selectedId);
     if (dropTarget.isNotEmpty() && dropTarget != "+" && dropTarget != "+lead" && find(dropTarget) == nullptr)
         dropTarget.clear();
     resized();
     repaint();
+    heightMayHaveChanged();
+}
+
+int MixerPanel::getPreferredHeight() const
+{
+    return topInset + static_cast<int>(state.rows.size()) * (kRowHeight + kRowGap) + kAddHeight + kCardGap +
+           kButtonHeight;
+}
+
+void MixerPanel::setTopInset(int pixels)
+{
+    pixels = std::max(0, pixels);
+    if (pixels == topInset)
+        return;
+    topInset = pixels;
+    resized();
+    heightMayHaveChanged();
+}
+
+void MixerPanel::heightMayHaveChanged()
+{
     const int height = getPreferredHeight();
     if (height != lastHeight)
     {
@@ -523,14 +669,9 @@ void MixerPanel::applyState(bool rebuilt)
     }
 }
 
-int MixerPanel::getPreferredHeight() const
-{
-    return static_cast<int>(state.rows.size()) * (kRowHeight + kRowGap) + kAddHeight + kCardGap + kButtonHeight;
-}
-
 void MixerPanel::resized()
 {
-    int y = 0;
+    int y = topInset;
     for (auto& row : rows)
     {
         row->setBounds(0, y, getWidth(), kRowHeight);
@@ -565,8 +706,41 @@ int MixerPanel::placeOf(const juce::String& id) const
 {
     for (size_t i = 0; i < state.rows.size(); ++i)
         if (state.rows[i].id == id)
-            return static_cast<int>(i) + 1;
+            return shownPlace(i);
     return 0;
+}
+
+int MixerPanel::shownPlace(size_t index) const
+{
+    int place = 0;
+    for (size_t i = 0; i <= index && i < state.rows.size(); ++i)
+        place += state.rows[i].instrumental ? 0 : 1;
+    return std::max(1, place);
+}
+
+juce::Component* MixerPanel::colourStrip(const juce::String& id)
+{
+    auto* row = find(id);
+    return row != nullptr ? &row->strip : nullptr;
+}
+
+void MixerPanel::showColoursFor(const juce::String& id)
+{
+    auto* row = find(id);
+    if (row == nullptr)
+        return;
+    juce::Component::SafePointer<MixerPanel> safeThis(this);
+    auto grid = std::make_unique<ColourGrid>(row->get().colour,
+                                             [safeThis, id](int colour)
+                                             {
+                                                 if (safeThis != nullptr && safeThis->onColourChanged)
+                                                     safeThis->onColourChanged(id, colour);
+                                             });
+    const auto area = row->strip.getScreenBounds();
+    if (showColours)
+        showColours(std::move(grid), area);
+    else
+        juce::CallOutBox::launchAsynchronously(std::move(grid), area, nullptr);
 }
 
 juce::Component* MixerPanel::rowComponent(const juce::String& id) { return find(id); }

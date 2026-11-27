@@ -1,6 +1,8 @@
 #pragma once
 
+#include <functional>
 #include <optional>
+#include <utility>
 
 #include "../../JuceHeader.h"
 #include "../../Models/Project.h"
@@ -33,7 +35,32 @@ public:
     HoveredBody
   };
 
+  /**
+   * How note bodies are coloured (the standalone's View menu, the user,
+   * 2026-11-28): by how near the pitch is to a semitone (blue on it, red half
+   * a semitone off - the plug-in's, always), in the track's own colour, or
+   * by whether the note is in the key it is sung in (blue) or not (red).
+   */
+  enum class Colouring
+  {
+    accuracy,
+    track,
+    key
+  };
+
   NoteRenderer() = default;
+
+  void setColouring(Colouring mode, juce::Colour trackColour = {})
+  {
+    colouring = mode;
+    ownColour = trackColour;
+  }
+  Colouring getColouring() const { return colouring; }
+  /** For Colouring::key: whether a note is in its key; none: every note is. */
+  void setInKey(std::function<bool(const Note &)> lookup) { inKeyOf = std::move(lookup); }
+  /** Whether a pitch (MIDI, on the reference's grid) is in a key; a song
+   *  with no key, or a chromatic one, has every pitch in it. */
+  static bool inKey(float midi, int referenceHz, int root, ScaleMode mode);
 
   void setCoordinateMapper(CoordinateMapper *m) { coordMapper = m; }
   void setProject(Project *p) { project = p; }
@@ -66,6 +93,8 @@ public:
 
   /** The main colour a note's body is drawn in (its gradient's centre). */
   juce::Colour bodyColour(const Note &note) const;
+  /** Its gradient: the centre line's colour, the edges'. */
+  std::pair<juce::Colour, juce::Colour> gradientOf(const Note &note) const;
 
 private:
   // What a note on Auto is rendered with (spec Q12), for its outline.
@@ -80,6 +109,9 @@ private:
   bool showNoteFramesDebug = false;
   bool showBreathsAndSibilance = true;
   bool greyscale = false;
+  Colouring colouring = Colouring::accuracy;
+  juce::Colour ownColour;
+  std::function<bool(const Note &)> inKeyOf;
   std::optional<juce::Colour> outlineColour;
   bool fillBodies = true;
   bool previewPlaybackActive = false;

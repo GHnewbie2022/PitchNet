@@ -165,8 +165,29 @@ void theFilesOfANewProject()
     CHECK(big.getHeight() >= 200 && !overlay.alignNoteBounds().isEmpty() &&
           overlay.alignNoteBounds().getY() >= big.getBottom());
     // ... nothing empty under it: the buttons straight after (the user,
-    // 2026-11-28: it sat high); a message makes room for itself.
-    CHECK(overlay.startButton().getY() - overlay.alignNoteBounds().getBottom() <= 12);
+    // 2026-11-28: it sat high), "tidy track names" between, at the left;
+    // a message makes room for itself.
+    const auto tidy = overlay.tidyNamesSwitch().getBounds();
+    CHECK(overlay.tidyNamesSwitch().isVisible() && tidy.getY() >= overlay.alignNoteBounds().getBottom() &&
+          tidy.getBottom() <= overlay.startButton().getY() && tidy.getX() == overlay.cardBounds().getX() + 24);
+    CHECK(overlay.startButton().getY() - overlay.alignNoteBounds().getBottom() <= 12 + 28 + 6);
+    CHECK(overlay.tidyNamesTextBounds().getX() > tidy.getRight() &&
+          overlay.tidyNamesTextBounds().getRight() < overlay.cancelButton().getX());
+    // On, as last left (the model's); switched or its words pressed: said, kept.
+    {
+        std::vector<bool> said;
+        overlay.onTidyNames = [&](bool tidyOn) { said.push_back(tidyOn); };
+        CHECK(model.tidyTrackNames && overlay.tidyNamesSwitch().getToggleState());
+        overlay.tidyNamesSwitch().setToggleState(false, juce::dontSendNotification);
+        overlay.tidyNamesSwitch().onClick();
+        CHECK(!model.tidyTrackNames && said == std::vector<bool>({false}));
+        const auto words = overlay.tidyNamesTextBounds().getCentre();
+        overlay.mouseDown(juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), words.toFloat(),
+                                           juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier), 1.0f, 0, 0, 0,
+                                           0, &overlay, &overlay, juce::Time::getCurrentTime(), words.toFloat(),
+                                           juce::Time::getCurrentTime(), 1, false));
+        CHECK(model.tidyTrackNames && overlay.tidyNamesSwitch().getToggleState() && said.size() == 2 && said[1]);
+    }
     {
         const int before = overlay.cardBounds().getHeight();
         overlay.setMessage("x");
@@ -196,6 +217,9 @@ void theFilesOfANewProject()
           std::abs(overlay.previewBarBounds().getCentreY() - overlay.startButton().getBounds().getCentreY()) <= 2);
     CHECK(overlay.previewBarBounds().getRight() < overlay.cancelButton().getX());
     CHECK(!overlay.startButton().isEnabled()); // no accompaniment yet
+    // "Tidy track names" still there, over the waveform, clear of it.
+    CHECK(overlay.tidyNamesSwitch().isVisible() &&
+          overlay.tidyNamesSwitch().getBounds().getBottom() <= overlay.previewBarBounds().getY());
     overlay.chooseVoiceButton().triggerClick();
     overlay.chooseBackingButton().triggerClick();
     pump();
@@ -375,7 +399,7 @@ void severalLeadsOnTheFilesPage()
     // scroll bar, the last ones scrolled to.
     giveSingers(model, 9);
     overlay.refresh();
-    CHECK(overlay.cardBounds().getHeight() <= 550 && overlay.voiceScrollBar().isVisible());
+    CHECK(overlay.cardBounds().getHeight() <= 584 && overlay.voiceScrollBar().isVisible());
     const int last = model.voiceCount() - 1;
     CHECK(overlay.voiceRowBounds(last).isEmpty() && !overlay.voiceRowBounds(0).isEmpty());
     overlay.scrollLinesTo(100); // held to the lines
@@ -448,6 +472,7 @@ void severalLeadsOnTheFilesPage()
     shown.setVisible(true);
     shown.refresh();
     CHECK(!shown.chooseFilesButton().isVisible() && shown.dropBoxBounds().isEmpty());
+    CHECK(!shown.tidyNamesSwitch().isVisible() && shown.tidyNamesTextBounds().isEmpty()); // its leads are named
     // ... its title and hint over the rows.
     CHECK(shown.voiceRowBounds(0).getY() >= shown.cardBounds().getY() + 24 + 28 + 22);
     // Each one can be chosen again (the user, 2026-11-27), by its button or

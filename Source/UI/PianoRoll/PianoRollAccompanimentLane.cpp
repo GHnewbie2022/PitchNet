@@ -75,9 +75,14 @@ void PianoRollComponent::drawAccompanimentLane(juce::Graphics &g)
   if (clip.isEmpty())
     return;
   const auto area = clip.toFloat();
+  // No block of colour over it (the user, 2026-11-28): the waveform in the
+  // track's own colour, a thin edge; selected, a faint fill and a white edge.
   const auto colour = laneClip->colour;
-  g.setColour(colour.withAlpha(laneClipSelected ? 0.45f : 0.28f));
-  g.fillRoundedRectangle(area, kClipCorner);
+  if (laneClipSelected)
+  {
+    g.setColour(colour.withAlpha(0.12f));
+    g.fillRoundedRectangle(area, kClipCorner);
+  }
 
   // The waveform: for each column of pixels, the loudest of the peaks there.
   const auto &peaks = laneClip->peaks;
@@ -88,7 +93,7 @@ void PianoRollComponent::drawAccompanimentLane(juce::Graphics &g)
     const double secondsPerPixel = 1.0 / std::max(1.0e-6f, coordMapper->getPixelsPerSecond());
     const int from = std::max(pianoKeysWidth, static_cast<int>(area.getX()));
     const int to = std::min(right, static_cast<int>(area.getRight()));
-    g.setColour(colour.brighter(0.4f).withAlpha(0.9f));
+    g.setColour(colour.withAlpha(0.9f));
     for (int x = from; x < to; ++x)
     {
       const double t0 = (x - area.getX()) * secondsPerPixel;
@@ -106,7 +111,7 @@ void PianoRollComponent::drawAccompanimentLane(juce::Graphics &g)
     }
   }
 
-  g.setColour(laneClipSelected ? juce::Colours::white : colour.withAlpha(0.85f));
+  g.setColour(laneClipSelected ? juce::Colours::white : colour.withAlpha(0.45f));
   g.drawRoundedRectangle(area.reduced(0.5f), kClipCorner, laneClipSelected ? 1.5f : 1.0f);
   // Its name, at the start that is in view.
   const auto font = AppFont::getFont(11.0f);

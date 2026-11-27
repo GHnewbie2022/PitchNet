@@ -6,11 +6,11 @@ juce::StringArray MenuHandler::getMenuBarNames() {
 #if JUCE_MAC
     if (pluginMode)
         return {TR("menu.edit")};
-    return {TR("menu.file"), TR("menu.edit")};
+    return {TR("menu.file"), TR("menu.edit"), TR("menu.view")};
 #else
     if (pluginMode)
         return {TR("menu.edit"), TR("menu.settings")};
-    return {TR("menu.file"), TR("menu.edit")};
+    return {TR("menu.file"), TR("menu.edit"), TR("menu.view")};
 #endif
 }
 
@@ -87,6 +87,13 @@ juce::PopupMenu MenuHandler::getMenuForIndex(int menuIndex, const juce::String& 
                 menu.addSeparator();
                 menu.addCommandItem(commandManager, CommandIDs::showPolyphonicLab);
             }
+        } else if (menuIndex == 2) {
+            // View menu: how notes are coloured (the user, 2026-11-28).
+            const int now = noteColouring ? noteColouring() : 0;
+            menu.addSectionHeader(TR("menu.note_colour"));
+            const char* keys[] = {"menu.note_colour_accuracy", "menu.note_colour_track", "menu.note_colour_key"};
+            for (int mode = 0; mode < 3; ++mode)
+                menu.addItem(kNoteColouringBaseId + mode, TR(keys[mode]), true, mode == now);
         }
     }
 
@@ -108,6 +115,11 @@ juce::PopupMenu MenuHandler::getMacExtraAppleMenu() const {
 #endif
 
 void MenuHandler::menuItemSelected(int menuItemID, int /*topLevelMenuIndex*/) {
+    if (menuItemID >= kNoteColouringBaseId && menuItemID < kNoteColouringBaseId + 3) {
+        if (onNoteColouringChosen)
+            onNoteColouringChosen(menuItemID - kNoteColouringBaseId);
+        return;
+    }
     // Command items are handled automatically by ApplicationCommandManager
     if (menuItemID >= kRecentFileMenuBaseId &&
         menuItemID < kRecentFileMenuBaseId + kMaxRecentMenuItems) {

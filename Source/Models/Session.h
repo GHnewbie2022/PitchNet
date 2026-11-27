@@ -75,7 +75,10 @@ class Session
 public:
     static constexpr float kEditableDefaultDb = 0.0f;
     static constexpr float kReferenceDefaultDb = -6.0f;
-    static constexpr int kColourCount = 8;
+    // 16 colours, of low saturation (the user, 2026-11-28); the first, white,
+    // is the accompaniment's (setAccompaniment), the others the tracks'.
+    static constexpr int kColourCount = 16;
+    static constexpr int kAccompanimentColour = 1;
 
     const std::vector<SessionTrack>& getTracks() const { return tracks; }
     bool isEmpty() const { return tracks.empty(); }
@@ -212,6 +215,29 @@ public:
         return true;
     }
 
+    /** The accompaniment chosen (the list's menu, a file picked as one, the
+     *  wizard's): as setInstrumental, and white - the colour the
+     *  accompaniment always starts in (the user, 2026-11-28); the user can
+     *  give it another after. A project opened keeps the colour it saved. */
+    bool setAccompaniment(const juce::String& id)
+    {
+        if (!setInstrumental(id))
+            return false;
+        if (auto* track = find(id))
+            track->colour = kAccompanimentColour;
+        return true;
+    }
+
+    /** A track's colour (1..kColourCount), chosen by the user. */
+    bool setColour(const juce::String& id, int colour)
+    {
+        auto* track = find(id);
+        if (track == nullptr || colour < 1 || colour > kColourCount)
+            return false;
+        track->colour = colour;
+        return true;
+    }
+
     const juce::String& getInstrumentalId() const { return instrumentalId; }
     const SessionTrack* instrumental() const { return instrumentalId.isEmpty() ? nullptr : find(instrumentalId); }
 
@@ -288,11 +314,12 @@ private:
     }
 
     // The colour fewest tracks have, the lowest of those: a track removed
-    // gives its colour back, and no counter needs keeping.
+    // gives its colour back, and no counter needs keeping. White is left to
+    // the accompaniment.
     int nextColour() const
     {
-        int best = 1, bestCount = -1;
-        for (int colour = 1; colour <= kColourCount; ++colour)
+        int best = kAccompanimentColour + 1, bestCount = -1;
+        for (int colour = kAccompanimentColour + 1; colour <= kColourCount; ++colour)
         {
             const int count = static_cast<int>(std::count_if(
                 tracks.begin(), tracks.end(), [colour](const SessionTrack& t) { return t.colour == colour; }));

@@ -131,6 +131,7 @@ public:
                            [](const juce::File& file) { return file != juce::File{}; });
     }
     juce::File backing;           // the accompaniment; none: the voice alone
+    bool tidyTrackNames = true;   // a new project's tracks named by tidyNames (the files page's tick)
     bool aligned = false;         // the user's tick for these two files
     Page page = Page::files;
 
@@ -706,4 +707,38 @@ private:
     keyfinder::Result result;
     std::vector<Stretch> stretches;
 };
+
+/**
+ * The names a new project's tracks take with the files page's "tidy track
+ * names" ticked (the user, 2026-11-28: no song name in them, it is the
+ * project's): [part]_[number]_[singer] - Lead or Harmo; a number only when
+ * the singer has two or more of that part; the singer as the files name
+ * them, left out when nobody is named: Lead_rei, Lead_1_rei, Lead_2_rei,
+ * Harmo_Itsuki, Lead. Two alike: the later ones _2, _3. One a voice, in
+ * the rows' order.
+ */
+inline std::vector<juce::String> tidyNames(const Model& model)
+{
+    std::vector<juce::String> names;
+    for (int i = 0; i < model.voiceCount(); ++i)
+    {
+        juce::StringArray parts{model.roleOf(i) == VoiceRole::harmony ? "Harmo" : "Lead"};
+        if (model.countInRole(i) > 1)
+            parts.add(juce::String(model.numberInRole(i)));
+        const int singer = model.singerOf(i);
+        if (singer >= 0 && singer < model.singerCount())
+            if (const auto name = model.singerNames[static_cast<size_t>(singer)].trim(); name.isNotEmpty())
+                parts.add(name);
+        auto name = parts.joinIntoString("_");
+        const auto taken = [&names](const juce::String& candidate)
+        { return std::find(names.begin(), names.end(), candidate) != names.end(); };
+        for (int n = 2; taken(name); ++n)
+            name = parts.joinIntoString("_") + "_" + juce::String(n);
+        names.push_back(name);
+    }
+    return names;
+}
+
+/** The accompaniment's name, tidied the same way. */
+inline juce::String tidyAccompanimentName() { return "Inst"; }
 } // namespace wizard

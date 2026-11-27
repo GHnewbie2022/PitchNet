@@ -85,7 +85,7 @@ juce::Colour interpolateLayeredColour(juce::Colour first,
   return third.interpolatedWith(fourth, amount * 3.0f - 2.0f);
 }
 
-NoteGradientColours getNoteGradientColours(float midi, int pitchReferenceHz)
+NoteGradientColours accuracyColours(float amount)
 {
   static const juce::Colour inTuneCentre(0xFF1983E0u);
   static const juce::Colour inTuneSide(0xFF0021E2u);
@@ -96,13 +96,16 @@ NoteGradientColours getNoteGradientColours(float midi, int pitchReferenceHz)
   static const juce::Colour outOfTuneCentre(0xFFF95D5Du);
   static const juce::Colour outOfTuneSide(0xFFFF0000u);
 
-  const float amount = getPitchCenterAmount(midi, pitchReferenceHz);
-
   return {
       interpolateLayeredColour(inTuneCentre, firstLayerCentre,
                                secondLayerCentre, outOfTuneCentre, amount),
       interpolateLayeredColour(inTuneSide, firstLayerSide, secondLayerSide,
                                outOfTuneSide, amount)};
+}
+
+NoteGradientColours getNoteGradientColours(float midi, int pitchReferenceHz)
+{
+  return accuracyColours(getPitchCenterAmount(midi, pitchReferenceHz));
 }
 
 void setNoteGradientFill(juce::Graphics &g,
@@ -224,16 +227,36 @@ bool isContinuousSplitPair(const Note &left, const Note &right)
 }
 } // namespace
 
-juce::Colour NoteRenderer::bodyColour(const Note &note) const
+bool NoteRenderer::inKey(float midi, int referenceHz, int root, ScaleMode mode)
+{
+  if (root < 0 || mode == ScaleMode::None || mode == ScaleMode::Chromatic)
+    return true;
+  const int semitone = static_cast<int>(
+      std::lround(midi - ScaleUtils::getReferenceOffsetSemitones(referenceHz)));
+  return ScaleUtils::isPitchClassInScale(mode, ((semitone % 12) + 12) % 12, root);
+}
+
+std::pair<juce::Colour, juce::Colour> NoteRenderer::gradientOf(const Note &note) const
 {
   if (greyscale)
-    return juce::Colour(0xFFCCCCCCu);
+    return {juce::Colour(0xFFCCCCCCu), juce::Colour(0xFF3A3A3Au)};
   if (note.isLocked())
-    return juce::Colour(0xFF9C9C9Cu); // locked: grey, whatever its pitch (spec section 15)
+    // Locked (the wizard leaves it alone): grey, whatever its pitch (spec
+    // section 15), with a lock on its corner.
+    return {juce::Colour(0xFF9C9C9Cu), juce::Colour(0xFF3A3A3Au)};
+  if (colouring == Colouring::track)
+    return {ownColour.brighter(0.3f), ownColour.darker(0.6f)};
+  if (colouring == Colouring::key)
+  {
+    const auto colours = accuracyColours(!inKeyOf || inKeyOf(note) ? 0.0f : 1.0f);
+    return {colours.centre, colours.side};
+  }
   const int pitchReferenceHz = project ? project->getPitchReferenceHz() : 440;
-  return getNoteGradientColours(note.getAdjustedMidiNote(), pitchReferenceHz)
-      .centre;
+  const auto colours = getNoteGradientColours(note.getAdjustedMidiNote(), pitchReferenceHz);
+  return {colours.centre, colours.side};
 }
+
+juce::Colour NoteRenderer::bodyColour(const Note &note) const { return gradientOf(note).first; }
 
 void NoteRenderer::draw(juce::Graphics &g, Pass pass, bool splitModeActive,
                         int componentWidth)
@@ -451,16 +474,8 @@ void NoteRenderer::draw(juce::Graphics &g, Pass pass, bool splitModeActive,
 
     if (drawBodies)
     {
-      const NoteGradientColours noteColours =
-          greyscale
-              ? NoteGradientColours{juce::Colour(0xFFCCCCCCu),
-                                    juce::Colour(0xFF3A3A3Au)}
-              : note.isLocked()
-                    // Locked (the wizard leaves it alone): grey, with a lock
-                    // on its corner below.
-                    ? NoteGradientColours{juce::Colour(0xFF9C9C9Cu), juce::Colour(0xFF3A3A3Au)}
-                    : getNoteGradientColours(note.getAdjustedMidiNote(),
-                                             pitchReferenceHz);
+      const auto [centreColour, sideColour] = gradientOf(note);
+      const NoteGradientColours noteColours{centreColour, sideColour};
       juce::Rectangle<float> noteVisualBounds(x, y, renderedWidth, h);
       // The shape that was filled, for the pinned-track outline.
       juce::Path bodyShape;

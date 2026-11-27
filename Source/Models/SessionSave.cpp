@@ -94,11 +94,56 @@ juce::String nameExtension(const Session& session)
     return needsSessionFile(session) ? SessionSerializer::extension() : juce::String(kTrackExtension);
 }
 
-juce::File suggestedName(const Session& session, const Tracks& tracks)
+juce::String trackFileBase(const juce::String& sessionStem, const juce::String& trackName)
+{
+    // Letter by letter, in any case (never juce::String::startsWith on text
+    // that is not ASCII: it compares bytes as many as there are letters).
+    const auto lowered = [](const juce::String& from)
+    {
+        std::u32string out;
+        for (auto c : from)
+            out.push_back(static_cast<char32_t>(juce::CharacterFunctions::toLowerCase(c)));
+        return out;
+    };
+    const auto stem = lowered(sessionStem.trim());
+    const auto name = lowered(trackName);
+    auto rest = trackName;
+    if (!stem.empty() && name.size() > stem.size() && name.compare(0, stem.size(), stem) == 0)
+    {
+        // Only a whole word: "error - Harmo", not "errors".
+        const auto next = name[stem.size()];
+        if (juce::String(" -_.~").containsChar(static_cast<juce::juce_wchar>(next)) || next == 0x3000 ||
+            next == 0x30FB)
+        {
+            auto after = trackName.substring(static_cast<int>(stem.size()));
+            while (after.isNotEmpty() && (juce::String(" -_.~").containsChar(after[0]) || after[0] == 0x3000 ||
+                                          after[0] == 0x30FB))
+                after = after.substring(1);
+            if (after.isNotEmpty())
+                rest = after;
+        }
+    }
+    return sessionStem + " - " + rest;
+}
+
+juce::File suggestedName(const Session& session, const Tracks& tracks, const juce::String& songTitle)
 {
     const auto extension = nameExtension(session);
     if (needsSessionFile(session) && session.getFile() != juce::File{})
         return session.getFile();
+    if (const auto title = juce::File::createLegalFileName(songTitle.trim()); needsSessionFile(session) &&
+                                                                              title.isNotEmpty())
+    {
+        auto folder = juce::File::getSpecialLocation(juce::File::userDocumentsDirectory);
+        if (const auto* track = primary(tracks))
+        {
+            if (track->project->getProjectFilePath() != juce::File{})
+                folder = track->project->getProjectFilePath().getParentDirectory();
+            else if (track->project->getFilePath().existsAsFile())
+                folder = track->project->getFilePath().getParentDirectory();
+        }
+        return folder.getChildFile(title + "." + extension);
+    }
     if (const auto* track = primary(tracks))
     {
         if (track->project->getProjectFilePath() != juce::File{})
@@ -145,7 +190,7 @@ Target target(const Session& session, const Tracks& tracks, bool saveAs, const j
                 auto name = juce::File::createLegalFileName(entry != nullptr ? entry->name : juce::String());
                 if (name.trim().isEmpty())
                     name = "Track";
-                const auto base = stem + " - " + name;
+                const auto base = trackFileBase(stem, name);
                 for (int n = 1;; ++n)
                 {
                     const auto candidate =

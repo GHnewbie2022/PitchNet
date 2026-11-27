@@ -397,6 +397,42 @@ void sameNames()
   CHECK(named.tracks[0].file.getParentDirectory() == folder);
 }
 
+// 7b. A track named with the session's name first (the user, 2026-11-28:
+// "error - error - Harmo Itsuki"): the name once. Only a whole word, in any
+// case, in any script; a track named only that keeps it.
+void theSongNameOnce()
+{
+  CHECK(sessionsave::trackFileBase("error", "error - Harmo Itsuki") == "error - Harmo Itsuki");
+  CHECK(sessionsave::trackFileBase("error", "Error_Lead vocal - rei") == "error - Lead vocal - rei");
+  CHECK(sessionsave::trackFileBase("error", "errors - Lead") == "error - errors - Lead");
+  CHECK(sessionsave::trackFileBase("error", "error") == "error - error");
+  CHECK(sessionsave::trackFileBase("error", "Lead_rei") == "error - Lead_rei");
+  CHECK(sessionsave::trackFileBase(juce::String::fromUTF8("少女レイ"), juce::String::fromUTF8("少女レイ Harmo")) ==
+        juce::String::fromUTF8("少女レイ - Harmo"));
+  // Not fooled by bytes alike (JUCE's startsWith on UTF-8): 少女レイ / 少女ハモ.
+  CHECK(sessionsave::trackFileBase(juce::String::fromUTF8("少女レイ"), juce::String::fromUTF8("少女ハモ Lead")) ==
+        juce::String::fromUTF8("少女レイ - 少女ハモ Lead"));
+
+  const auto folder = scratch().getChildFile("song name once");
+  folder.createDirectory();
+  Session session;
+  auto all = leads(session, {"error - Harmo Itsuki", "error - Lead vocal - rei"});
+  const auto where = sessionsave::target(session, toSave(all, 0), false, folder.getChildFile("error"));
+  CHECK(where.tracks[0].file.getFileName() == "error - Harmo Itsuki.pitchnet");
+  CHECK(where.tracks[1].file.getFileName() == "error - Lead vocal - rei.pitchnet");
+
+  // The Save panel offers the song's name for a session file never saved;
+  // none known: as before (the recording's).
+  const auto tracks = toSave(all, 1);
+  CHECK(sessionsave::suggestedName(session, tracks, "error").getFileName() ==
+        "error." + SessionSerializer::extension());
+  CHECK(sessionsave::suggestedName(session, tracks, "a/b").getFileName() != "a/b." + SessionSerializer::extension());
+  CHECK(sessionsave::suggestedName(session, tracks, "  ") == sessionsave::suggestedName(session, tracks));
+  // Saved once: where it was.
+  session.setFile(folder.getChildFile("Kept." + SessionSerializer::extension()));
+  CHECK(sessionsave::suggestedName(session, tracks, "error") == session.getFile());
+}
+
 // 8. One lead and nothing else: its track file alone; a second lead makes a
 // session file needed (and named).
 void aSecondLeadNeedsTheSessionFile()
@@ -537,6 +573,7 @@ int main()
   whatCountsAsChanged();
   twoLeadsNeverSaved();
   sameNames();
+  theSongNameOnce();
   aSecondLeadNeedsTheSessionFile();
   onlyWhatChanged();
   saveAsWritesAll();

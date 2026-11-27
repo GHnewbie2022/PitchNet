@@ -19,6 +19,7 @@
 #include "../../Undo/SongKeyEdits.h"
 #include "../../Undo/SongActions.h"
 #include "../../Audio/AccompanimentPick.h"
+#include "../Wizard/DropSort.h"
 #include "../../Utils/Constants.h"
 #include "../../Utils/AudioFileTypes.h"
 #include "../../Utils/Localization.h"
@@ -237,8 +238,19 @@ void MainComponent::saveProject(bool saveAs, std::function<void(bool)> onComplet
     return;
   }
 
-  // The session file when there is one to write, else the track file.
-  const auto suggested = sessionsave::suggestedName(session, tracksToSave());
+  // The session file when there is one to write, else the track file. A
+  // session file: under the song's name, from the leads' and the
+  // accompaniment's file names (wizard::songTitle).
+  juce::StringArray names;
+  for (const auto &id : session.editableIds())
+    if (const auto *lead = leadTracks.projectOf(id); lead != nullptr && lead->getFilePath() != juce::File{})
+      names.add(lead->getFilePath().getFileNameWithoutExtension());
+  juce::String band;
+  if (const auto *accompaniment = session.instrumental(); accompaniment != nullptr && accompaniment->hasFile()) {
+    band = accompaniment->file.getFileNameWithoutExtension();
+    names.add(band);
+  }
+  const auto suggested = sessionsave::suggestedName(session, tracksToSave(), wizard::songTitle(names, band));
   const auto pattern = "*." + sessionsave::nameExtension(session);
 
 #if JUCE_WINDOWS && JUCE_MODAL_LOOPS_PERMITTED
@@ -698,6 +710,30 @@ void MainComponent::refreshToolbarLocators() {
   toolbar.setLocators(loop.startSeconds, loop.endSeconds, loop.endSeconds > loop.startSeconds);
 }
 
+void MainComponent::alignTrackListToLane() {
+  if (isPluginMode())
+    return;
+  const auto *list = mixerPanel.getParentComponent(); // the panel's viewport: where the list begins, unscrolled
+  if (list == nullptr)
+    return;
+  const int laneTop = getLocalPoint(&pianoRoll, juce::Point<int>(0, PianoRollComponent::loopStripBottom)).y;
+  mixerPanel.setTopInset(MixerPanel::insetToMeet(laneTop, getLocalPoint(list, juce::Point<int>()).y));
+}
+
+void MainComponent::trackColoursChanged() {
+  refreshMixerPanel();
+  publishLeadPreviews();
+  pianoRoll.repaint();
+}
+
+void MainComponent::applyNoteColouring() {
+  if (isPluginMode() || settingsManager == nullptr)
+    return;
+  const auto *lead = session.find(leadTracks.activeId());
+  pianoRoll.setNoteColouring(static_cast<NoteRenderer::Colouring>(settingsManager->getNoteColouring()),
+                             MixerPanel::colourFor(lead != nullptr ? lead->colour : 1));
+}
+
 void MainComponent::refreshMixerPanel() {
   if (isPluginMode())
     return;
@@ -717,6 +753,8 @@ void MainComponent::refreshMixerPanel() {
     if (session.find(selectedLeadShown) != nullptr)
       selectedTrackId = selectedLeadShown;
   }
+
+  applyNoteColouring(); // another lead on the canvas: its colour
 
   MixerPanel::State state;
   state.selectedId = selectedTrackId;
@@ -821,8 +859,25 @@ void MainComponent::connectMixerPanel() {
       file.revealToUser();
   };
   mixerPanel.onSetInstrumental = [this](const juce::String &id, bool on) {
-    session.setInstrumental(on ? id : juce::String());
+    if (on)
+      session.setAccompaniment(id);
+    else
+      session.setInstrumental({});
     refreshMixerPanel();
+  };
+  // A colour chosen for a track: a step of the song's history, as a rename.
+  mixerPanel.onColourChanged = [this](const juce::String &id, int colour) {
+    const auto *track = session.find(id);
+    if (track == nullptr || track->colour == colour)
+      return;
+    const int before = track->colour;
+    const auto paint = [this, id](int to) {
+      if (session.setColour(id, to))
+        trackColoursChanged();
+    };
+    leadTracks.songHistory().addAction(std::make_unique<SongStepAction>(
+        [paint, before] { paint(before); }, [paint, colour] { paint(colour); }, TR("mixer.colour")));
+    paint(colour);
   };
   mixerPanel.onFilesDropped = [this](const juce::StringArray &files, const MixerPanel::DropPlace &place) {
     handleDroppedFiles(files,
@@ -936,7 +991,7 @@ void MainComponent::pickAccompanimentIfRead() {
     }
   const int picked = accompaniment::pick(candidates);
   if (picked >= 0) {
-    session.setInstrumental(read[static_cast<size_t>(picked)]);
+    session.setAccompaniment(read[static_cast<size_t>(picked)]);
     refreshMixerPanel();
   }
 }

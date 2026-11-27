@@ -92,6 +92,17 @@ constexpr double kLeadSoloShare = 0.10;
 /** The words of a file's name, as written: split at spaces and marks, where
  *  letters meet digits, a lower-case letter an upper-case one, or Latin
  *  letters other scripts ("kisu_LeadMain" - kisu, Lead, Main). */
+/** Marks between words: ASCII's (but letters and digits), the CJK ones
+ *  (、。「」…), full-width brackets, the middle dot, the ideographic space. */
+inline bool nameMark(juce::juce_wchar c)
+{
+    if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'))
+        return false;
+    return c < 0x80 || (c >= 0x3000 && c <= 0x303F) || c == 0x30FB || (c >= 0xFF01 && c <= 0xFF0F) ||
+           (c >= 0xFF1A && c <= 0xFF20) || (c >= 0xFF3B && c <= 0xFF40) || (c >= 0xFF5B && c <= 0xFF65) ||
+           c == 0x2026 || c == 0x2014 || c == 0x2013;
+}
+
 inline juce::StringArray nameWords(const juce::String& name)
 {
     enum class Kind { mark, latin, digit, other };
@@ -101,11 +112,7 @@ inline juce::StringArray nameWords(const juce::String& name)
             return Kind::latin;
         if (c >= '0' && c <= '9')
             return Kind::digit;
-        // Marks: ASCII's, the CJK ones (、。「」…), full-width brackets, the
-        // middle dot, the ideographic space.
-        if (c < 0x80 || (c >= 0x3000 && c <= 0x303F) || c == 0x30FB || (c >= 0xFF01 && c <= 0xFF0F) ||
-            (c >= 0xFF1A && c <= 0xFF20) || (c >= 0xFF3B && c <= 0xFF40) || (c >= 0xFF5B && c <= 0xFF65) ||
-            c == 0x2026 || c == 0x2014 || c == 0x2013)
+        if (nameMark(c))
             return Kind::mark;
         return Kind::other;
     };
@@ -175,6 +182,78 @@ inline bool partWord(const juce::String& word)
     return false;
 }
 } // namespace detail
+
+/**
+ * The song a set of tracks is of, for the name a project is saved under (the
+ * user, 2026-11-28): the words every name has - two names or more - in the
+ * first's order, less those that name a part or an accompaniment ("error -
+ * Lead vocal - rei", "error - Inst": "error"); else the accompaniment's name
+ * less those ("少女レイ Inst": 少女レイ); else nothing. Words are split at
+ * marks only ("六等星", "Mr.Blue": "Mr", "Blue"), compared in any case.
+ */
+inline juce::String songTitle(const juce::StringArray& names, const juce::String& accompanimentName)
+{
+    const auto wordsOf = [](const juce::String& name)
+    {
+        juce::StringArray words;
+        juce::String word;
+        for (auto c : name)
+        {
+            if (nameMark(c))
+            {
+                if (word.isNotEmpty())
+                    words.add(word);
+                word.clear();
+            }
+            else
+                word += juce::String::charToString(c);
+        }
+        if (word.isNotEmpty())
+            words.add(word);
+        return words;
+    };
+    const auto lowered = [](const juce::String& from)
+    {
+        std::u32string out;
+        for (auto c : from)
+            out.push_back(static_cast<char32_t>(juce::CharacterFunctions::toLowerCase(c)));
+        return out;
+    };
+    // A part's or an accompaniment's word; a number is kept ("1999").
+    const auto titleWord = [](const juce::String& word)
+    {
+        return (word.containsOnly("0123456789") || !detail::partWord(word)) &&
+               !accompaniment::nameSaysAccompaniment(word);
+    };
+    const auto kept = [&](const juce::String& name)
+    {
+        juce::StringArray words;
+        for (const auto& word : wordsOf(name))
+            if (titleWord(word))
+                words.add(word);
+        return words;
+    };
+    if (names.size() >= 2)
+    {
+        juce::StringArray common;
+        for (const auto& word : kept(names[0]))
+        {
+            bool everywhere = true;
+            for (int i = 1; everywhere && i < names.size(); ++i)
+            {
+                bool found = false;
+                for (const auto& other : wordsOf(names[i]))
+                    found = found || lowered(other) == lowered(word);
+                everywhere = found;
+            }
+            if (everywhere)
+                common.add(word);
+        }
+        if (!common.isEmpty())
+            return common.joinIntoString(" ");
+    }
+    return kept(accompanimentName).joinIntoString(" ");
+}
 
 inline bool nameSaysHarmony(const juce::String& fileName)
 {

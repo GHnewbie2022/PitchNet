@@ -108,6 +108,13 @@ public:
   void setNoiseVisibility(bool show) { showBreathsAndSibilance = show; }
   bool getLiveAuditionEnabled() const { return liveAuditionEnabled; }
   void setLiveAuditionEnabled(bool enabled) { liveAuditionEnabled = enabled; }
+  /** How notes are coloured (NoteRenderer::Colouring: 0 pitch accuracy,
+   *  1 track colour, 2 in the key or not; the standalone's View menu). */
+  int getNoteColouring() const { return noteColouring; }
+  void setNoteColouring(int mode) { noteColouring = juce::jlimit(0, 2, mode); }
+  /** The wizard's "tidy track names" tick, as last left (the files page). */
+  bool getTidyTrackNames() const { return tidyTrackNames; }
+  void setTidyTrackNames(bool tidy) { tidyTrackNames = tidy; }
   bool getFollowPlayback() const { return followPlayback; }
   void setFollowPlayback(bool follow) { followPlayback = follow; }
 
@@ -197,6 +204,8 @@ private:
   bool showBreathsAndSibilance = true;
   bool liveAuditionEnabled = false;
   bool followPlayback = true;
+  int noteColouring = 0;
+  bool tidyTrackNames = true;
 
   JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(SettingsManager)
 };

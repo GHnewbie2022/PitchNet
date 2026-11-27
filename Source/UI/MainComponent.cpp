@@ -733,6 +733,12 @@ MainComponent::MainComponent(bool enableAudioDevice)
     menuHandler->setOnRecentFileSelected(
         [this](const juce::File &file)
         { openRecentFile(file); });
+    menuHandler->noteColouring = [this] { return settingsManager->getNoteColouring(); };
+    menuHandler->onNoteColouringChosen = [this](int mode) {
+      settingsManager->setNoteColouring(mode);
+      settingsManager->saveConfig();
+      applyNoteColouring();
+    };
   }
   settingsManager->setVocoder(editorController ? editorController->getVocoder()
                                                : nullptr);
@@ -1946,13 +1952,15 @@ void MainComponent::resized()
   if (welcomeOverlay)
     layOutStartScreen(*welcomeOverlay, welcomeOverlay->naturalCardSize());
   if (wizardOverlay)
-    layOutStartScreen(*wizardOverlay, juce::Point<int>(660, 528));
+    layOutStartScreen(*wizardOverlay, juce::Point<int>(kWizardCardWidth, kWizardCardHeight));
 
   analysisBackdrop.setBounds(getLocalBounds());
   analysisProgressPopup.setBounds(getLocalBounds().withSizeKeepingCentre(399, 98));
 
   if (enableAudioDeviceFlag && settingsManager)
     settingsManager->setWindowSize(getWidth(), getHeight());
+
+  alignTrackListToLane();
 
   // Plug-in editors attach their project before the host gives them a size,
   // so an auto-zoom requested then is applied on the first real layout.
@@ -1981,6 +1989,7 @@ void MainComponent::mouseDoubleClick(const juce::MouseEvent &e)
 
 void MainComponent::timerCallback()
 {
+  alignTrackListToLane(); // the panels slide and fold without telling the window
   refreshToolbarKey();
   refreshToolbarLocators(); // dragged on the ruler, set with P, or another lead's
   if (leadLoadTotal > 0)
