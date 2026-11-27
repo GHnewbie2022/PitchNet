@@ -18,7 +18,9 @@
 
 #include "../MainComponent.h"
 
+#include "../../Audio/AccompanimentPick.h"
 #include "../../Audio/KeyFinder/AccompanimentChroma.h"
+#include "../../Audio/ReferenceAudio.h"
 #include "../../Audio/KeyFinder/KeyFinder.h"
 #include "../../Audio/KeyFinder/ScaleTone.h"
 #include "../../Undo/KeyChangeAction.h"
@@ -224,7 +226,10 @@ void MainComponent::closeWizard(bool cancelled) {
 // The open project's leads with something in them, by name, for the files page.
 void MainComponent::wizardNameVoices() {
   wizardModel.existingVoiceNames.clear();
+  wizardModel.replacements.clear();
+  wizardExistingIds.clear();
   for (const auto &[id, project] : leadTracks.projectsWithContent()) {
+    wizardExistingIds.push_back(id);
     const auto *track = session.find(id);
     wizardModel.existingVoiceNames.push_back(
         track != nullptr && track->name.isNotEmpty() ? track->name : project->getFilePath().getFileName());
@@ -283,13 +288,49 @@ void MainComponent::wizardTakeFile(const juce::File &file, int voiceIndex) {
   if (!file.existsAsFile() || wizardOverlay == nullptr ||
       wizardModel.page != wizard::Page::files)
     return;
-  if (voiceIndex >= 0 && !wizardModel.existingProject)
+  juce::String said;
+  if (voiceIndex >= 0 && !wizardModel.existingProject) {
     wizardModel.setVoice(voiceIndex, file);
-  else
+  } else if (voiceIndex >= 0) {
+    // An open project's lead, to be analysed anew: its edits go.
+    wizardModel.replaceVoice(voiceIndex, file);
+    if (static_cast<size_t>(voiceIndex) < wizardExistingIds.size() &&
+        leadTracks.isDirty(wizardExistingIds[static_cast<size_t>(voiceIndex)]))
+      said = TR("wizard.voice_unsaved").replace("{n}", juce::String(voiceIndex + 1));
+  } else {
     wizardModel.setBacking(file);
+    // A voice chosen as the accompaniment: said by its name at once, by
+    // its sound once it is read (in the background).
+    if (accompaniment::nameSaysVoice(file.getFileNameWithoutExtension()))
+      said = TR("wizard.backing_vocal_name").replace("{file}", file.getFileName());
+    wizardCheckBacking(file);
+  }
   // A file twice, or a lead's the accompaniment's: said at once (Start stays off).
-  wizardOverlay->setMessage(wizardModel.voicesClash() ? TR("wizard.same_file") : juce::String());
+  if (wizardModel.voicesClash())
+    said = TR("wizard.same_file");
+  wizardOverlay->setMessage(said);
   wizardOverlay->refresh();
+}
+
+void MainComponent::wizardCheckBacking(const juce::File &file) {
+  const int check = ++wizardVoiceCheck;
+  juce::Component::SafePointer<MainComponent> safeThis(this);
+  juce::Thread::launch([safeThis, file, check]() {
+    const auto read = referenceaudio::read(file, 0);
+    const double quiet =
+        read.ok() ? accompaniment::quietShare(referenceaudio::peaksOf(read.audio, read.rate),
+                                              referenceaudio::kPeaksPerSecond)
+                  : 0.0;
+    juce::MessageManager::callAsync([safeThis, file, check, quiet]() {
+      if (safeThis == nullptr || check != safeThis->wizardVoiceCheck || safeThis->wizardOverlay == nullptr ||
+          safeThis->wizardModel.backing != file || safeThis->wizardModel.page != wizard::Page::files)
+        return;
+      LOG("wizard: accompaniment quiet " + juce::String(100.0 * quiet, 1) + "% of the time");
+      if (quiet > accompaniment::kVoiceQuietShare && !safeThis->wizardModel.voicesClash())
+        safeThis->wizardOverlay->setMessage(
+            TR("wizard.backing_vocal_sound").replace("{pct}", juce::String(juce::roundToInt(100.0 * quiet))));
+    });
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -299,6 +340,25 @@ void MainComponent::wizardStart() {
   if (!wizardModel.canAnalyse() || isLoadingAudio.load())
     return;
   if (wizardModel.existingProject) {
+    if (wizardModel.voicesClash()) {
+      showWizardPage(wizard::Page::files, TR("wizard.same_file"));
+      return;
+    }
+    // An open project's leads given another recording: those analysed into
+    // their own lead first, in turn, then on as ever.
+    if (wizardModel.replacesAny()) {
+      wizardVoiceIds = wizardExistingIds;
+      wizardLoads.clear();
+      wizardCreatedIds.clear();
+      wizardLoadsDoneBefore = 0;
+      for (size_t i = 0; i < wizardModel.replacements.size() && i < wizardExistingIds.size(); ++i)
+        if (wizardModel.replacements[i] != juce::File{})
+          wizardLoads.push_back({wizardExistingIds[i], wizardModel.replacements[i]});
+      wizardModel.replacements.clear();
+      wizardOverlay->setVisible(false);
+      wizardLoadVoice(0, ++wizardGeneration);
+      return;
+    }
     wizardLinkBacking();
     return;
   }
@@ -321,6 +381,9 @@ void MainComponent::wizardStart() {
     // The other leads: in place at once (seen in the list), then each
     // recording into its own, in turn.
     wizardVoiceIds = {leadTracks.activeId()};
+    wizardLoads.clear();
+    wizardCreatedIds.clear();
+    wizardLoadsDoneBefore = 1; // the first, read already
     if (auto *first = session.find(leadTracks.activeId()))
       first->name = wizardModel.voices.front().getFileNameWithoutExtension();
     for (size_t i = 1; i < wizardModel.voices.size(); ++i) {
@@ -329,9 +392,11 @@ void MainComponent::wizardStart() {
       if (auto *track = session.find(id))
         track->name = wizardModel.voices[i].getFileNameWithoutExtension();
       wizardVoiceIds.push_back(id);
+      wizardCreatedIds.push_back(id);
+      wizardLoads.push_back({id, wizardModel.voices[i]});
     }
     refreshMixerPanel();
-    wizardLoadVoice(1, generation);
+    wizardLoadVoice(0, generation);
   };
   // A new project: a session of its own, whatever was open.
   sessionAdoption = SessionAdoption::fromProject;
@@ -343,15 +408,18 @@ void MainComponent::wizardStart() {
                                        .replace("{total}", juce::String(wizardModel.voiceCount())));
 }
 
-// Lead `index` of a new project (1 on: the first was the project's own) is
-// analysed into its own lead; after the last, back to the first and on to
+// The leads still to be read (wizardLoads: a new project's second lead on,
+// or an open project's leads given another recording), each analysed into
+// its own lead in turn; after the last, back to the first lead and on to
 // the accompaniment. One that fails or is cancelled stops it: the files
-// page again, for the leads analysed so far, those not reached taken away.
+// page again, for the leads analysed so far; those a new project added and
+// never reached are taken away.
 void MainComponent::wizardLoadVoice(size_t index, int generation) {
   if (generation != wizardGeneration)
     return;
-  if (index >= wizardVoiceIds.size() || index >= wizardModel.voices.size()) {
-    if (!wizardVoiceIds.empty() && wizardVoiceIds.front() != leadTracks.activeId())
+  if (index >= wizardLoads.size()) {
+    if (!wizardVoiceIds.empty() && session.find(wizardVoiceIds.front()) != nullptr &&
+        wizardVoiceIds.front() != leadTracks.activeId())
       leadTracks.activate(wizardVoiceIds.front());
     wizardModel.existingProject = true;
     wizardNameVoices();
@@ -359,21 +427,24 @@ void MainComponent::wizardLoadVoice(size_t index, int generation) {
     wizardLinkBacking();
     return;
   }
-  const auto id = wizardVoiceIds[index];
+  const auto [id, file] = wizardLoads[index];
   if (id != leadTracks.activeId())
     leadTracks.activate(id);
   const int shownBefore = shownProjects;
-  afterAudioLoaded = [this, generation, index, id, shownBefore](bool shown) {
+  const int total = static_cast<int>(wizardLoads.size()) + wizardLoadsDoneBefore;
+  afterAudioLoaded = [this, generation, index, shownBefore](bool shown) {
     if (generation != wizardGeneration)
       return;
     analysisProgressPopup.setTitle({});
     const auto *project = getProject();
     if (!shown || shownProjects == shownBefore || project == nullptr || !sessionsave::hasContent(*project)) {
-      // Stopped here: the leads not analysed go, the first is shown.
-      for (size_t i = index; i < wizardVoiceIds.size(); ++i)
-        if (const auto *lead = session.find(wizardVoiceIds[i]);
-            lead != nullptr && session.editableCount() > 1 && leadTracks.projectOf(lead->id) == nullptr)
-          leadTracks.remove(wizardVoiceIds[i]);
+      // Stopped here: the leads this wizard added and did not reach go, the first is shown.
+      for (size_t i = index; i < wizardLoads.size(); ++i)
+        if (std::find(wizardCreatedIds.begin(), wizardCreatedIds.end(), wizardLoads[i].first) !=
+                wizardCreatedIds.end() &&
+            session.find(wizardLoads[i].first) != nullptr && session.editableCount() > 1 &&
+            leadTracks.projectOf(wizardLoads[i].first) == nullptr)
+          leadTracks.remove(wizardLoads[i].first);
       if (!wizardVoiceIds.empty() && session.find(wizardVoiceIds.front()) != nullptr &&
           wizardVoiceIds.front() != leadTracks.activeId())
         leadTracks.activate(wizardVoiceIds.front());
@@ -382,19 +453,24 @@ void MainComponent::wizardLoadVoice(size_t index, int generation) {
       wizardNameVoices();
       refreshMixerPanel();
       showWizardPage(wizard::Page::files,
-                     TR("wizard.voice_failed_n").replace("{n}", juce::String(static_cast<int>(index) + 1)));
+                     TR("wizard.voice_failed_n")
+                         .replace("{n}", juce::String(static_cast<int>(index) + 1 + wizardLoadsDoneBefore)));
       return;
     }
     sessionAdoption = SessionAdoption::fromProject;
     wizardLoadVoice(index + 1, generation);
   };
   sessionAdoption = SessionAdoption::keep;
-  LOG("wizard: lead " + juce::String(static_cast<int>(index) + 1) + " " +
-      wizardModel.voices[index].getFullPathName());
-  loadAudioFile(wizardModel.voices[index]);
-  analysisProgressPopup.setTitle(TR("wizard.analysing_voice_n")
-                                     .replace("{n}", juce::String(static_cast<int>(index) + 1))
-                                     .replace("{total}", juce::String(wizardModel.voiceCount())));
+  LOG("wizard: lead " + juce::String(static_cast<int>(index) + 1 + wizardLoadsDoneBefore) + " " +
+      file.getFullPathName());
+  if (auto *track = session.find(id))
+    track->name = file.getFileNameWithoutExtension();
+  loadAudioFile(file);
+  if (total > 1)
+    analysisProgressPopup.setTitle(
+        TR("wizard.analysing_voice_n")
+            .replace("{n}", juce::String(static_cast<int>(index) + 1 + wizardLoadsDoneBefore))
+            .replace("{total}", juce::String(total)));
 }
 
 void MainComponent::wizardLinkBacking() {

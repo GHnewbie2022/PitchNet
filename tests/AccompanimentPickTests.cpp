@@ -3,7 +3,9 @@
 #include "../Source/Audio/AccompanimentPick.h"
 #include "TestAssert.h"
 
+#include <cmath>
 #include <cstdio>
+#include <vector>
 
 int main()
 {
@@ -16,6 +18,27 @@ int main()
     // 3. Within 2% of the longest: the fullest of those.
     CHECK(accompaniment::pick({{224.0, 0.08}, {222.0, 0.21}, {100.0, 0.9}}) == 1);
     CHECK(accompaniment::pick({{224.0, 0.21}, {218.0, 0.5}}) == 0); // 218 is more than 2% short
+    // 4. A voice chosen as the accompaniment (the user, 2026-11-27): by its name...
+    for (const char* voice : {"error - Lead vocal - rei", "六等星_合音", "Harmo Rei", "song VOX", "煙幕_乾音(NEW)",
+                              "主唱", "Backing Vocals Lead"})
+        CHECK(accompaniment::nameSaysVoice(juce::String::fromUTF8(voice)) == (juce::String(voice) != "Backing Vocals Lead"));
+    for (const char* band : {"error - Inst", "晚餐歌_伴奏", "song (off vocal)", "Karaoke Lead", "mix v18"})
+        CHECK(!accompaniment::nameSaysVoice(juce::String::fromUTF8(band)));
+    // ... and by its sound: the share of half seconds nearly silent, the
+    // silence before and after it left out.
+    const double perSecond = 200.0;
+    std::vector<float> band(static_cast<size_t>(perSecond * 60), 0.3f);
+    CHECK(accompaniment::quietShare(band, perSecond) == 0.0);
+    std::vector<float> padded(static_cast<size_t>(perSecond * 10), 0.0f); // 10 s of silence first
+    padded.insert(padded.end(), band.begin(), band.end());
+    padded.insert(padded.end(), static_cast<size_t>(perSecond * 5), 0.0f); // and after
+    CHECK(accompaniment::quietShare(padded, perSecond) == 0.0);
+    auto voice = band;
+    for (size_t i = static_cast<size_t>(perSecond * 20); i < static_cast<size_t>(perSecond * 26); ++i)
+        voice[i] = 0.001f; // 6 s of 60 quiet: 10 %
+    const double quiet = accompaniment::quietShare(voice, perSecond);
+    CHECK(std::abs(quiet - 0.1) < 0.01 && quiet > accompaniment::kVoiceQuietShare);
+    CHECK(accompaniment::quietShare({}, perSecond) == 0.0);
     std::printf("AccompanimentPickTests: all passed\n");
     return 0;
 }

@@ -684,12 +684,18 @@ private:
   std::unique_ptr<WizardOverlay> wizardOverlay;
   bool wizardFromWelcome = false;
   bool wizardKeyCheckActive = false; // the engine is set up for the key check
-  bool wizardVoiceToo = false;       // the key check plays the voice as well
+  bool wizardVoiceToo = true;        // the key check plays the voice as well (on to begin with: the user, 2026-11-27)
   float wizardScaleDb = 0.0f;        // the scale's level over its -18 dBFS
   double wizardAroundMidi = 64.0;    // the voice's average pitch: the scale's octave
   bool wizardSounding = false;
   int wizardGeneration = 0; // an answer for a wizard that was closed is dropped
   std::vector<juce::String> wizardVoiceIds; // a new project's leads, one a recording
+  std::vector<juce::String> wizardExistingIds; // an open project's leads, as the files page lists them
+  std::vector<std::pair<juce::String, juce::File>> wizardLoads; // still to be read, in turn
+  std::vector<juce::String> wizardCreatedIds; // leads this wizard added (taken away if never read)
+  int wizardLoadsDoneBefore = 0; // read before wizardLoads (a new project's first)
+  int wizardVoiceCheck = 0;      // the accompaniment chosen last, its check in the background
+  void wizardCheckBacking(const juce::File &file);
   // Once, when loadAudioFile has shown its project (true) or given up.
   std::function<void(bool)> afterAudioLoaded;
 

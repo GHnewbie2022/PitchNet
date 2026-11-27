@@ -75,6 +75,7 @@ public:
     void scrollVoicesTo(int first);
     juce::Button& chooseBackingButton() { return chooseBacking; }
     juce::Button& alignedSwitch() { return alignedToggle; }
+    juce::Rectangle<int> alignedTextBounds() const { return alignedText; }
     /** The list of the session's reference tracks, shown when the model offers them. */
     juce::ComboBox& referenceChoice() { return referenceBox; }
     juce::Button& startButton() { return start; }
@@ -105,6 +106,7 @@ private:
     wizard::Model& model;
     juce::String message;
     juce::Rectangle<int> card;
+    juce::Rectangle<int> alignedText; // the tick's words, beside the buttons
     int firstVoice = 0;
 
     juce::OwnedArray<wizardui::PillButton> chooseVoices; // kVoiceRowsShown: for the rows shown

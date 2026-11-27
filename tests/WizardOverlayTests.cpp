@@ -67,9 +67,29 @@ void theWelcomeScreen()
     welcome.clearButton().triggerClick();
     pump();
     CHECK(cleared == 1);
+    // Each a row to press, inside the panel, "Open another file…" at its head.
+    welcome.recentRow(2).triggerClick();
+    pump();
+    CHECK(recent.size() == 1 && recent[0].getFileName() == "song2.pitchnet");
+    CHECK(welcome.recentPanelBounds().contains(welcome.recentRow(4).getBounds()));
+    CHECK(welcome.recentPanelBounds().contains(welcome.openButton().getBounds()));
+    CHECK(welcome.recentRow(0).getBottom() <= welcome.recentRow(1).getY());
+    // What each is, and when it changed as words.
+    CHECK(WelcomeOverlay::kindOf(juce::File("/a/b.pitchnetproj")) == WelcomeOverlay::Kind::session);
+    CHECK(WelcomeOverlay::kindOf(juce::File("/a/b.pitchnet")) == WelcomeOverlay::Kind::track);
+    CHECK(WelcomeOverlay::kindOf(juce::File("/a/b.wav")) == WelcomeOverlay::Kind::audio);
+    const juce::Time now(2026, 10, 27, 17, 0); // 27 November 2026
+    CHECK(WelcomeOverlay::whenText(juce::Time(2026, 10, 27, 9, 5), now) ==
+          TR("welcome.today").replace("{time}", "09:05"));
+    CHECK(WelcomeOverlay::whenText(juce::Time(2026, 10, 26, 23, 59), now) ==
+          TR("welcome.yesterday").replace("{time}", "23:59"));
+    CHECK(WelcomeOverlay::whenText(juce::Time(2026, 0, 3, 8, 0), now) == "1/3");
+    CHECK(WelcomeOverlay::whenText(juce::Time(2025, 11, 31, 8, 0), juce::Time(2026, 0, 1, 8, 0)) == "2025/12/31");
     welcome.setRecentFiles({});
     CHECK(welcome.recentCount() == 0);
     CHECK(!welcome.clearButton().isVisible());
+    // None: the panel says so, and the button to open one is still there.
+    CHECK(welcome.openButton().isVisible() && welcome.recentPanelBounds().contains(welcome.openButton().getBounds()));
 
     // The interface size, top right of the card: shown as given, said when picked.
     std::vector<int> sizes;
@@ -263,7 +283,24 @@ void severalLeadsOnTheFilesPage()
     shown.setVisible(true);
     shown.refresh();
     CHECK(!shown.fewerVoicesButton().isVisible() && !shown.moreVoicesButton().isVisible());
-    CHECK(!shown.voiceRowBounds(1).isEmpty() && !shown.chooseVoiceButton(1).isVisible());
+    // Each one can be chosen again (the user, 2026-11-27), by its button or
+    // a file dropped on its row; dropped anywhere else, the accompaniment.
+    CHECK(!shown.voiceRowBounds(1).isEmpty() && shown.chooseVoiceButton(1).isVisible());
+    int openDropped = -2;
+    shown.onFileDropped = [&](const juce::File&, int voice) { openDropped = voice; };
+    CHECK(shown.takeDroppedFile(tempFile("again.wav"), shown.voiceRowBounds(1).getCentre()));
+    CHECK(openDropped == 1);
+    CHECK(shown.takeDroppedFile(tempFile("band.wav"), shown.cardBounds().getBottomLeft().translated(8, -8)));
+    CHECK(openDropped == -1);
+    open.replaceVoice(1, tempFile("again.wav"));
+    shown.refresh(); // the row names the file it will be (drawn)
+
+    // The tick beside the buttons it lets go (the user, 2026-11-27).
+    const auto tick = overlay.alignedSwitch().getBounds();
+    CHECK(tick.getCentreY() == overlay.startButton().getBounds().getCentreY() ||
+          std::abs(tick.getCentreY() - overlay.startButton().getBounds().getCentreY()) <= 1);
+    CHECK(tick.getRight() < overlay.alignedTextBounds().getX() + 1 &&
+          overlay.alignedTextBounds().getRight() < overlay.cancelButton().getX());
 }
 
 // An open project: its recording is the voice, an accompaniment is optional.

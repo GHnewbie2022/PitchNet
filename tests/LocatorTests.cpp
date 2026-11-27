@@ -86,8 +86,6 @@ float flagX(int sourceFrame)
 
 double secondsOf(int frame) { return frame * static_cast<double>(HOP_SIZE) / SAMPLE_RATE; }
 
-// On the ruler, at a frame.
-juce::Point<float> onRuler(int frame) { return {flagX(frame), PianoRollComponent::timelineHeight - 3.0f}; }
 
 void drag(PianoRollComponent &roll, juce::Point<float> from, juce::Point<float> to)
 {
@@ -97,40 +95,52 @@ void drag(PianoRollComponent &roll, juce::Point<float> from, juce::Point<float> 
   roll.mouseUp(mouse(roll, to, 0));
 }
 
-// 1, 2. Each by itself; not past the other; the cycle as it was.
+// On the loop strip, at a frame.
+juce::Point<float> onStrip(int frame)
+{
+  return {flagX(frame), PianoRollComponent::timelineHeight + PianoRollComponent::loopTimelineHeight * 0.5f};
+}
+
+// 1, 2. The loop strip's range as the locators (the standalone): each end
+// dragged by itself and the whole moved, whether the cycle is on or off -
+// left as it was, never turned on - and no step.
 void eachByItself(PianoRollComponent &roll)
 {
   Project project;
   fill(project);
   PitchUndoManager history;
   show(roll, project, history);
-  roll.setLocatorHandlesShown(true);
+  roll.setLoopEditEnabled(false); // the loop button off
+  roll.setLocatorsFreeOfCycle(true);
   project.setLoopRange(secondsOf(40), secondsOf(120));
   project.setLoopEnabled(false);
   int told = 0;
   roll.onLoopRangeChanged = [&](const LoopRange &) { ++told; };
 
-  drag(roll, onRuler(40), onRuler(60));
-  CHECK(std::abs(project.getLoopRange().startSeconds - secondsOf(60)) < 1.0e-6);
-  CHECK(std::abs(project.getLoopRange().endSeconds - secondsOf(120)) < 1.0e-6);
+  drag(roll, onStrip(40), onStrip(60));
+  CHECK(std::abs(project.getLoopRange().startSeconds - secondsOf(60)) < 0.02);
+  CHECK(std::abs(project.getLoopRange().endSeconds - secondsOf(120)) < 0.02);
   CHECK(!project.getLoopRange().enabled && told > 0);
 
-  drag(roll, onRuler(120), onRuler(150));
-  CHECK(std::abs(project.getLoopRange().startSeconds - secondsOf(60)) < 1.0e-6);
-  CHECK(std::abs(project.getLoopRange().endSeconds - secondsOf(150)) < 1.0e-6);
+  drag(roll, onStrip(120), onStrip(150));
+  CHECK(std::abs(project.getLoopRange().startSeconds - secondsOf(60)) < 0.02);
+  CHECK(std::abs(project.getLoopRange().endSeconds - secondsOf(150)) < 0.02);
+  CHECK(!project.getLoopRange().enabled);
 
-  // The left past the right: a frame short of it.
-  drag(roll, onRuler(60), onRuler(200));
-  CHECK(std::abs(project.getLoopRange().startSeconds - secondsOf(149)) < 1.0e-6);
-  CHECK(project.getLoopRange().endSeconds > project.getLoopRange().startSeconds);
+  // The whole moved: as long as it was.
+  const double length = project.getLoopRange().endSeconds - project.getLoopRange().startSeconds;
+  drag(roll, onStrip(100), onStrip(80));
+  CHECK(std::abs((project.getLoopRange().endSeconds - project.getLoopRange().startSeconds) - length) < 0.02);
+  CHECK(project.getLoopRange().startSeconds < secondsOf(60) && !project.getLoopRange().enabled);
   CHECK(!history.canUndo()); // no step
 
   // With the cycle on, it stays on.
   project.setLoopRange(secondsOf(40), secondsOf(120));
   project.setLoopEnabled(true);
-  drag(roll, onRuler(120), onRuler(100));
+  drag(roll, onStrip(120), onStrip(100));
   CHECK(project.getLoopRange().enabled);
-  CHECK(std::abs(project.getLoopRange().endSeconds - secondsOf(100)) < 1.0e-6);
+  CHECK(std::abs(project.getLoopRange().endSeconds - secondsOf(100)) < 0.02);
+  roll.setLocatorsFreeOfCycle(false);
 }
 
 juce::Image picture(PianoRollComponent &roll)
@@ -149,7 +159,9 @@ bool sameImage(const juce::Image &a, const juce::Image &b)
   return true;
 }
 
-// 4. Not shown (the plug-in): the ruler as before, and no triangle to take.
+// 4. Not free of the cycle (the plug-in): with the loop button off the
+// strip takes the click and changes nothing, as before; the ruler has no
+// triangles either way (the picture is the same).
 void notShown(PianoRollComponent &roll)
 {
   Project project;
@@ -157,16 +169,16 @@ void notShown(PianoRollComponent &roll)
   PitchUndoManager history;
   show(roll, project, history);
   project.setLoopRange(secondsOf(40), secondsOf(120));
-  roll.setLocatorHandlesShown(false);
-  const auto without = picture(roll);
-  roll.setLocatorHandlesShown(true);
-  const auto with = picture(roll);
-  CHECK(!sameImage(without, with));
-  roll.setLocatorHandlesShown(false);
-  CHECK(sameImage(without, picture(roll)));
-  drag(roll, onRuler(40), onRuler(80));
-  CHECK(std::abs(project.getLoopRange().startSeconds - secondsOf(40)) < 1.0e-6 ||
-        std::abs(project.getLoopRange().endSeconds - secondsOf(120)) > 1.0e-6); // not the left triangle
+  project.setLoopEnabled(false);
+  roll.setLoopEditEnabled(false);
+  roll.setLocatorsFreeOfCycle(false);
+  const auto plugIn = picture(roll);
+  drag(roll, onStrip(40), onStrip(80));
+  CHECK(std::abs(project.getLoopRange().startSeconds - secondsOf(40)) < 1.0e-6);
+  CHECK(std::abs(project.getLoopRange().endSeconds - secondsOf(120)) < 1.0e-6);
+  roll.setLocatorsFreeOfCycle(true);
+  CHECK(sameImage(plugIn, picture(roll)));
+  roll.setLocatorsFreeOfCycle(false);
 }
 
 // 5. The accompaniment's lane (PianoRollAccompanimentLane.cpp; the user,
@@ -180,7 +192,6 @@ void theAccompanimentLane(PianoRollComponent &roll)
   fill(project);
   PitchUndoManager history;
   show(roll, project, history);
-  roll.setLocatorHandlesShown(true);
   project.setLoopRange(secondsOf(40), secondsOf(120));
   project.setLoopEnabled(true);
   const auto without = picture(roll);

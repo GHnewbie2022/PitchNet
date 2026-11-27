@@ -183,15 +183,17 @@ public:
   std::function<void(double seconds)> onProjectEndDragged;
   bool isProjectEndDragging() const { return projectEndDragging; }
 
-  // The left and right locators as two triangles on the ruler, each dragged
-  // by itself (the standalone; the plug-in's loop is the host's).
-  void setLocatorHandlesShown(bool shown);
+  // The loop strip's range as the song's left and right locators (the
+  // standalone; Cubase's): its ends and the whole of it dragged whether the
+  // cycle is on or off, never turning it on. Off (the plug-in): editable
+  // only while the loop button is on, as before.
+  void setLocatorsFreeOfCycle(bool free);
 
   // Pinned previews (other tracks' notes, faint, never clickable) are drawn
   // in Track mode only - the plug-in's track list. Switched on, they are
   // drawn on the plain canvas too: the standalone's other leads.
   void setPinnedPreviewsOutsideTrackView(bool shown);
-  bool areLocatorHandlesShown() const { return locatorHandlesShown; }
+  bool areLocatorsFreeOfCycle() const { return viewState.locatorsFreeOfCycle; }
 
   // The accompaniment as a clip in a lane under the loop strip (the user,
   // 2026-11-27; Cubase's): its waveform where it plays. A click on it
@@ -607,15 +609,7 @@ private:
   float lanePeakScale = 1.0f; // the loudest peak drawn full height
   void drawAccompanimentLane(juce::Graphics &g);
   bool laneMouseDown(const juce::MouseEvent &e);
-  // The locators on the ruler (PianoRollLocators.cpp).
-  bool locatorHandlesShown = false;
   bool pinnedOutsideTrackView = false;
-  int locatorDrag = 0; // -1 the left, 1 the right, 0 none
-  float locatorX(double seconds) const;
-  void drawLocators(juce::Graphics &g);
-  bool locatorMouseDown(const juce::MouseEvent &e);
-  void locatorMouseDrag(const juce::MouseEvent &e);
-  void locatorMouseUp();
   // The project's end on the ruler (PianoRollProjectEnd.cpp).
   double projectEndSeconds = 0.0;
   bool projectEndShown = false;

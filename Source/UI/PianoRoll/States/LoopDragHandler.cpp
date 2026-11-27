@@ -22,7 +22,7 @@ bool LoopDragHandler::mouseDown(const juce::MouseEvent &e, float worldX,
   // The loop button is the switch: while it is off the range cannot be made
   // or changed here, so a stray click never turns looping on. The click is
   // still taken, so it does not reach the tools below.
-  if (!owner_.viewState.loopEditEnabled)
+  if (!owner_.viewState.loopEditEnabled && !owner_.viewState.locatorsFreeOfCycle)
     return true;
 
   auto *project = owner_.project;
@@ -161,7 +161,11 @@ bool LoopDragHandler::mouseUp(const juce::MouseEvent &e, float worldX,
 
   if (!isCreate ||
       std::abs(static_cast<float>(e.x) - loopDragStartX) >= minDragDistance) {
+    const bool cycle = owner_.project->getLoopRange().enabled;
     owner_.project->setLoopRange(loopDragStartSeconds, loopDragEndSeconds);
+    // The locators moved: the cycle as it was (setLoopRange turns it on).
+    if (owner_.viewState.locatorsFreeOfCycle)
+      owner_.project->setLoopEnabled(cycle);
     if (owner_.onLoopRangeChanged)
       owner_.onLoopRangeChanged(owner_.project->getLoopRange());
   }
@@ -174,7 +178,8 @@ void LoopDragHandler::mouseMove(const juce::MouseEvent &e, float worldX,
   juce::ignoreUnused(worldX, worldY);
 
   hoveringHandle = false;
-  if (!owner_.viewState.cycleEditEnabled || !owner_.viewState.loopEditEnabled)
+  if (!owner_.viewState.cycleEditEnabled ||
+      (!owner_.viewState.loopEditEnabled && !owner_.viewState.locatorsFreeOfCycle))
     return;
 
   if (!owner_.project || e.y < PianoRollComponent::timelineHeight ||

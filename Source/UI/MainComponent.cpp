@@ -680,7 +680,7 @@ MainComponent::MainComponent(bool enableAudioDevice)
     // A lead can be longer than its recording, up to the project's length.
     tailpad::setEnabled(true);
     leadTracks.onCanvasAudioChanged = [this]() { reloadCanvasAudio(); };
-    pianoRoll.setLocatorHandlesShown(true); // the song's left and right locators
+    pianoRoll.setLocatorsFreeOfCycle(true); // the loop strip is the song's left and right locators
     pianoRoll.setPinnedPreviewsOutsideTrackView(true); // the other leads' notes, faint
     leadTracks.onAboutToChange = [this]() { pianoRoll.setRegionPreviews(nullptr); };
     pianoRoll.onProjectEndDragged = [this](double seconds)

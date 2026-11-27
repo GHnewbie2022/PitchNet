@@ -807,7 +807,6 @@ void PianoRollComponent::paint(juce::Graphics &g)
   drawTimeline(g);
   drawLoopTimeline(g);
   drawKeyFlags(g);
-  drawLocators(g);
   drawProjectEnd(g);
   drawAccompanimentLane(g);
   drawPlayheadMarker(g);
@@ -2498,9 +2497,7 @@ void PianoRollComponent::mouseDown(const juce::MouseEvent &e)
   // The accompaniment's clip, selected or let go (the standalone).
   if (laneMouseDown(e))
     return;
-  // A locator, or the project's end, dragged (the standalone).
-  if (locatorMouseDown(e))
-    return;
+  // The project's end dragged (the standalone).
   if (projectEndMouseDown(e))
     return;
   // A flag on the ruler (a change of key) is dragged, and has a menu; so
@@ -2621,11 +2618,6 @@ void PianoRollComponent::mouseDrag(const juce::MouseEvent &e)
   if (trackGestureActive) { updateTrackGesture(e); return; }
   if (e.mods.isPopupMenu())
     return;
-  if (locatorDrag != 0)
-  {
-    locatorMouseDrag(e);
-    return;
-  }
   if (projectEndDragging)
   {
     projectEndMouseDrag(e);
@@ -2697,11 +2689,6 @@ void PianoRollComponent::mouseUp(const juce::MouseEvent &e)
   if (trackGestureActive) { finishTrackGesture(); return; }
   if (e.mods.isPopupMenu())
     return;
-  if (locatorDrag != 0)
-  {
-    locatorMouseUp();
-    return;
-  }
   if (projectEndDragging)
   {
     projectEndMouseUp();

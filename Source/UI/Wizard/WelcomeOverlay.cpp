@@ -6,11 +6,131 @@ constexpr int kWidth = 620;
 constexpr int kPad = 24;
 constexpr int kTitleHeight = 30;
 constexpr int kCardsHeight = 104;
-constexpr int kLinkHeight = 24;
 constexpr int kGap = 12;
 constexpr int kScaleChoiceWidth = 156, kScaleChoiceHeight = 24;
-constexpr int kClearWidth = 90;
+// The panel of recent files.
+constexpr int kPanelPad = 12;
+constexpr int kPanelHeadHeight = 30;
+constexpr int kRowHeight = 46;
+constexpr int kEmptyHeight = 44;
+constexpr int kOpenWidth = 150, kClearWidth = 56;
+constexpr int kKindWidth = 64, kWhenWidth = 92;
+
+const juce::Colour kKindColours[] = {juce::Colour(0xFFE8A33Du),  // a project of several tracks
+                                     juce::Colour(0xFF6FB6FFu),  // a project
+                                     juce::Colour(0xFF8BD17Cu)}; // a recording
 } // namespace
+
+// ---------------------------------------------------------------------------
+// One recent file: the whole row is pressed.
+
+class WelcomeOverlay::RecentRow final : public juce::Button
+{
+public:
+    explicit RecentRow(const juce::File& fileToShow) : juce::Button(fileToShow.getFileName()), file(fileToShow)
+    {
+        setMouseCursor(juce::MouseCursor::PointingHandCursor);
+        setTooltip(file.getFullPathName());
+        kind = kindOf(file);
+        // A project's last save; a recording's own date says nothing of when
+        // it was last used, so none.
+        if (kind != Kind::audio)
+            when = whenText(file.getLastModificationTime(), juce::Time::getCurrentTime());
+    }
+
+    void paintButton(juce::Graphics& g, bool over, bool down) override
+    {
+        auto area = getLocalBounds().toFloat().reduced(0.0f, 2.0f);
+        if (over || down)
+        {
+            g.setColour(juce::Colours::white.withAlpha(down ? 0.09f : 0.06f));
+            g.fillRoundedRectangle(area, 7.0f);
+        }
+        auto row = getLocalBounds().reduced(10, 0);
+        // What it is: a coloured tag at the left.
+        const auto colour = kKindColours[static_cast<int>(kind)];
+        auto tag = row.removeFromLeft(kKindWidth).withSizeKeepingCentre(kKindWidth, 20).toFloat();
+        g.setColour(colour.withAlpha(0.16f));
+        g.fillRoundedRectangle(tag, 4.0f);
+        g.setColour(colour);
+        g.setFont(AppFont::getFont(11.5f));
+        g.drawText(TR(kind == Kind::session ? "welcome.kind_session"
+                      : kind == Kind::track ? "welcome.kind_track"
+                                            : "welcome.kind_audio"),
+                   tag, juce::Justification::centred, false);
+        row.removeFromLeft(12);
+        // When it changed, at the right.
+        g.setColour(APP_COLOR_TEXT_MUTED);
+        g.setFont(AppFont::getFont(12.0f));
+        g.drawText(when, row.removeFromRight(kWhenWidth), juce::Justification::centredRight, false);
+        row.removeFromRight(8);
+        // Its name, and the folder it is in under it.
+        auto name = row.removeFromTop(row.getHeight() / 2 + 2).withTrimmedTop(4);
+        g.setColour(over ? juce::Colours::white : wizardui::kText);
+        g.setFont(AppFont::getBoldFont(14.0f));
+        g.drawText(file.getFileNameWithoutExtension(), name, juce::Justification::bottomLeft, true);
+        g.setColour(APP_COLOR_TEXT_MUTED);
+        g.setFont(AppFont::getFont(11.5f));
+        g.drawText(folderText(row.getWidth()), row.withTrimmedBottom(4), juce::Justification::topLeft, false);
+    }
+
+    const juce::File file;
+
+private:
+    // The folder, its end kept when it does not fit: "…/Sing/(Rei".
+    juce::String folderText(int width) const
+    {
+        const auto font = AppFont::getFont(11.5f);
+        auto path = file.getParentDirectory().getFullPathName();
+        const auto home = juce::File::getSpecialLocation(juce::File::userHomeDirectory).getFullPathName();
+        if (path.startsWith(home))
+            path = "~" + path.substring(home.length());
+        if (juce::GlyphArrangement::getStringWidth(font, path) <= static_cast<float>(width))
+            return path;
+        auto parts = juce::StringArray::fromTokens(path, "/", "");
+        juce::String shown;
+        for (int i = parts.size() - 1; i >= 0; --i)
+        {
+            const auto next = parts[i] + (shown.isEmpty() ? juce::String() : "/" + shown);
+            if (juce::GlyphArrangement::getStringWidth(font, juce::String::fromUTF8("\xe2\x80\xa6/") + next) >
+                static_cast<float>(width))
+                break;
+            shown = next;
+        }
+        return juce::String::fromUTF8("\xe2\x80\xa6/") + shown;
+    }
+
+    Kind kind = Kind::audio;
+    juce::String when;
+};
+
+WelcomeOverlay::~WelcomeOverlay() = default;
+
+WelcomeOverlay::Kind WelcomeOverlay::kindOf(const juce::File& file)
+{
+    if (file.hasFileExtension("pitchnetproj"))
+        return Kind::session;
+    if (file.hasFileExtension("pitchnet"))
+        return Kind::track;
+    return Kind::audio;
+}
+
+juce::String WelcomeOverlay::whenText(juce::Time changed, juce::Time now)
+{
+    const auto dayOf = [](juce::Time t) { return t.getYear() * 400 + t.getDayOfYear(); };
+    const auto time = changed.formatted("%H:%M");
+    const int days = dayOf(now) - dayOf(changed);
+    if (now.getYear() == changed.getYear() && days == 0)
+        return TR("welcome.today").replace("{time}", time);
+    if (now.getYear() == changed.getYear() && days == 1)
+        return TR("welcome.yesterday").replace("{time}", time);
+    if (now.getYear() == changed.getYear())
+        return juce::String(changed.getMonth() + 1) + "/" + juce::String(changed.getDayOfMonth());
+    return juce::String(changed.getYear()) + "/" + juce::String(changed.getMonth() + 1) + "/" +
+           juce::String(changed.getDayOfMonth());
+}
+
+// ---------------------------------------------------------------------------
 
 WelcomeOverlay::WelcomeOverlay()
 {
@@ -53,7 +173,7 @@ void WelcomeOverlay::refreshLocalisedText()
 {
     freeModeCard.setTexts(TR("welcome.free"), TR("welcome.free_detail"));
     guidedCard.setTexts(TR("welcome.wizard"), TR("welcome.wizard_detail"));
-    openFileButton.setButtonText(TR("welcome.open"));
+    openFileButton.setButtonText(TR("welcome.open_other"));
     clearRecentButton.setButtonText(TR("welcome.clear_recent"));
     repaint();
 }
@@ -70,9 +190,7 @@ void WelcomeOverlay::setRecentFiles(const juce::StringArray& paths)
         if (!file.existsAsFile())
             continue;
         recentFiles.push_back(file);
-        auto button = std::make_unique<wizardui::LinkButton>();
-        button->setButtonText(file.getFileName());
-        button->setTooltip(file.getFullPathName());
+        auto button = std::make_unique<RecentRow>(file);
         button->onClick = [this, file]
         {
             if (onOpenRecent)
@@ -88,12 +206,16 @@ void WelcomeOverlay::setRecentFiles(const juce::StringArray& paths)
     repaint();
 }
 
+juce::Button& WelcomeOverlay::recentRow(int index)
+{
+    return *recentButtons[static_cast<size_t>(juce::jlimit(0, static_cast<int>(recentButtons.size()) - 1, index))];
+}
+
 int WelcomeOverlay::cardHeight() const
 {
-    int height = kPad + kTitleHeight + kGap + kCardsHeight + kGap + kLinkHeight + kPad;
-    if (!recentButtons.empty())
-        height += kGap + kLinkHeight * (1 + static_cast<int>(recentButtons.size()));
-    return height;
+    const int rows = recentButtons.empty() ? kEmptyHeight : kRowHeight * static_cast<int>(recentButtons.size());
+    return kPad + kTitleHeight + kGap + kCardsHeight + kGap + 6 + kPanelPad + kPanelHeadHeight + 4 + rows +
+           kPanelPad + kPad;
 }
 
 juce::Point<int> WelcomeOverlay::naturalCardSize() const { return {kWidth, cardHeight()}; }
@@ -111,16 +233,19 @@ void WelcomeOverlay::resized()
     freeModeCard.setBounds(cards.removeFromLeft(each));
     cards.removeFromLeft(kGap);
     guidedCard.setBounds(cards);
-    area.removeFromTop(kGap);
-    openFileButton.setBounds(area.removeFromTop(kLinkHeight));
-    if (!recentButtons.empty())
-    {
-        area.removeFromTop(kGap);
-        // The "Recent" heading is painted; "Clear" sits at its right end.
-        clearRecentButton.setBounds(area.removeFromTop(kLinkHeight).removeFromRight(kClearWidth));
-        for (auto& button : recentButtons)
-            button->setBounds(area.removeFromTop(kLinkHeight).withTrimmedLeft(12));
-    }
+    area.removeFromTop(kGap + 6);
+
+    // The panel: its head ("Recent", then "Open another file…" and "Clear"
+    // at the right), then a row a file.
+    panel = area;
+    auto inside = panel.reduced(kPanelPad);
+    auto head = inside.removeFromTop(kPanelHeadHeight);
+    openFileButton.setBounds(head.removeFromRight(kOpenWidth).withSizeKeepingCentre(kOpenWidth, 28));
+    head.removeFromRight(6);
+    clearRecentButton.setBounds(head.removeFromRight(kClearWidth));
+    inside.removeFromTop(4);
+    for (auto& button : recentButtons)
+        button->setBounds(inside.removeFromTop(kRowHeight));
 }
 
 void WelcomeOverlay::paint(juce::Graphics& g)
@@ -138,14 +263,30 @@ void WelcomeOverlay::paint(juce::Graphics& g)
         g.setFont(AppFont::getFont(13.0f));
         g.drawText(TR("param.ui_scale"), label, juce::Justification::centredRight, true);
     }
-    if (!recentButtons.empty())
+
+    // The panel of recent files: a well of its own, its head in the text's colour.
+    g.setColour(wizardui::kInset);
+    g.fillRoundedRectangle(panel.toFloat(), 8.0f);
+    g.setColour(wizardui::kOutline.withAlpha(0.5f));
+    g.drawRoundedRectangle(panel.toFloat().reduced(0.5f), 8.0f, 0.75f);
+    auto inside = panel.reduced(kPanelPad);
+    auto head = inside.removeFromTop(kPanelHeadHeight);
+    g.setColour(wizardui::kText);
+    g.setFont(AppFont::getBoldFont(14.0f));
+    g.drawText(TR("welcome.recent"), head.withTrimmedLeft(10), juce::Justification::centredLeft, true);
+    inside.removeFromTop(4);
+    if (recentButtons.empty())
     {
-        area.removeFromTop(kGap + kCardsHeight + kGap + kLinkHeight + kGap);
         g.setColour(APP_COLOR_TEXT_MUTED);
         g.setFont(AppFont::getFont(13.0f));
-        g.drawText(TR("menu.recent_files"), area.removeFromTop(kLinkHeight).withTrimmedRight(kClearWidth),
+        g.drawText(TR("welcome.no_recent"), inside.removeFromTop(kEmptyHeight).withTrimmedLeft(10),
                    juce::Justification::centredLeft, true);
+        return;
     }
+    // A hairline between rows.
+    g.setColour(juce::Colours::white.withAlpha(0.05f));
+    for (size_t i = 1; i < recentButtons.size(); ++i)
+        g.fillRect(inside.getX() + 10, inside.getY() + static_cast<int>(i) * kRowHeight, inside.getWidth() - 20, 1);
 }
 
 bool WelcomeOverlay::keyPressed(const juce::KeyPress& key)

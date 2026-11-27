@@ -176,7 +176,7 @@ ToolbarComponent::ToolbarComponent()
     for (auto *tag : {&leftLocatorTag, &rightLocatorTag})
     {
         addChildComponent(*tag);
-        tag->setColour(juce::Label::textColourId, juce::Colour(0xFF7CD992u));
+        tag->setColour(juce::Label::textColourId, juce::Colour(0xFF9A9A9Au)); // the loop strip's grey
         tag->setFont(TimecodeFont::getBoldFont(11.5f));
         tag->setJustificationType(juce::Justification::centredLeft);
         tag->setInterceptsMouseClicks(false, false);
@@ -193,7 +193,7 @@ ToolbarComponent::ToolbarComponent()
         label.setEditable(false, true, true); // a double click
         label.setColour(juce::Label::textWhenEditingColourId, juce::Colour(APP_COLOR_TEXT_PRIMARY));
         label.setColour(juce::Label::backgroundWhenEditingColourId, juce::Colours::black.withAlpha(0.35f));
-        label.setColour(juce::Label::outlineWhenEditingColourId, juce::Colour(0xFF7CD992u).withAlpha(0.6f));
+        label.setColour(juce::Label::outlineWhenEditingColourId, juce::Colour(0xFFFF5600u).withAlpha(0.6f));
         label.onEditorShow = [&label]()
         {
             if (auto *editor = label.getCurrentTextEditor())

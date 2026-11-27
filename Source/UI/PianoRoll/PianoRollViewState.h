@@ -58,6 +58,9 @@ struct PianoRollViewState
   bool cycleEditEnabled = true;
   // Mirrors the toolbar's loop button; the range is editable only while on.
   bool loopEditEnabled = false;
+  // The range is the song's locators (the standalone): editable whatever the
+  // loop button, and an edit leaves the cycle as it was.
+  bool locatorsFreeOfCycle = false;
 
   ScaleMode selectedScaleMode = ScaleMode::Chromatic;
   int selectedScaleRootNote = 0;

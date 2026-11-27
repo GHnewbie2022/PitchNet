@@ -101,6 +101,22 @@ public:
     std::vector<juce::File> voices{juce::File{}};
     /** The open project's leads (those with something in them), by name. */
     std::vector<juce::String> existingVoiceNames;
+    /** A recording chosen for one of them, to be analysed into it in place
+     *  of what it has (the user, 2026-11-27); none: it stays. */
+    std::vector<juce::File> replacements;
+
+    void replaceVoice(int index, const juce::File& file)
+    {
+        if (index < 0 || index >= static_cast<int>(existingVoiceNames.size()))
+            return;
+        replacements.resize(existingVoiceNames.size());
+        replacements[static_cast<size_t>(index)] = file;
+    }
+    bool replacesAny() const
+    {
+        return std::any_of(replacements.begin(), replacements.end(),
+                           [](const juce::File& file) { return file != juce::File{}; });
+    }
     juce::File backing;           // the accompaniment; none: the voice alone
     bool aligned = false;         // the user's tick for these two files
     Page page = Page::files;
@@ -157,17 +173,19 @@ public:
             voices[static_cast<size_t>(index)] = file;
     }
 
-    /** Two leads given the same file, or one the accompaniment's. */
+    /** Two leads given the same file, or one the accompaniment's (a new
+     *  project's leads, or those chosen for an open one's). */
     bool voicesClash() const
     {
-        for (size_t i = 0; i < voices.size(); ++i)
+        const auto& chosen = existingProject ? replacements : voices;
+        for (size_t i = 0; i < chosen.size(); ++i)
         {
-            if (voices[i] == juce::File{})
+            if (chosen[i] == juce::File{})
                 continue;
-            if (voices[i] == backing)
+            if (chosen[i] == backing)
                 return true;
-            for (size_t j = i + 1; j < voices.size(); ++j)
-                if (voices[j] == voices[i])
+            for (size_t j = i + 1; j < chosen.size(); ++j)
+                if (chosen[j] == chosen[i])
                     return true;
         }
         return false;
@@ -231,7 +249,7 @@ public:
     bool canAnalyse() const
     {
         if (existingProject)
-            return !hasBacking() || aligned;
+            return !voicesClash() && (!hasBacking() || aligned);
         return firstVoiceMissing() < 0 && !voicesClash() && hasBacking() && aligned;
     }
 

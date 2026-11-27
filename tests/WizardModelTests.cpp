@@ -119,6 +119,26 @@ void severalLeads()
     CHECK(!model.voicesClash() && model.firstVoiceMissing() < 0 && model.canAnalyse());
     model.aligned = false;
     CHECK(!model.canAnalyse());
+
+    // An open project's leads given another recording (the user,
+    // 2026-11-27): kept by index; none twice, none the accompaniment's.
+    auto open = wizard::Model::fresh();
+    open.existingProject = true;
+    open.existingVoiceNames = {"Lead A", "Lead B"};
+    CHECK(open.canAnalyse() && !open.replacesAny());
+    open.replaceVoice(1, b);
+    CHECK(open.replacesAny() && open.replacements.size() == 2 && open.replacements[1] == b &&
+          open.replacements[0] == juce::File{});
+    open.replaceVoice(5, c); // no such lead
+    CHECK(open.replacements.size() == 2);
+    open.replaceVoice(0, b);
+    CHECK(open.voicesClash() && !open.canAnalyse());
+    open.replaceVoice(0, a);
+    open.setBacking(a);
+    CHECK(open.voicesClash());
+    open.setBacking(c);
+    open.aligned = true;
+    CHECK(!open.voicesClash() && open.canAnalyse());
 }
 
 // 30. An open project whose accompaniment was confirmed: nothing to ask.
