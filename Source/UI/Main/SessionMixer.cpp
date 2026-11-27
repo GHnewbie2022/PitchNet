@@ -29,6 +29,13 @@ double SessionMixer::rmsOf(const juce::String& id) const
     return found != entries.end() ? found->second.rms : 0.0;
 }
 
+const std::vector<float>& SessionMixer::peaksOf(const juce::String& id) const
+{
+    static const std::vector<float> none;
+    const auto found = entries.find(id);
+    return found != entries.end() ? found->second.peaks : none;
+}
+
 bool SessionMixer::isReading() const
 {
     return std::any_of(entries.begin(), entries.end(),
@@ -94,6 +101,42 @@ void SessionMixer::leadConverted(const juce::String& id, std::shared_ptr<referen
     found->second.status = Status::ready;
     applyLevels();
     changed();
+}
+
+juce::String SessionMixer::describeLeads() const
+{
+    juce::String text;
+    const auto* voice = voiceTrack();
+    text << "voice " << (voice != nullptr ? voice->name + " (" + voice->id + ")" : juce::String("none"));
+    if (engine != nullptr)
+        text << ", device " << engine->getDeviceRate() << " Hz, voice heard "
+             << (voice == nullptr || session.isAudible(*voice) ? "yes" : "no");
+    if (auditioning)
+        text << ", key check";
+    for (const auto& track : session.getTracks())
+    {
+        if (!track.isEditable() || &track == voice)
+            continue;
+        const auto lead = leads.find(track.id);
+        text << "; " << track.name << " (" << track.id << "): ";
+        if (lead == leads.end())
+        {
+            text << "no layer given";
+            continue;
+        }
+        text << (lead->second.status == Status::ready     ? "ready"
+                 : lead->second.status == Status::loading ? "converting"
+                                                          : "none");
+        if (engine == nullptr || !engine->hasLayer(track.id))
+        {
+            text << ", not in the engine";
+            continue;
+        }
+        text << ", heard " << (engine->isLayerAudible(track.id) ? "yes" : "no") << ", "
+             << juce::String(engine->getLayerGainDb(track.id), 1) << " dB, " << engine->getLayerRate(track.id)
+             << " Hz, muted " << (track.muted ? "yes" : "no") << ", solo " << (track.solo ? "yes" : "no");
+    }
+    return text;
 }
 
 void SessionMixer::clearLeadAudio(const juce::String& id)
@@ -320,6 +363,7 @@ void SessionMixer::answered(const juce::String& id, const juce::File& file, Read
     }
     const int rate = loaded->rate;
     entry.rms = loaded->rms;
+    entry.peaks = std::move(loaded->peaks);
     engine->setLayer(id, std::move(loaded->audio), rate);
     engine->setLayerGainDb(id, track->gainDb);
     engine->setLayerAudible(id, heard(*track));

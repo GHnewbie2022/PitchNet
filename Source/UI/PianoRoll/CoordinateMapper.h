@@ -12,7 +12,18 @@ public:
     static constexpr int pianoKeysWidth = 30;
     static constexpr int timelineHeight = 18;
     static constexpr int loopTimelineHeight = 16;
-    static constexpr int headerHeight = timelineHeight + loopTimelineHeight;
+    /** The bottom of the loop strip under the ruler. */
+    static constexpr int loopStripBottom = timelineHeight + loopTimelineHeight;
+    /** A lane under the loop strip for the accompaniment's clip (the
+     *  standalone sets it at start; 0, none: the plug-in's, and the tests'). */
+    static inline int laneHeight = 0;
+    /** Where the notes begin: the ruler, the loop strip and the lane. */
+    static inline int headerHeight = loopStripBottom;
+    static void setLaneHeight(int height)
+    {
+        laneHeight = height > 0 ? height : 0;
+        headerHeight = loopStripBottom + laneHeight;
+    }
 
     CoordinateMapper() = default;
 

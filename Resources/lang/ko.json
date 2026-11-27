@@ -373,6 +373,7 @@
   "dialog.backing_unreadable": "이 오디오 파일을 읽을 수 없습니다.",
   "export.track": "트랙",
   "export.range": "범위",
+  "lane.accompaniment": "반주",
   "export.range_whole": "프로젝트 전체",
   "export.range_locators": "왼쪽·오른쪽 로케이터 사이",
   "export.track_voice": "보컬",

@@ -166,6 +166,74 @@ void notShown(PianoRollComponent &roll)
   CHECK(std::abs(project.getLoopRange().startSeconds - secondsOf(40)) < 1.0e-6 ||
         std::abs(project.getLoopRange().endSeconds - secondsOf(120)) > 1.0e-6); // not the left triangle
 }
+
+// 5. The accompaniment's lane (PianoRollAccompanimentLane.cpp; the user,
+// 2026-11-27): under the loop strip, the notes below it; the clip where the
+// accompaniment plays; clicked, it is selected and P puts the locators at
+// its two ends (the cycle as it was, no step); clicked beside it, let go,
+// and P does nothing. No lane: the picture as before.
+void theAccompanimentLane(PianoRollComponent &roll)
+{
+  Project project;
+  fill(project);
+  PitchUndoManager history;
+  show(roll, project, history);
+  roll.setLocatorHandlesShown(true);
+  project.setLoopRange(secondsOf(40), secondsOf(120));
+  project.setLoopEnabled(true);
+  const auto without = picture(roll);
+
+  CoordinateMapper::setLaneHeight(40);
+  CHECK(PianoRollComponent::headerHeight == PianoRollComponent::loopStripBottom + 40);
+  PianoRollComponent::LaneClip clip;
+  clip.name = "band";
+  clip.colour = juce::Colours::orange;
+  clip.startSeconds = 0.0;
+  clip.lengthSeconds = secondsOf(200);
+  clip.peaks.assign(static_cast<size_t>(clip.lengthSeconds * PianoRollComponent::kLanePeaksPerSecond) + 1, 0.5f);
+  roll.setLaneClip(clip);
+  const auto bounds = roll.laneClipBounds();
+  CHECK(!bounds.isEmpty());
+  CHECK(bounds.getY() >= PianoRollComponent::loopStripBottom && bounds.getBottom() <= PianoRollComponent::headerHeight);
+  CHECK(std::abs(bounds.getX() - flagX(0)) <= 1.0f && std::abs(bounds.getRight() - flagX(200)) <= 1.0f);
+  CHECK(!sameImage(without, picture(roll)));
+
+  int told = 0;
+  roll.onLoopRangeChanged = [&](const LoopRange &) { ++told; };
+  CHECK(!roll.keyPressed(juce::KeyPress('p'))); // nothing selected
+  roll.mouseDown(mouse(roll, bounds.getCentre().toFloat()));
+  roll.mouseUp(mouse(roll, bounds.getCentre().toFloat(), 0));
+  CHECK(roll.isLaneClipSelected());
+  CHECK(roll.getSelectedNotes().empty());
+  CHECK(roll.keyPressed(juce::KeyPress('p')));
+  CHECK(std::abs(project.getLoopRange().startSeconds) < 1.0e-9);
+  CHECK(std::abs(project.getLoopRange().endSeconds - secondsOf(200)) < 1.0e-9);
+  CHECK(project.getLoopRange().enabled && told == 1 && !history.canUndo());
+
+  // Beside it, in the lane: let go; P does nothing.
+  project.setLoopRange(secondsOf(40), secondsOf(120));
+  const juce::Point<float> beside(flagX(220), static_cast<float>(bounds.getCentreY()));
+  roll.mouseDown(mouse(roll, beside));
+  roll.mouseUp(mouse(roll, beside, 0));
+  CHECK(!roll.isLaneClipSelected());
+  CHECK(!roll.keyPressed(juce::KeyPress('p')));
+  CHECK(std::abs(project.getLoopRange().startSeconds - secondsOf(40)) < 1.0e-6);
+
+  // Another accompaniment: nothing selected; none: no clip.
+  roll.mouseDown(mouse(roll, bounds.getCentre().toFloat()));
+  clip.lengthSeconds = secondsOf(180);
+  roll.setLaneClip(clip);
+  CHECK(!roll.isLaneClipSelected());
+  roll.setLaneClip(std::nullopt);
+  CHECK(roll.laneClipBounds().isEmpty());
+
+  // No lane: as before, pixel for pixel.
+  CoordinateMapper::setLaneHeight(0);
+  roll.setLaneClip(clip);
+  CHECK(roll.laneClipBounds().isEmpty());
+  CHECK(sameImage(without, picture(roll)));
+  roll.setLaneClip(std::nullopt);
+}
 } // namespace
 
 int main()
@@ -176,6 +244,7 @@ int main()
     roll.setSize(1100, 400);
     eachByItself(roll);
     notShown(roll);
+    theAccompanimentLane(roll);
   }
   std::printf("LocatorTests: all passed\n");
   return 0;

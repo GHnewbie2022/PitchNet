@@ -655,9 +655,27 @@ void MainComponent::continueLeadLoad() {
 // ---------------------------------------------------------------------------
 // The left panel: the session's tracks
 
+void MainComponent::publishLaneClip() {
+  static_assert(PianoRollComponent::kLanePeaksPerSecond == referenceaudio::kPeaksPerSecond);
+  const auto *band = session.instrumental();
+  if (band == nullptr || sessionMixer.status(band->id) != SessionMixer::Status::ready || band->sampleRate <= 0 ||
+      band->samples <= 0) {
+    pianoRoll.setLaneClip(std::nullopt);
+    return;
+  }
+  PianoRollComponent::LaneClip clip;
+  clip.name = band->name.isNotEmpty() ? band->name : band->file.getFileNameWithoutExtension();
+  clip.colour = MixerPanel::colourFor(band->colour);
+  clip.startSeconds = 0.0; // the accompaniment plays from the timeline's start
+  clip.lengthSeconds = static_cast<double>(band->samples) / band->sampleRate;
+  clip.peaks = sessionMixer.peaksOf(band->id);
+  pianoRoll.setLaneClip(std::move(clip));
+}
+
 void MainComponent::refreshMixerPanel() {
   if (isPluginMode())
     return;
+  publishLaneClip();
   // An accompaniment come or gone changes the project's length.
   leadTracks.fitLengths();
   refreshProjectEnd();
@@ -665,6 +683,14 @@ void MainComponent::refreshMixerPanel() {
   // one that was selected is gone.
   if (session.find(selectedTrackId) == nullptr)
     selectedTrackId = session.firstEditable() != nullptr ? session.firstEditable()->id : juce::String();
+  // Another lead come onto the canvas (a lead read in, an undo on another
+  // lead, one removed): the selection goes with it, as a click on its row
+  // does - not left on the row of the lead edited before.
+  if (leadTracks.activeId() != selectedLeadShown) {
+    selectedLeadShown = leadTracks.activeId();
+    if (session.find(selectedLeadShown) != nullptr)
+      selectedTrackId = selectedLeadShown;
+  }
 
   MixerPanel::State state;
   state.selectedId = selectedTrackId;

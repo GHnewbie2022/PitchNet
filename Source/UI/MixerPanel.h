@@ -125,7 +125,10 @@ public:
     juce::Slider* fader(const juce::String& id);
     juce::Button* muteButton(const juce::String& id);
     juce::Button* soloButton(const juce::String& id);
-    juce::Button* removeButton(const juce::String& id);
+    /** Whether the row's menu offers to take the track away, and that, as
+     *  the menu does it. */
+    bool canRemove(const juce::String& id) const;
+    void removeTrack(const juce::String& id);
     juce::Button* locateButton(const juce::String& id);
     juce::TextEditor* renameEditor(const juce::String& id); // null unless the name is being edited
     juce::Button& addLeadButton();
@@ -134,8 +137,6 @@ public:
     juce::Button& wizardEntry() { return wizardButton; }
     /** The row files are held over: its id, "+" for the row that adds, or empty. */
     juce::String dropHighlight() const { return dropTarget; }
-    /** Shown as hovered (the × is drawn), for a screenshot. */
-    void showHover(const juce::String& id);
 
 private:
     class TrackRow;

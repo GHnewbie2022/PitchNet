@@ -446,6 +446,7 @@
   "dialog.backing_unreadable": "This audio file could not be read.",
   "export.track": "Track",
   "export.range": "Range",
+  "lane.accompaniment": "Inst.",
   "export.range_whole": "Whole project",
   "export.range_locators": "Between the locators",
   "export.track_voice": "Voice",

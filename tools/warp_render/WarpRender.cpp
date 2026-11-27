@@ -3696,7 +3696,9 @@ int main(int argc, char **argv)
   // rendered. An embedded project finds its recording and is saved linked.
   // WarpRender <in.pitchnet> <out.png> --shot from:to [i,j,...]: the piano
   // roll over [from, to] seconds as the App draws it, notes i, j... set to
-  // render with Rubber Band R3 (spec Q12, their outline).
+  // render with Rubber Band R3 (spec Q12, their outline). --lane <wav>: with
+  // the standalone's accompaniment lane, that file its clip (--lane-selected
+  // 1: the clip selected).
   if (argc >= 5 && juce::String::fromUTF8(argv[3]) == "--shot")
   {
     Project project;
@@ -3779,9 +3781,43 @@ int main(int argc, char **argv)
     const juce::String range = juce::String::fromUTF8(argv[4]);
     const double from = range.upToFirstOccurrenceOf(":", false, false).getDoubleValue();
     const double to = range.fromFirstOccurrenceOf(":", false, false).getDoubleValue();
+    std::optional<PianoRollComponent::LaneClip> laneClip;
+    bool laneSelected = false;
+    for (int k = 5; k + 1 < argc; ++k)
+    {
+      const juce::String arg = juce::String::fromUTF8(argv[k]);
+      if (arg == "--lane")
+      {
+        const auto file = juce::File::getCurrentWorkingDirectory().getChildFile(juce::String::fromUTF8(argv[k + 1]));
+        const auto loaded = referenceaudio::read(file, 0);
+        if (loaded.ok())
+        {
+          PianoRollComponent::LaneClip clip;
+          clip.name = file.getFileNameWithoutExtension();
+          clip.colour = juce::Colour(0xFFE8A33Du);
+          clip.lengthSeconds = static_cast<double>(loaded.audio.getNumSamples()) / loaded.rate;
+          clip.peaks = referenceaudio::peaksOf(loaded.audio, loaded.rate);
+          laneClip = std::move(clip);
+          CoordinateMapper::setLaneHeight(40);
+        }
+      }
+      else if (arg == "--lane-selected")
+        laneSelected = juce::String::fromUTF8(argv[k + 1]) == "1";
+    }
     PianoRollComponent roll;
     roll.setSize(1400, 700);
     roll.setProject(&project);
+    if (laneClip)
+    {
+      roll.setLaneClip(laneClip);
+      if (laneSelected)
+      {
+        const auto at = roll.laneClipBounds().getCentre().toFloat();
+        roll.mouseDown(juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), at,
+                                        juce::ModifierKeys::leftButtonModifier, 1.0f, 0, 0, 0, 0, &roll, &roll,
+                                        juce::Time::getCurrentTime(), at, juce::Time::getCurrentTime(), 1, false));
+      }
+    }
     roll.refreshScaleFromProject();
     {
       // What the ruler shows of the key (spec section 15).
@@ -4738,8 +4774,6 @@ int main(int argc, char **argv)
     panel.setState(state);
     const int width = argc >= 6 ? juce::String::fromUTF8(argv[5]).getIntValue() : 210;
     panel.setSize(width, panel.getPreferredHeight());
-    if (which == "hover")
-      panel.showHover("a");
     if (which == "drop")
       panel.fileDragEnter({"/tmp/a.wav"}, 20, panel.rowBounds("a").getCentreY());
     std::printf("mixer %s (%s): %d rows, %d x %d, shot %s\n", which.toRawUTF8(),

@@ -625,6 +625,9 @@ private:
   // what the user does there. Which track is selected is the window's alone:
   // it is where files dropped on the canvas go, and is not saved.
   juce::String selectedTrackId;
+  juce::String selectedLeadShown; // the lead on the canvas when the panel last looked
+  static constexpr int kAccompanimentLaneHeight = 40;
+  void publishLaneClip(); // the accompaniment, to the piano roll's lane
   void refreshMixerPanel();
   void connectMixerPanel();
   void selectTrack(const juce::String &id);

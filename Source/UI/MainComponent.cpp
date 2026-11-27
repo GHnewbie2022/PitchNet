@@ -645,6 +645,8 @@ MainComponent::MainComponent(bool enableAudioDevice)
   }
   if (!isPluginMode())
   {
+    // The accompaniment's lane under the ruler (the plug-in has none).
+    CoordinateMapper::setLaneHeight(kAccompanimentLaneHeight);
     // Each lead has its own history (LeadTracks); the canvas edits the
     // first lead's to begin with.
     if (session.firstEditable() == nullptr)
@@ -2909,6 +2911,10 @@ juce::File MainComponent::createMidiDragFile()
 void MainComponent::play()
 {
   auto *project = getProject();
+  // What is heard of the leads (the user, 2026-11-27: the others fell
+  // silent at some point; this says why, the next time).
+  if (!isPluginMode() && session.editableCount() > 1)
+    LOG("play: " + sessionMixer.describeLeads());
 
   // In plugin mode, playback is controlled by the host. Update immediately for
   // responsiveness; host/ARA callbacks will keep the state in sync.

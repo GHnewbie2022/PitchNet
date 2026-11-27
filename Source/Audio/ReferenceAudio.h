@@ -19,6 +19,8 @@
  */
 namespace referenceaudio
 {
+constexpr double kPeaksPerSecond = 200.0;
+
 struct Loaded
 {
     juce::AudioBuffer<float> audio; // one or two channels, at `rate`
@@ -28,9 +30,16 @@ struct Loaded
     int fileChannels = 0;
     juce::int64 fileSamples = 0;
     double rms = 0.0; // of the whole read, every channel (how full it is)
+    // The loudest |sample| of each 1/kPeaksPerSecond s, every channel: what
+    // the accompaniment's lane draws.
+    std::vector<float> peaks;
 
     bool ok() const { return audio.getNumSamples() > 0 && rate > 0; }
 };
+
+/** The loudest |sample| of each 1/kPeaksPerSecond s of `audio`, every
+ *  channel (Loaded::peaks). */
+std::vector<float> peaksOf(const juce::AudioBuffer<float>& audio, int rate);
 
 /** `audio` at `toRate` (r8brain); as it is when the rates agree. */
 juce::AudioBuffer<float> toRate(const juce::AudioBuffer<float>& audio, int fromRate, int toRate);

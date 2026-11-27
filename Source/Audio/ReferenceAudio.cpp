@@ -7,6 +7,26 @@
 
 namespace referenceaudio
 {
+std::vector<float> peaksOf(const juce::AudioBuffer<float>& audio, int rate)
+{
+    std::vector<float> peaks;
+    if (rate <= 0 || audio.getNumSamples() <= 0)
+        return peaks;
+    const double perPeak = rate / kPeaksPerSecond;
+    const auto peakCount = static_cast<size_t>(std::ceil(audio.getNumSamples() / perPeak));
+    peaks.assign(peakCount, 0.0f);
+    for (int ch = 0; ch < audio.getNumChannels(); ++ch)
+    {
+        const float* data = audio.getReadPointer(ch);
+        for (int i = 0; i < audio.getNumSamples(); ++i)
+        {
+            auto& peak = peaks[std::min(peakCount - 1, static_cast<size_t>(i / perPeak))];
+            peak = std::max(peak, std::abs(data[i]));
+        }
+    }
+    return peaks;
+}
+
 juce::AudioBuffer<float> toRate(const juce::AudioBuffer<float>& audio, int fromRate, int toRate)
 {
     if (fromRate <= 0 || toRate <= 0 || fromRate == toRate || audio.getNumSamples() <= 0)
@@ -209,6 +229,8 @@ void ReferenceAudioLoader::run()
             }
             const double count = static_cast<double>(audio.getNumChannels()) * audio.getNumSamples();
             job.result->rms = count > 0.0 ? std::sqrt(sum / count) : 0.0;
+            // Its envelope, for the lane.
+            job.result->peaks = referenceaudio::peaksOf(audio, job.result->rate);
         }
 
         {

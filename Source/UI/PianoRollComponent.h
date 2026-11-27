@@ -57,7 +57,10 @@ public:
   static constexpr int pianoKeysWidth = 30;
   static constexpr int timelineHeight = 18;
   static constexpr int loopTimelineHeight = 16;
-  static constexpr int headerHeight = timelineHeight + loopTimelineHeight;
+  static constexpr int loopStripBottom = timelineHeight + loopTimelineHeight;
+  // Where the notes begin: below the accompaniment's lane, when there is one
+  // (CoordinateMapper::setLaneHeight).
+  static inline int &headerHeight = CoordinateMapper::headerHeight;
   static constexpr juce::int64 minDragRepaintInterval = 16; // ~60fps max
 
   PianoRollComponent();
@@ -189,6 +192,24 @@ public:
   // drawn on the plain canvas too: the standalone's other leads.
   void setPinnedPreviewsOutsideTrackView(bool shown);
   bool areLocatorHandlesShown() const { return locatorHandlesShown; }
+
+  // The accompaniment as a clip in a lane under the loop strip (the user,
+  // 2026-11-27; Cubase's): its waveform where it plays. A click on it
+  // selects it; P with it selected puts the locators at its two ends.
+  // Drawn only while CoordinateMapper::laneHeight is set (the standalone).
+  struct LaneClip
+  {
+    juce::String name;
+    juce::Colour colour;
+    double startSeconds = 0.0, lengthSeconds = 0.0;
+    std::vector<float> peaks; // the loudest |sample| of each 1/kLanePeaksPerSecond s
+  };
+  static constexpr double kLanePeaksPerSecond = 200.0;
+  void setLaneClip(std::optional<LaneClip> clip);
+  bool isLaneClipSelected() const { return laneClipSelected; }
+  /** P: the locators at the selected clip's two ends; false with none selected. */
+  bool locatorsToLaneClip();
+  juce::Rectangle<int> laneClipBounds() const; // empty with none
   std::function<void()> onLockChanged;
 
   // A note locked: the wizard leaves it as it is (spec section 15). The
@@ -579,6 +600,12 @@ private:
   Button lockButton;
   int lockButtonWidth = 28;
   int lockButtonHeight = 28;
+  // The accompaniment's lane (PianoRollAccompanimentLane.cpp).
+  std::optional<LaneClip> laneClip;
+  bool laneClipSelected = false;
+  float lanePeakScale = 1.0f; // the loudest peak drawn full height
+  void drawAccompanimentLane(juce::Graphics &g);
+  bool laneMouseDown(const juce::MouseEvent &e);
   // The locators on the ruler (PianoRollLocators.cpp).
   bool locatorHandlesShown = false;
   bool pinnedOutsideTrackView = false;

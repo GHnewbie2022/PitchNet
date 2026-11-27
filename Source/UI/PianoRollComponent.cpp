@@ -809,12 +809,14 @@ void PianoRollComponent::paint(juce::Graphics &g)
   drawKeyFlags(g);
   drawLocators(g);
   drawProjectEnd(g);
+  drawAccompanimentLane(g);
   drawPlayheadMarker(g);
 
   {
     float x = static_cast<float>(pianoKeysWidth) + timeToX(cursorTime) -
               static_cast<float>(scrollX);
-    float cursorTop = static_cast<float>(headerHeight);
+    // Through the accompaniment's lane too, as through the notes.
+    float cursorTop = static_cast<float>(CoordinateMapper::laneHeight > 0 ? loopStripBottom : headerHeight);
     float cursorBottom =
         static_cast<float>(getHeight() -
                            horizontalScrollBarSize); // Exclude scrollbar
@@ -2493,6 +2495,9 @@ void PianoRollComponent::mouseDown(const juce::MouseEvent &e)
     return;
   }
 
+  // The accompaniment's clip, selected or let go (the standalone).
+  if (laneMouseDown(e))
+    return;
   // A locator, or the project's end, dragged (the standalone).
   if (locatorMouseDown(e))
     return;
@@ -3027,7 +3032,7 @@ void PianoRollComponent::mouseDoubleClick(const juce::MouseEvent &e)
   if (!project)
     return;
 
-  if (e.y >= timelineHeight && e.y < headerHeight && e.x >= pianoKeysWidth)
+  if (e.y >= timelineHeight && e.y < loopStripBottom && e.x >= pianoKeysWidth)
   {
     auto loopRange = project->getLoopRange();
     if (loopRange.endSeconds > loopRange.startSeconds)
@@ -3732,6 +3737,9 @@ bool PianoRollComponent::keyPressed(const juce::KeyPress &key)
   // L locks the selection, or unlocks it when all of it is locked.
   if ((keyCode == 'l' || keyCode == 'L') && !mods.isShiftDown())
     return toggleLockOnSelection();
+  // P: the locators to the accompaniment's clip, when it is selected (Cubase's).
+  if ((keyCode == 'p' || keyCode == 'P') && !mods.isShiftDown())
+    return locatorsToLaneClip();
 
   return false;
 }

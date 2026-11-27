@@ -415,6 +415,7 @@
   "dialog.backing_unreadable": "Não foi possível ler este arquivo de áudio.",
   "export.track": "Faixa",
   "export.range": "Intervalo",
+  "lane.accompaniment": "Acomp.",
   "export.range_whole": "Projeto inteiro",
   "export.range_locators": "Entre os localizadores",
   "export.track_voice": "Voz",

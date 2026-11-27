@@ -6,6 +6,7 @@
 #include "../Source/UI/Main/SessionMixer.h"
 #include "TestAssert.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <vector>
@@ -112,6 +113,11 @@ void aTrackAdded()
     wait(rig.mixer);
     CHECK(rig.mixer.status(id) == Status::ready && rig.engine.hasLayer(id));
     CHECK(rig.engine.getNumLayers() == 1 && rig.engine.getLayerRate(id) == kRate);
+    // Its envelope for the accompaniment's lane: 2 s at kPeaksPerSecond, the tone's level.
+    const auto& peaks = rig.mixer.peaksOf(id);
+    CHECK(std::abs(static_cast<double>(peaks.size()) - 2.0 * referenceaudio::kPeaksPerSecond) <= 1.0);
+    CHECK(std::all_of(peaks.begin(), peaks.end(), [](float p) { return p > 0.18f && p <= 0.2001f; }));
+    CHECK(rig.mixer.peaksOf("nothing").empty());
     // What the session now says of the file, and that it is not known to be aligned.
     const auto* track = rig.session.find(id);
     CHECK(track->sampleRate == kRate && track->channels == 2 && track->samples == kRate * 2 && !track->aligned);

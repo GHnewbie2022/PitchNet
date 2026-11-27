@@ -431,6 +431,87 @@ void locatorsShared()
     CHECK(SessionSerializer::fromJson(read, SessionSerializer::toJson(rig.session, {}), {}));
     CHECK(read.getLocators() == song);
 }
+
+// 17. The leads put aside are heard through everything the window does
+// with them (the user, 2026-11-27: the other leads fell silent at some
+// point): after each step, every lead put aside with content has its layer,
+// audible, at the device's rate.
+void heardThroughout()
+{
+    tailpad::setEnabled(true);
+    Rig rig;
+    std::vector<juce::String> said;
+    const auto allHeard = [&](const char* after)
+    {
+        bool ok = true;
+        for (const auto& id : rig.session.editableIds())
+        {
+            if (id == rig.leads.activeId() || rig.leads.status(id) != LeadTracks::Status::ready)
+                continue;
+            const bool here = rig.engine.hasLayer(id) && rig.engine.isLayerAudible(id) &&
+                              rig.engine.getLayerRate(id) == rig.engine.getDeviceRate() &&
+                              rig.engine.getLayerGainDb(id) > -60.0f;
+            if (!here)
+                std::printf("  not heard after %s: %s (layer %d audible %d rate %d gain %.1f)\n", after,
+                            id.toRawUTF8(), rig.engine.hasLayer(id) ? 1 : 0, rig.engine.isLayerAudible(id) ? 1 : 0,
+                            rig.engine.getLayerRate(id), rig.engine.getLayerGainDb(id));
+            ok = ok && here;
+        }
+        CHECK(ok);
+    };
+    rig.leads.activate(rig.b);
+    rig.leads.canvasReplacing();
+    rig.canvas.show(lead(330.0, 450), rig.leads.historyOf(rig.b));
+    rig.leads.shownProjectReplaced(true);
+    rig.mixer.sync();
+    allHeard("B shown");
+    edit(rig.canvas, 70.0f); // an edit on B
+    rig.leads.syncKeyFromCanvas();
+    rig.leads.syncSettingsFromCanvas();
+    rig.leads.syncLocatorsFromCanvas();
+    rig.leads.fitLengths();
+    rig.mixer.sync();
+    allHeard("an edit on B and the syncs");
+    rig.leads.activate(rig.a);
+    allHeard("back to A");
+    edit(rig.canvas, 62.0f);
+    // Undo the step on B (the window shows B first), then the one on A.
+    auto step = rig.leads.undoTarget();
+    CHECK(step.leadId == rig.a);
+    step.history->undo();
+    step = rig.leads.undoTarget();
+    CHECK(step.leadId == rig.b);
+    rig.leads.activate(rig.b);
+    step.history->undo();
+    rig.mixer.sync();
+    allHeard("undo on A, then on B");
+    rig.mixer.setMuted(rig.a, true);
+    rig.mixer.setMuted(rig.a, false);
+    rig.mixer.setSolo(rig.b, true);
+    rig.mixer.setSolo(rig.b, false);
+    allHeard("mute and solo, back");
+    rig.leads.setProjectLength(secondsOf(700), "length");
+    rig.mixer.sync();
+    allHeard("a longer project");
+    // A new lead, read in (the window's lead-load queue).
+    const auto c = rig.leads.addLeadAsStep("add");
+    rig.leads.activate(c);
+    rig.leads.canvasReplacing();
+    rig.canvas.show(lead(440.0, 520), rig.leads.historyOf(c));
+    rig.leads.shownProjectReplaced(false);
+    rig.mixer.sync();
+    allHeard("a new lead read in");
+    rig.leads.activate(rig.a);
+    rig.mixer.sync();
+    allHeard("A again");
+    rig.leads.removeAsStep(c, "remove");
+    rig.mixer.sync();
+    allHeard("the new lead removed");
+    rig.leads.songHistory().undo();
+    rig.mixer.sync();
+    allHeard("its removal undone");
+    tailpad::setEnabled(false);
+}
 } // namespace
 
 int main()
@@ -450,6 +531,7 @@ int main()
     projectLength();
     locatorsShared();
     openingLeadByLead();
+    heardThroughout();
     std::printf("LeadTracksTests: all passed\n");
     return 0;
 }

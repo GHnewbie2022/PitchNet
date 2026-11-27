@@ -122,7 +122,7 @@ void whatItShows()
     panel.setState(state);
     CHECK(panel.rowCount() == 1 && heard.heights == 1);
     CHECK(panel.fader("v") == nullptr && panel.muteButton("v") == nullptr && panel.soloButton("v") == nullptr);
-    CHECK(panel.removeButton("v") == nullptr); // the track that is tuned stays
+    CHECK(!panel.canRemove("v")); // the track that is tuned stays
     CHECK(MixerPanel::shownName(empty, 1) == TR("mixer.track_n").replace("{n}", "1"));
     const int one = panel.getPreferredHeight();
     CHECK(one > bare);
@@ -138,7 +138,7 @@ void whatItShows()
     CHECK(panel.fader("v")->getValue() == 0.0 && panel.fader("a")->getValue() == -9.5);
     CHECK(panel.fader("v")->isEnabled() && panel.muteButton("a")->isEnabled() && panel.soloButton("a")->isEnabled());
     CHECK(panel.muteButton("b")->getToggleState() && !panel.muteButton("a")->getToggleState());
-    CHECK(panel.removeButton("v") == nullptr && panel.removeButton("a") != nullptr);
+    CHECK(!panel.canRemove("v") && panel.canRemove("a"));
     CHECK(panel.locateButton("a") == nullptr);
     // In the order given, one under the other; the row that adds under them.
     CHECK(panel.rowBounds("v").getBottom() < panel.rowBounds("a").getY());
@@ -158,7 +158,7 @@ void whatItShows()
     CHECK(panel.fader("a") == nullptr && panel.locateButton("a") != nullptr);
     CHECK(!panel.muteButton("a")->isEnabled() && !panel.soloButton("a")->isEnabled());
     CHECK(panel.fader("b") == nullptr && panel.locateButton("b") == nullptr && !panel.muteButton("b")->isEnabled());
-    CHECK(panel.removeButton("a") != nullptr); // it can still be taken away
+    CHECK(panel.canRemove("a")); // it can still be taken away
 
     // A reference track with no file yet: a place for one, named by where it is.
     MixerPanel::Row place;
@@ -167,7 +167,7 @@ void whatItShows()
     state.rows.push_back(place);
     panel.setState(state);
     CHECK(panel.rowCount() == 4 && panel.fader("e") == nullptr && panel.muteButton("e") == nullptr);
-    CHECK(panel.removeButton("e") != nullptr);
+    CHECK(panel.canRemove("e"));
     CHECK(MixerPanel::shownName(place, 4) == TR("mixer.track_n").replace("{n}", "4"));
 
     // Twelve: twelve rows, and the panel asks for the height of them all.
@@ -226,8 +226,8 @@ void whatItSays()
     pump();
     CHECK(heard.only("solo v on"));
 
-    // ×, the row that adds, the way into the wizard.
-    panel.removeButton("b")->triggerClick();
+    // Taking a track away (from the row's menu), the row that adds, the way into the wizard.
+    panel.removeTrack("b"); // the row's menu (no × on the row)
     panel.addReferenceButton().triggerClick();
     panel.wizardEntry().triggerClick();
     pump();
@@ -393,7 +393,19 @@ void severalLeads()
     state.rows = {a, b, band};
     state.selectedId = "a";
     panel.setState(state);
-    CHECK(panel.removeButton("a") != nullptr && panel.removeButton("b") != nullptr);
+    CHECK(panel.canRemove("a") && panel.canRemove("b"));
+    // Only the lead being edited has a tag ("Editing"): the other's name has
+    // that room. No × on any row (the menu takes a track away).
+    b.notesToggle = false;
+    state.rows = {a, b, band};
+    panel.setState(state);
+    CHECK(panel.nameBounds("b").getWidth() > panel.nameBounds("a").getWidth());
+    for (auto* id : {"a", "b", "r"})
+        for (auto* child : panel.rowComponent(id)->getChildren())
+            CHECK(!(child->isVisible() && child->getName() == "remove"));
+    b.notesToggle = true;
+    state.rows = {a, b, band};
+    panel.setState(state);
     CHECK(panel.notesButton("a") == nullptr && panel.notesButton("b") != nullptr);
     panel.notesButton("b")->triggerClick();
     panel.addLeadButton().triggerClick();
@@ -412,11 +424,11 @@ void severalLeads()
     CHECK(panel.dropHighlight() == "+lead");
     panel.filesDropped({"/tmp/song.wav", "/tmp/two.wav"}, onLead.x, onLead.y);
     CHECK(heard.only("drop to add lead") && heard.place.onAddLead && heard.dropped.size() == 2);
-    // One lead left: no × on it.
+    // One lead left: the menu does not offer to take it away.
     a.removable = false;
     state.rows = {a, band};
     panel.setState(state);
-    CHECK(panel.removeButton("a") == nullptr && panel.removeButton("r") != nullptr);
+    CHECK(!panel.canRemove("a") && panel.canRemove("r"));
 }
 } // namespace
 

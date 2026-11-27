@@ -403,6 +403,7 @@
   "dialog.backing_unreadable": "このオーディオファイルを読み込めません。",
   "export.track": "トラック",
   "export.range": "範囲",
+  "lane.accompaniment": "伴奏",
   "export.range_whole": "プロジェクト全体",
   "export.range_locators": "左右ロケーターの間",
   "export.track_voice": "ボーカル",

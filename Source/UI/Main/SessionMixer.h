@@ -97,6 +97,11 @@ public:
      *  the window gives each its audio (setLeadAudio). */
     std::function<void()> onLeadAudioNeeded;
 
+    /** What is heard of the leads, for the log: which is the voice and, for
+     *  each lead put aside, its layer - there or not, heard, level, rate
+     *  against the device's - and the status here. */
+    juce::String describeLeads() const;
+
     void setGainDb(const juce::String& id, float dB);
     void setMuted(const juce::String& id, bool muted);
     void setSolo(const juce::String& id, bool solo);
@@ -119,6 +124,9 @@ public:
     /** How full a reference track's audio read (RMS of the whole file); 0
      *  until it is read. */
     double rmsOf(const juce::String& id) const;
+    /** A reference track's envelope as read (referenceaudio::kPeaksPerSecond
+     *  a second); empty until it is. */
+    const std::vector<float>& peaksOf(const juce::String& id) const;
     bool isReading() const;
 
     /** A track's status changed, or a track came or went: show it. Not told
@@ -140,6 +148,7 @@ private:
         juce::File file;       // what the engine holds, or what could not be read
         bool missingTold = false;
         double rms = 0.0;
+        std::vector<float> peaks; // referenceaudio::Loaded::peaks
     };
 
     struct Lead

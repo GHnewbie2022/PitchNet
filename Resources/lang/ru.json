@@ -415,6 +415,7 @@
   "dialog.backing_unreadable": "Не удалось прочитать этот аудиофайл.",
   "export.track": "Дорожка",
   "export.range": "Диапазон",
+  "lane.accompaniment": "Аккомп.",
   "export.range_whole": "Весь проект",
   "export.range_locators": "Между локаторами",
   "export.track_voice": "Голос",
