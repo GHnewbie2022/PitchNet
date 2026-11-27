@@ -46,6 +46,8 @@
   "command.relink_recording.desp": "Использовать другой аудиофайл как запись этого проекта",
   "command.select_all": "Выделить всё",
   "command.select_all.desp": "Выделить все ноты",
+  "command.locators_to_clip": "Локаторы по выбранному клипу",
+  "command.locators_to_clip.desp": "Ставит левый и правый локаторы по краям выбранного клипа",
   "command.settings": "Настройки",
   "command.settings.desp": "Открыть окно настроек",
   "command.show_base_pitch": "Показать базовую высоту",

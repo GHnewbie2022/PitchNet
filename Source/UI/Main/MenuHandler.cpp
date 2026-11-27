@@ -81,6 +81,7 @@ juce::PopupMenu MenuHandler::getMenuForIndex(int menuIndex, const juce::String& 
                 menu.addCommandItem(commandManager, CommandIDs::redo);
                 menu.addSeparator();
                 menu.addCommandItem(commandManager, CommandIDs::selectAll);
+                menu.addCommandItem(commandManager, CommandIDs::locatorsToClip);
                 menu.addSeparator();
                 menu.addCommandItem(commandManager, CommandIDs::fourierFilter);
                 menu.addSeparator();

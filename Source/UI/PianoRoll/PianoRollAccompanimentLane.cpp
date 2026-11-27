@@ -133,6 +133,8 @@ bool PianoRollComponent::laneMouseDown(const juce::MouseEvent &e)
   {
     laneClipSelected = on;
     repaint(0, loopStripBottom, getWidth(), CoordinateMapper::laneHeight);
+    if (onLaneClipSelectionChanged)
+      onLaneClipSelectionChanged();
   }
   grabKeyboardFocus(); // for P
   return true; // the lane takes the click either way

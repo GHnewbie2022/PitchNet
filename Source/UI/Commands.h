@@ -27,6 +27,7 @@ namespace CommandIDs
         undo                = 0x2010,
         redo                = 0x2011,
         selectAll           = 0x2012,
+        locatorsToClip      = 0x2013, // the standalone: the locators to the accompaniment's clip (P)
         
         // View Menu Commands (0x2020-0x202F)
         showDeltaPitch      = 0x2020,

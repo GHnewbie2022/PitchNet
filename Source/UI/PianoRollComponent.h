@@ -207,6 +207,7 @@ public:
   static constexpr double kLanePeaksPerSecond = 200.0;
   void setLaneClip(std::optional<LaneClip> clip);
   bool isLaneClipSelected() const { return laneClipSelected; }
+  std::function<void()> onLaneClipSelectionChanged; // the Edit menu's item follows
   /** P: the locators at the selected clip's two ends; false with none selected. */
   bool locatorsToLaneClip();
   juce::Rectangle<int> laneClipBounds() const; // empty with none

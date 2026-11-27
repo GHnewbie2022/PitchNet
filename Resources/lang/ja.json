@@ -44,6 +44,8 @@
   "command.relink_recording.desp": "別のオーディオファイルをこのプロジェクトの録音として使用",
   "command.select_all": "すべて選択",
   "command.select_all.desp": "すべてのノートを選択",
+  "command.locators_to_clip": "ロケーターを選択したクリップに",
+  "command.locators_to_clip.desp": "左右ロケーターを選択した伴奏クリップの両端に移動",
   "command.settings": "設定",
   "command.settings.desp": "設定ダイアログを表示",
   "command.show_base_pitch": "基準ピッチを表示",

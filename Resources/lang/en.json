@@ -46,6 +46,8 @@
   "command.relink_recording.desp": "Use another audio file as this project's recording",
   "command.select_all": "Select All",
   "command.select_all.desp": "Select all notes",
+  "command.locators_to_clip": "Locators to Selected Clip",
+  "command.locators_to_clip.desp": "Puts the left and right locators at the selected clip's ends",
   "command.settings": "Settings",
   "command.settings.desp": "Show settings dialog",
   "command.show_base_pitch": "Show Base Pitch",

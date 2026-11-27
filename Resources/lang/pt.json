@@ -46,6 +46,8 @@
   "command.relink_recording.desp": "Usar outro arquivo de áudio como gravação deste projeto",
   "command.select_all": "Selecionar tudo",
   "command.select_all.desp": "Selecionar todas as notas",
+  "command.locators_to_clip": "Localizadores no clipe selecionado",
+  "command.locators_to_clip.desp": "Coloca os localizadores nas pontas do clipe selecionado",
   "command.settings": "Configurações",
   "command.settings.desp": "Mostrar a janela de configurações",
   "command.show_base_pitch": "Mostrar afinação base",

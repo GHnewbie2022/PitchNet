@@ -647,6 +647,10 @@ MainComponent::MainComponent(bool enableAudioDevice)
   {
     // The accompaniment's lane under the ruler (the plug-in has none).
     CoordinateMapper::setLaneHeight(kAccompanimentLaneHeight);
+    pianoRoll.onLaneClipSelectionChanged = [this] {
+      if (commandManager)
+        commandManager->commandStatusChanged();
+    };
     // Each lead has its own history (LeadTracks); the canvas edits the
     // first lead's to begin with.
     if (session.firstEditable() == nullptr)
@@ -4511,6 +4515,7 @@ void MainComponent::getAllCommands(juce::Array<juce::CommandID> &commands)
       CommandIDs::undo,
       CommandIDs::redo,
       CommandIDs::selectAll,
+      CommandIDs::locatorsToClip,
 
       // View commands
       CommandIDs::showSettings,
@@ -4632,6 +4637,13 @@ void MainComponent::getCommandInfo(juce::CommandID commandID,
     result.setInfo(TR("command.select_all"), TR("command.select_all.desp"), TR("menu.edit"), 0);
     result.addDefaultKeypress('a', primaryModifier);
     result.setActive(project != nullptr);
+    break;
+  case CommandIDs::locatorsToClip:
+    // P, wherever the keyboard focus is (Cubase's); the plug-in has no lane.
+    result.setInfo(TR("command.locators_to_clip"), TR("command.locators_to_clip.desp"), TR("menu.edit"), 0);
+    if (!isPluginMode())
+      result.addDefaultKeypress('p', juce::ModifierKeys::noModifiers);
+    result.setActive(!isPluginMode() && pianoRoll.isLaneClipSelected());
     break;
 
   // View commands
@@ -4875,6 +4887,9 @@ bool MainComponent::perform(const ApplicationCommandTarget::InvocationInfo &info
     this->redo();
     return true;
 
+  case CommandIDs::locatorsToClip:
+    pianoRoll.locatorsToLaneClip();
+    return true;
   case CommandIDs::selectAll:
     if (auto *project = getProject())
     {

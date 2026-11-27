@@ -44,6 +44,8 @@
   "command.relink_recording.desp": "改用另一個音訊檔當作這個專案的錄音",
   "command.select_all": "全選",
   "command.select_all.desp": "選取所有音符",
+  "command.locators_to_clip": "定位點設在選取的伴奏片段",
+  "command.locators_to_clip.desp": "把左右定位點移到選取的伴奏片段頭尾",
   "command.settings": "設定",
   "command.settings.desp": "顯示設定對話框",
   "command.show_base_pitch": "顯示基準音高",
