@@ -110,7 +110,8 @@ public:
     juce::Justification justification = juce::Justification::centredLeft;
 };
 
-/** A way to choose: its name, and a line or two of what it does. One not
+/** A way to choose: its name, and a line or two of what it does (or its
+ *  name alone, in the middle). One not
  *  on offer yet is drawn with a dashed edge and cannot be pressed. */
 class ChoiceCard : public juce::Button
 {
@@ -146,6 +147,11 @@ public:
         auto text = getLocalBounds().reduced(16, 14);
         g.setColour(isEnabled() ? kText : APP_COLOR_TEXT_MUTED);
         g.setFont(AppFont::getBoldFont(16.0f));
+        if (detail.isEmpty()) // a name alone, in the middle
+        {
+            g.drawText(title, text, juce::Justification::centred, true);
+            return;
+        }
         g.drawText(title, text.removeFromTop(24), juce::Justification::centredLeft, true);
         text.removeFromTop(4);
         g.setColour(APP_COLOR_TEXT_MUTED);

@@ -8,7 +8,7 @@ namespace
 constexpr int kWidth = 620;
 constexpr int kPad = 24;
 constexpr int kTitleHeight = 30;
-constexpr int kCardsHeight = 104;
+constexpr int kCardsHeight = 64;
 constexpr int kGap = 12;
 constexpr int kScaleChoiceWidth = 156, kScaleChoiceHeight = 24;
 // The panel of recent files.
@@ -179,8 +179,10 @@ WelcomeOverlay::WelcomeOverlay()
 
 void WelcomeOverlay::refreshLocalisedText()
 {
-    freeModeCard.setTexts(TR("welcome.free"), TR("welcome.free_detail"));
-    guidedCard.setTexts(TR("welcome.wizard"), TR("welcome.wizard_detail"));
+    // Names alone: the lines of what each does said nothing the name does
+    // not (the user, 2026-11-27).
+    freeModeCard.setTexts(TR("welcome.free"), {});
+    guidedCard.setTexts(TR("welcome.wizard"), {});
     openFileButton.setButtonText(TR("welcome.open_other"));
     clearRecentButton.setButtonText(TR("welcome.clear_recent"));
     repaint();
