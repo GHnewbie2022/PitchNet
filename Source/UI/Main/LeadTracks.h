@@ -202,6 +202,10 @@ public:
      *  canvas (its loop range), given to every lead put aside. Whether the
      *  session's changed. */
     bool syncLocatorsFromCanvas();
+    /** The locators cleared (the right one typed at 0): none and no cycle,
+     *  the session's and every lead's, as a new project's. Whether anything
+     *  changed. */
+    bool clearLocators();
 
     /** The canvas's Project is about to be replaced whole: nothing follows
      *  the song's key until the new one has met it (shownProjectReplaced). */

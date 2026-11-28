@@ -342,6 +342,27 @@ bool LeadTracks::syncLocatorsFromCanvas()
     return true;
 }
 
+bool LeadTracks::clearLocators()
+{
+    bool changedAny = session.getLocators() != SongLocators{};
+    session.setLocators({});
+    const auto clear = [&changedAny](Project& project)
+    {
+        const auto& loop = project.getLoopRange();
+        if (loop.startSeconds == 0.0 && loop.endSeconds == 0.0 && !loop.enabled)
+            return;
+        project.setLoopRange(0.0, 0.0);
+        project.setLoopEnabled(false);
+        changedAny = true;
+    };
+    if (auto* shown = canvas.shown())
+        clear(*shown);
+    for (auto& [id, aside] : entries)
+        if (aside.project != nullptr)
+            clear(*aside.project);
+    return changedAny;
+}
+
 bool LeadTracks::activate(const juce::String& id)
 {
     if (!isLead(id) || id == active)

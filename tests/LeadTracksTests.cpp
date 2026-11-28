@@ -430,6 +430,18 @@ void locatorsShared()
     Session read;
     CHECK(SessionSerializer::fromJson(read, SessionSerializer::toJson(rig.session, {}), {}));
     CHECK(read.getLocators() == song);
+
+    // Cleared (the right one typed at 0, the user, 2026-11-28): the song's
+    // and every lead's, the cycle off; switching leads brings none back.
+    CHECK(rig.leads.clearLocators());
+    CHECK(!rig.session.getLocators().set && rig.session.getLocators() == SongLocators{});
+    for (const auto* loop : {&rig.canvas.project->getLoopRange(), &rig.leads.projectOf(rig.a)->getLoopRange()})
+        CHECK(loop->startSeconds == 0.0 && loop->endSeconds == 0.0 && !loop->enabled);
+    CHECK(!rig.leads.clearLocators()); // nothing left to clear
+    rig.leads.activate(rig.a);
+    CHECK(rig.canvas.project->getLoopRange().endSeconds == 0.0 && !rig.session.getLocators().set);
+    CHECK(SessionSerializer::fromJson(read, SessionSerializer::toJson(rig.session, {}), {}));
+    CHECK(!read.getLocators().set);
 }
 
 // 17. The leads put aside are heard through everything the window does

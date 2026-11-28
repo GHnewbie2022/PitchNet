@@ -31,8 +31,9 @@ namespace locators
  * One locator typed (the toolbar, double-clicked): the left and right it
  * makes of `start`, `end` (`set` false: none yet). Never past the other, a
  * `minimum` short of it, as when a triangle is dragged; with none set yet,
- * the other goes `span` seconds away. None: the right one typed before
- * `minimum`.
+ * the other goes `span` seconds away. The right one typed before `minimum`
+ * (at 0): both at 0 - the locators cleared, as a new project has none (the
+ * user, 2026-11-28: R could not be put back to 0).
  */
 inline std::optional<std::pair<double, double>> typed(double start, double end, bool set, bool right,
                                                       double seconds, double minimum, double span = 4.0)
@@ -41,7 +42,7 @@ inline std::optional<std::pair<double, double>> typed(double start, double end, 
     if (right)
     {
         if (seconds < minimum)
-            return std::nullopt;
+            return std::make_pair(0.0, 0.0);
         return std::make_pair(set ? std::max(0.0, std::min(start, seconds - minimum)) : std::max(0.0, seconds - span),
                               seconds);
     }

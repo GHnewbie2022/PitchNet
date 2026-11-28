@@ -291,7 +291,14 @@ void typedOnTheToolbar()
   CHECK(made && made->first == 10.0 && made->second == 14.0);
   made = locators::typed(0.0, 0.0, false, true, 2.0, frame);
   CHECK(made && made->first == 0.0 && made->second == 2.0);
-  CHECK(!locators::typed(30.0, 45.5, true, true, 0.0, frame));
+  // The right one at 0 (or before a frame): cleared, both at 0 (the user,
+  // 2026-11-28: R could not be put back to 0).
+  made = locators::typed(30.0, 45.5, true, true, 0.0, frame);
+  CHECK(made && made->first == 0.0 && made->second == 0.0);
+  made = locators::typed(0.0, 1.0, true, true, frame * 0.5, frame);
+  CHECK(made && made->first == 0.0 && made->second == 0.0);
+  made = locators::typed(0.0, 0.0, false, true, 0.0, frame);
+  CHECK(made && made->first == 0.0 && made->second == 0.0);
   made = locators::typed(30.0, 45.5, true, false, -3.0, frame);
   CHECK(made && made->first == 0.0);
 

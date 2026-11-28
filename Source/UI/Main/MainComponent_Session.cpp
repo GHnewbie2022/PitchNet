@@ -694,11 +694,16 @@ void MainComponent::setLocatorTyped(bool right, double seconds) {
                                     seconds, static_cast<double>(HOP_SIZE) / SAMPLE_RATE);
   if (!made)
     return;
-  project->setLoopRange(made->first, made->second);
-  project->setLoopEnabled(loop.enabled); // the cycle as it was
+  if (made->second <= made->first) {
+    // The right one at 0: cleared, every lead's and the song's.
+    leadTracks.clearLocators();
+  } else {
+    project->setLoopRange(made->first, made->second);
+    project->setLoopEnabled(loop.enabled); // the cycle as it was
+    leadTracks.syncLocatorsFromCanvas();
+  }
   if (pianoRoll.onLoopRangeChanged)
     pianoRoll.onLoopRangeChanged(project->getLoopRange());
-  leadTracks.syncLocatorsFromCanvas();
   refreshToolbarLocators();
 }
 
