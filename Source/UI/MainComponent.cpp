@@ -739,6 +739,13 @@ MainComponent::MainComponent(bool enableAudioDevice)
       settingsManager->saveConfig();
       applyNoteColouring();
     };
+    // ... and on the toolbar, left of the key (the user, 2026-11-28).
+    toolbar.setNoteColourShown(true);
+    toolbar.onNoteColourChosen = [this](int mode) {
+      settingsManager->setNoteColouring(mode);
+      settingsManager->saveConfig();
+      applyNoteColouring();
+    };
   }
   settingsManager->setVocoder(editorController ? editorController->getVocoder()
                                                : nullptr);

@@ -46,6 +46,12 @@ ToolbarComponent::ToolbarComponent()
     addAndMakeVisible(warpModeButton);
     addAndMakeVisible(followButton);
     addAndMakeVisible(scaleSelectionButton);
+    addChildComponent(noteColourButton);
+    noteColourButton.onChosen = [this](int mode)
+    {
+        if (onNoteColourChosen)
+            onNoteColourChosen(mode);
+    };
     addAndMakeVisible(quantizeButton);
     addAndMakeVisible(auditionButton);
     addAndMakeVisible(undoButton);
@@ -376,6 +382,13 @@ void ToolbarComponent::resized()
         quantizeButton.getX() - scaleQuantizeGap - scaleButtonWidth,
         capsuleY + (capsuleH - 26) / 2,
         scaleButtonWidth, 26);
+    if (noteColourShown)
+    {
+        const int noteColourWidth = noteColourButton.getPreferredWidth();
+        noteColourButton.setBounds(scaleSelectionButton.getX() - 8 - noteColourWidth, scaleSelectionButton.getY(),
+                                   noteColourWidth, 26);
+    }
+    noteColourButton.setVisible(noteColourShown);
 
     // Keep the edit tools centered in the toolbar.
     const int editToolGap = 6;
@@ -502,7 +515,7 @@ void ToolbarComponent::resized()
     {
         constexpr int locatorWidth = 92, tagWidth = 12;
         const int locatorLeft = afterLocators;
-        const bool locatorsFit = locatorsShown && locatorLeft + locatorWidth <= scaleSelectionButton.getX() - 12;
+        const bool locatorsFit = locatorsShown && locatorLeft + locatorWidth <= freeRight() - 12;
         const int half = transportCapsuleH / 2;
         for (const bool rightOne : {false, true})
         {
@@ -521,7 +534,7 @@ void ToolbarComponent::resized()
     // The open project's file name, between the edit tools and the scale.
     {
         const int left = afterLocators;
-        const int right = scaleSelectionButton.getX() - 12;
+        const int right = freeRight() - 12;
         const int width = std::max(0, right - left);
         const bool showName = documentFile != juce::File{} && width >= 60;
         const bool showSource = showName && sourceFile != juce::File{};
@@ -881,6 +894,24 @@ void ToolbarComponent::setProgress(float progress)
 void ToolbarComponent::setStatusMessage(const juce::String &message)
 {
     juce::ignoreUnused(message);
+}
+
+int ToolbarComponent::freeRight() const
+{
+    return noteColourShown ? noteColourButton.getX() : scaleSelectionButton.getX();
+}
+
+void ToolbarComponent::setNoteColourShown(bool shown)
+{
+    if (noteColourShown == shown)
+        return;
+    noteColourShown = shown;
+    resized();
+}
+
+void ToolbarComponent::setNoteColour(int mode, juce::Colour trackColour)
+{
+    noteColourButton.setMode(mode, trackColour);
 }
 
 void ToolbarComponent::setLocatorsShown(bool shown)

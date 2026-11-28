@@ -4,6 +4,7 @@
 // The real PianoRollComponent and the mouse calls the App gets.
 #include "../Source/UI/PianoRollComponent.h"
 #include "../Source/UI/Main/MenuHandler.h"
+#include "../Source/UI/ToolbarComponent.h"
 #include "../Source/UI/PianoRoll/PianoRollInteractionContext.h"
 #include "../Source/Undo/KeyFlagEdits.h"
 #include "../Source/Undo/PitchUndoManager.h"
@@ -267,6 +268,41 @@ void theViewMenu()
   CHECK(chosen == std::vector<int>{2});
   menus.setPluginMode(true);
   CHECK(!menus.getMenuBarNames().contains(TR("menu.view")));
+
+  // ... and on the toolbar, left of the key (the user, 2026-11-28: the View
+  // menu was not found): hidden until shown (the plug-in's toolbar as it was).
+  ToolbarComponent toolbar;
+  toolbar.setSize(1400, 60);
+  toolbar.setLocatorsShown(true);
+  auto &button = toolbar.noteColourControl();
+  CHECK(!button.isVisible());
+  toolbar.setNoteColourShown(true);
+  toolbar.setNoteColour(1, juce::Colour(0xFF7FA7C9u));
+  const auto key = toolbar.scaleControl().getBounds();
+  CHECK(button.isVisible() && button.getRight() < key.getX() && button.getY() == key.getY() &&
+        button.getHeight() == key.getHeight() && button.getWidth() >= button.getPreferredWidth());
+  // The locators clear of it at any width (hidden when there is no room).
+  for (int width = 800; width <= 1400; width += 20)
+  {
+    toolbar.setSize(width, 60);
+    CHECK(!toolbar.locatorLabel(true).isVisible() || toolbar.locatorLabel(true).getRight() < button.getX());
+  }
+  toolbar.setSize(1400, 60);
+  CHECK(toolbar.locatorLabel(true).isVisible());
+  CHECK(button.getButtonText() == TR("menu.note_colour") && button.getTooltip().contains(TR("menu.note_colour_track")));
+  // Pressed: the three, the one in use ticked; one chosen is said.
+  std::vector<std::pair<int, juce::String>> listed;
+  const auto list = button.menu();
+  for (juce::PopupMenu::MenuItemIterator it(list); it.next();)
+    listed.push_back({it.getItem().itemID, it.getItem().text});
+  CHECK(listed.size() == 3 && listed[0].second == TR("menu.note_colour_accuracy") &&
+        listed[2].second == TR("menu.note_colour_key"));
+  std::vector<int> said;
+  toolbar.onNoteColourChosen = [&said](int mode) { said.push_back(mode); };
+  button.choose(0); // dismissed
+  CHECK(said.empty() && button.getMode() == 1);
+  button.choose(NoteColourControl::kFirstItem + 2);
+  CHECK(said == std::vector<int>{2} && button.getMode() == 2);
 }
 } // namespace
 

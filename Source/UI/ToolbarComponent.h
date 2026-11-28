@@ -6,6 +6,7 @@
 #include "../Utils/UI/Theme.h"
 #include "Buttons.h"
 #include "ScaleSelectionControl.h"
+#include "NoteColourControl.h"
 #include <optional>
 
 // Forward declaration - EditMode is defined in PianoRollComponent.h
@@ -90,6 +91,13 @@ public:
     // 2026-11-27, as Cubase's transport shows them): each double-clicked to
     // type a time. `set` false: none yet (shown dim).
     void setLocatorsShown(bool shown);
+    // How notes are coloured, left of the key (the standalone; the user,
+    // 2026-11-28): NoteColourControl. Hidden until shown (the plug-in).
+    void setNoteColourShown(bool shown);
+    void setNoteColour(int mode, juce::Colour trackColour);
+    std::function<void(int mode)> onNoteColourChosen;
+    NoteColourControl& noteColourControl() { return noteColourButton; }
+    ScaleSelectionControl& scaleControl() { return scaleSelectionButton; }
     void setLocators(double leftSeconds, double rightSeconds, bool set);
     std::function<void(bool right, double seconds)> onLocatorEntered;
     juce::Label& locatorLabel(bool right) { return right ? rightLocatorLabel : leftLocatorLabel; }
@@ -190,6 +198,9 @@ private:
     ToggleButton warpModeButton;
     ToggleButton followButton;
     ScaleSelectionControl scaleSelectionButton;
+    NoteColourControl noteColourButton;
+    bool noteColourShown = false;
+    int freeRight() const; // where what is left of the key (and the note colour) must end
     Button quantizeButton;
     ToggleButton auditionButton;
     Button undoButton;

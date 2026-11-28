@@ -3994,8 +3994,18 @@ int main(int argc, char **argv)
   // it, its recording (the standalone; neither file is read).
   if (argc >= 6 && juce::String::fromUTF8(argv[3]) == "--toolbar-shot")
   {
+    Localization::loadFromSettings();
+    if (const char *language = std::getenv("PITCHNET_LANG"))
+      Localization::getInstance().setLanguage(language);
     ToolbarComponent toolbar;
     toolbar.setSize(juce::String::fromUTF8(argv[4]).getIntValue(), 60);
+    // The standalone's: the locators and the note colour beside the key.
+    toolbar.setLocatorsShown(true);
+    toolbar.setNoteColourShown(true);
+    toolbar.setNoteColour(std::getenv("PITCHNET_NOTE_COLOURING") != nullptr
+                              ? juce::String(std::getenv("PITCHNET_NOTE_COLOURING")).getIntValue()
+                              : 0,
+                          juce::Colour(0xFF7FA7C9u));
     toolbar.setDocumentName(juce::File(juce::String::fromUTF8(argv[5])));
     if (argc >= 7)
       toolbar.setSourceFile(juce::File(juce::String::fromUTF8(argv[6])));

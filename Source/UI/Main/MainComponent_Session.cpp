@@ -735,8 +735,9 @@ void MainComponent::applyNoteColouring() {
   if (isPluginMode() || settingsManager == nullptr)
     return;
   const auto *lead = session.find(leadTracks.activeId());
-  pianoRoll.setNoteColouring(static_cast<NoteRenderer::Colouring>(settingsManager->getNoteColouring()),
-                             MixerPanel::colourFor(lead != nullptr ? lead->colour : 1));
+  const auto colour = MixerPanel::colourFor(lead != nullptr ? lead->colour : 1);
+  pianoRoll.setNoteColouring(static_cast<NoteRenderer::Colouring>(settingsManager->getNoteColouring()), colour);
+  toolbar.setNoteColour(settingsManager->getNoteColouring(), colour);
 }
 
 void MainComponent::refreshMixerPanel() {
