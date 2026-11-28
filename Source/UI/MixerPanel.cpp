@@ -128,10 +128,13 @@ private:
 };
 
 /** A row's level: moved with the left button only (the user, 2026-11-28);
- *  a right press (or Ctrl+click) is the row's, its menu. */
+ *  a right press (or Ctrl+click) is the row's, its menu. No wheel either: a
+ *  wheel over it scrolls the list (it moved levels by chance). */
 class LevelFader final : public MacroSlider
 {
 public:
+    LevelFader() { setScrollWheelEnabled(false); }
+
     void mouseDown(const juce::MouseEvent& e) override
     {
         ignoring = e.mods.isPopupMenu() || !e.mods.isLeftButtonDown();
@@ -461,12 +464,16 @@ public:
 
         // The second line: the level beside the fader, or what is the matter with the file.
         auto second = juce::Rectangle<int>(kInsetX, kLineTwoY, getWidth() - kInsetX - kPadRight, kLineTwoHeight);
-        if (row.status == Status::ready && !typingLevel)
+        if (row.status == Status::ready)
         {
-            g.setFont(AppFont::getFont(13.5f));
-            g.setColour(APP_COLOR_TEXT_MUTED);
-            g.drawText(levelText(row.gainDb), second.removeFromRight(kLevelWidth), juce::Justification::centredRight,
-                       false);
+            // While it is typed over, the editor is where the number was.
+            if (!typingLevel)
+            {
+                g.setFont(AppFont::getFont(13.5f));
+                g.setColour(APP_COLOR_TEXT_MUTED);
+                g.drawText(levelText(row.gainDb), second.removeFromRight(kLevelWidth),
+                           juce::Justification::centredRight, false);
+            }
         }
         else
         {

@@ -1338,6 +1338,7 @@ ol.timeline p b { color: var(--fg); font-weight: 600; }
           </ol>
           小精靈卡片最高 550 → 584（多了開關那一行，仍顯示 7 行）；視窗縮放時的卡片尺寸原本寫死 660×528，改成跟開啟時同一個常數。測試：<code>SessionTests</code>、<code>MixerPanelTests</code>、<code>LocatorTests</code>、<code>PinnedLeadTests</code>、<code>SessionSaveTests</code>、<code>DropSortTests</code>、<code>WizardModelTests</code>、<code>WizardOverlayTests</code> 加對應檢查；變異 11 個都被抓到並已還原。62 個測試目標通過；外掛目標編譯通過；合成回歸 6 個 SAME。螢幕鎖定，App 內實測未做，改用 WarpRender 截圖確認清單、色盤、伴奏列與三種音符顏色。</dd></div>
         <div><dt>欄位不吃滾輪、音量可輸入（2026-11-28）</dt><dd>使用者：速度、A4 基準、亮度被滾輪亂改；亮度要 Cmd+左鍵回到預設；音量條不要吃右鍵、數字要能輸入。改成：<code>ParameterPanel::setStandaloneControls</code>（預設關，獨立版開）打開時這 3 個不吃滾輪（滾輪交給面板捲動），亮度 Cmd+點回到 100 %（外掛照舊：吃滾輪、Alt+點回到 100 %，雙擊兩邊都可以）。軌道清單的音量條只吃左鍵，右鍵（或 Ctrl+點）交給卡片、跳出卡片的選單；點右邊的數字變成輸入框，可打 -3.5、-3.5 dB、+2、-inf，限制在 -60～+12、取到 0.1 dB，Enter 或點別處確定、Esc 取消，不是數字就不變。使用者問的「音符顏色在哪設定」：螢幕最上方選單列「檢視 → 音符顏色」；「右鍵沒有設為伴奏」：只有參考軌（含伴奏）的右鍵選單有，主唱軌不能當伴奏。<code>UiScaleTests</code>、<code>MixerPanelTests</code>、<code>PinnedLeadTests</code>（檢視選單）加檢查；變異 5 個都被抓到並已還原。62 個測試目標通過、外掛目標編譯通過。</dd></div>
+        <div><dt>音量條不吃滾輪、輸入時不顯示「載入中」（2026-11-28）</dt><dd>使用者：音量條被滾輪亂改；輸入數字時左邊破圖出現「載入中…」。根因：畫第二行時把「輸入中」併進「已就緒」的條件，輸入中就落到「不是就緒」那一支，畫出載入中的字。改成就緒時只在沒輸入時畫數字。音量條不吃滾輪（滾輪交給清單捲動）。<code>MixerPanelTests</code> 加滾輪不改音量、輸入中整列除了輸入框以外一個像素都不變；變異 2 個都被抓到並已還原。62 個測試目標通過、外掛目標編譯通過。</dd></div>
       </dl>
       <h3>多條主唱軌：分階段（每個階段做完停下來給使用者看）</h3>
       <ol class="steps">

@@ -583,11 +583,39 @@ void theLevelByHand()
     CHECK(fader->getValue() != before && !levels.empty() && levels.back().first == "a");
     levels.clear();
 
-    // The number pressed: typed over, Return keeps it.
+    // No wheel (the user, 2026-11-28: it moved levels by chance).
+    {
+        const double moved = fader->getValue();
+        fader->setValue(-6.0, juce::dontSendNotification); // room both ways
+        const double was = fader->getValue();
+        const auto at = fader->getLocalBounds().getCentre().toFloat();
+        const auto when = juce::Time::getCurrentTime() + juce::RelativeTime::seconds(1.0);
+        fader->mouseWheelMove(juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), at,
+                                               juce::ModifierKeys(), 1.0f, 0, 0, 0, 0, fader, fader, when, at, when,
+                                               0, false),
+                              juce::MouseWheelDetails{0.0f, 0.5f, false, false, false});
+        CHECK(fader->getValue() == was && levels.empty());
+        fader->setValue(moved, juce::dontSendNotification);
+    }
+
+    // The number pressed: typed over, Return keeps it. Nothing else of the
+    // row drawn differently meanwhile (it said "Loading…" under the fader).
     auto* backing = panel.rowComponent("a");
     const auto number = panel.levelBounds("a");
     CHECK(!number.isEmpty() && !number.intersects(fader->getBounds()));
+    const auto picture = [&] { return backing->createComponentSnapshot(backing->getLocalBounds(), true, 1.0f); };
+    const auto idle = picture();
     click(*backing, number.getCentre());
+    {
+        const auto typed = picture();
+        const auto editorArea = panel.levelEditor("a")->getBounds().expanded(2);
+        int differing = 0;
+        for (int y = 0; y < idle.getHeight(); ++y)
+            for (int x = 0; x < idle.getWidth(); ++x)
+                if (!editorArea.contains(x, y) && idle.getPixelAt(x, y) != typed.getPixelAt(x, y))
+                    ++differing;
+        CHECK(differing == 0);
+    }
     auto* typing = panel.levelEditor("a");
     CHECK(typing != nullptr && typing->isVisible() && typing->getText() == juce::String(static_cast<float>(fader->getValue()), 1));
     typing->setText("-3.2");
