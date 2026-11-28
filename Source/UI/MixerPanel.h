@@ -7,6 +7,7 @@
 
 #include <functional>
 #include <memory>
+#include <optional>
 #include <vector>
 
 /**
@@ -140,6 +141,14 @@ public:
 
     /** "-6.0 dB", or "-∞ dB" at the fader's bottom. */
     static juce::String levelText(float dB);
+    /** A level typed over the number (the user, 2026-11-28): "-3.5",
+     *  "-3.5 dB", "+2", "-inf"; held to the fader's range, to 0.1 dB. None:
+     *  not a number (nothing changes). */
+    static std::optional<float> typedLevel(const juce::String& text);
+    /** The level's number on a row (in the row's space; empty when it has
+     *  none to type over), and its editor while typed in (else null). */
+    juce::Rectangle<int> levelBounds(const juce::String& id) const;
+    juce::TextEditor* levelEditor(const juce::String& id);
     static juce::Colour colourFor(int colour);
     /** The name a row shows: its own, or "Track N" by its place (from 1). */
     static juce::String shownName(const Row& row, int place);

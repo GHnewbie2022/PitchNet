@@ -541,6 +541,74 @@ void coloursAndTheAccompaniment()
     click(*panel.colourStrip("empty"), {5, 30});
     CHECK(shown != nullptr);
 }
+
+// 7. A row's level (the user, 2026-11-28): the fader moves with the left
+// button only - a right press is the row's menu - and its number pressed
+// takes a typed level: held to the range, to 0.1 dB; what is no number
+// changes nothing; Escape keeps it.
+void theLevelByHand()
+{
+    CHECK(MixerPanel::typedLevel("-3.25") == -3.3f || MixerPanel::typedLevel("-3.25") == -3.2f);
+    CHECK(MixerPanel::typedLevel(" -3.5 dB ") == -3.5f && MixerPanel::typedLevel("+2") == 2.0f);
+    CHECK(MixerPanel::typedLevel("20") == 12.0f && MixerPanel::typedLevel("-90") == -60.0f);
+    CHECK(MixerPanel::typedLevel("-inf") == -60.0f && MixerPanel::typedLevel("-1,5") == -1.5f);
+    CHECK(!MixerPanel::typedLevel("abc").has_value() && !MixerPanel::typedLevel("").has_value() &&
+          !MixerPanel::typedLevel("-").has_value());
+
+    MixerPanel panel;
+    panel.setSize(210, 600);
+    std::vector<std::pair<juce::String, float>> levels;
+    panel.onGainChanged = [&](const juce::String& id, float dB) { levels.push_back({id, dB}); };
+    int selected = 0;
+    panel.onSelect = [&](const juce::String&) { ++selected; };
+    MixerPanel::State state;
+    state.rows = {row("v", "voice", true), row("a", "backing")};
+    panel.setState(state);
+
+    // A right press on the fader: not moved, the row's (selected, its menu).
+    auto* fader = panel.fader("a");
+    CHECK(fader != nullptr);
+    const double before = fader->getValue();
+    const juce::Point<int> nearEnd(fader->getWidth() - 4, fader->getHeight() / 2);
+    fader->mouseDown(mouse(*fader, nearEnd, 1, juce::ModifierKeys::rightButtonModifier));
+    fader->mouseDrag(mouse(*fader, nearEnd.translated(-40, 0), 1, juce::ModifierKeys::rightButtonModifier));
+    fader->mouseUp(mouse(*fader, nearEnd.translated(-40, 0), 1, juce::ModifierKeys::rightButtonModifier));
+    CHECK(fader->getValue() == before && levels.empty() && selected == 1);
+    pump();
+    juce::PopupMenu::dismissAllActiveMenus();
+    pump();
+    // The left button moves it.
+    fader->mouseDown(mouse(*fader, nearEnd));
+    fader->mouseUp(mouse(*fader, nearEnd));
+    CHECK(fader->getValue() != before && !levels.empty() && levels.back().first == "a");
+    levels.clear();
+
+    // The number pressed: typed over, Return keeps it.
+    auto* backing = panel.rowComponent("a");
+    const auto number = panel.levelBounds("a");
+    CHECK(!number.isEmpty() && !number.intersects(fader->getBounds()));
+    click(*backing, number.getCentre());
+    auto* typing = panel.levelEditor("a");
+    CHECK(typing != nullptr && typing->isVisible() && typing->getText() == juce::String(static_cast<float>(fader->getValue()), 1));
+    typing->setText("-3.2");
+    typing->onReturnKey();
+    CHECK(panel.levelEditor("a") == nullptr && levels.size() == 1 && levels[0].first == "a" &&
+          std::abs(levels[0].second + 3.2f) < 1.0e-5f);
+    // Not a number, or Escape: nothing.
+    click(*backing, number.getCentre());
+    panel.levelEditor("a")->setText("loud");
+    panel.levelEditor("a")->onReturnKey();
+    click(*backing, number.getCentre());
+    panel.levelEditor("a")->setText("-9");
+    panel.levelEditor("a")->onEscapeKey();
+    CHECK(levels.size() == 1 && panel.levelEditor("a") == nullptr);
+    // A row with no file has no number to type over.
+    auto empty = row("e", "", true);
+    empty.hasContent = false;
+    state.rows.push_back(empty);
+    panel.setState(state);
+    CHECK(panel.levelBounds("e").isEmpty());
+}
 } // namespace
 
 int main()
@@ -552,6 +620,7 @@ int main()
     filesDropped();
     severalLeads();
     coloursAndTheAccompaniment();
+    theLevelByHand();
     std::printf("MixerPanelTests: all passed\n");
     return 0;
 }

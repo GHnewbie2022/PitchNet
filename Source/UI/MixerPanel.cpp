@@ -127,6 +127,40 @@ private:
     float alpha = 1.0f;
 };
 
+/** A row's level: moved with the left button only (the user, 2026-11-28);
+ *  a right press (or Ctrl+click) is the row's, its menu. */
+class LevelFader final : public MacroSlider
+{
+public:
+    void mouseDown(const juce::MouseEvent& e) override
+    {
+        ignoring = e.mods.isPopupMenu() || !e.mods.isLeftButtonDown();
+        if (!ignoring)
+            MacroSlider::mouseDown(e);
+        else if (getParentComponent() != nullptr)
+            getParentComponent()->mouseDown(e.getEventRelativeTo(getParentComponent()));
+    }
+    void mouseDrag(const juce::MouseEvent& e) override
+    {
+        if (!ignoring)
+            MacroSlider::mouseDrag(e);
+    }
+    void mouseUp(const juce::MouseEvent& e) override
+    {
+        if (!ignoring)
+            MacroSlider::mouseUp(e);
+        ignoring = false;
+    }
+    void mouseDoubleClick(const juce::MouseEvent& e) override
+    {
+        if (!ignoring && !e.mods.isPopupMenu())
+            MacroSlider::mouseDoubleClick(e);
+    }
+
+private:
+    bool ignoring = false;
+};
+
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -259,10 +293,22 @@ public:
         editor.onReturnKey = [this] { endRename(true); };
         editor.onEscapeKey = [this] { endRename(false); };
         editor.onFocusLost = [this] { endRename(true); };
+        // The level typed (the user, 2026-11-28): its number pressed.
+        levelEditor.setFont(AppFont::getFont(13.5f));
+        levelEditor.setJustification(juce::Justification::centredRight);
+        levelEditor.setColour(juce::TextEditor::backgroundColourId, juce::Colour(0xFF1E1E1Eu));
+        levelEditor.setColour(juce::TextEditor::textColourId, titleColour);
+        levelEditor.setColour(juce::TextEditor::outlineColourId, juce::Colours::transparentBlack);
+        levelEditor.setColour(juce::TextEditor::focusedOutlineColourId, juce::Colour(0x80E6E6E6u));
+        levelEditor.setIndents(3, 1);
+        levelEditor.onReturnKey = [this] { endLevelEdit(true); };
+        levelEditor.onEscapeKey = [this] { endLevelEdit(false); };
+        levelEditor.onFocusLost = [this] { endLevelEdit(true); };
         strip.onPress = [this] { owner.showColoursFor(row.id); };
         for (auto* child : std::initializer_list<juce::Component*>{&strip, &slider, &mute, &solo, &locate, &notes})
             addAndMakeVisible(child);
         addChildComponent(editor);
+        addChildComponent(levelEditor);
     }
 
     void set(const Row& newRow, int newPlace, bool isSelected)
@@ -336,6 +382,7 @@ public:
         slider.setBounds(juce::Rectangle<int>(kInsetX - 4, kLineTwoY - 2,
                                               getWidth() - kInsetX - kPadRight - kLevelWidth + 2, kLineTwoHeight + 4));
         editor.setBounds(nameArea().expanded(3, 1));
+        levelEditor.setBounds(levelArea().expanded(2, 1));
     }
 
     void paint(juce::Graphics& g) override
@@ -414,7 +461,7 @@ public:
 
         // The second line: the level beside the fader, or what is the matter with the file.
         auto second = juce::Rectangle<int>(kInsetX, kLineTwoY, getWidth() - kInsetX - kPadRight, kLineTwoHeight);
-        if (row.status == Status::ready)
+        if (row.status == Status::ready && !typingLevel)
         {
             g.setFont(AppFont::getFont(13.5f));
             g.setColour(APP_COLOR_TEXT_MUTED);
@@ -449,6 +496,11 @@ public:
             return;
         if (owner.onSelect)
             owner.onSelect(row.id);
+        if (canTypeLevel() && levelArea().contains(e.getPosition()))
+        {
+            beginLevelEdit();
+            return;
+        }
         // An empty row is where a file is chosen for it.
         if (!row.hasContent && e.getNumberOfClicks() < 2 && owner.onChooseFile)
             owner.onChooseFile(row.id);
@@ -485,9 +537,52 @@ public:
     }
 
     juce::TextEditor* editorIfShown() { return renaming ? &editor : nullptr; }
+    juce::TextEditor* levelEditorIfShown() { return typingLevel ? &levelEditor : nullptr; }
+
+    /** Where the level's number is, beside the fader. */
+    juce::Rectangle<int> levelArea() const
+    {
+        return juce::Rectangle<int>(kInsetX, kLineTwoY, getWidth() - kInsetX - kPadRight, kLineTwoHeight)
+            .removeFromRight(kLevelWidth);
+    }
+    bool canTypeLevel() const { return row.hasContent && row.status == Status::ready; }
+
+    void beginLevelEdit()
+    {
+        if (typingLevel)
+            return;
+        typingLevel = true;
+        levelEditor.setText(juce::String(row.gainDb, 1), false);
+        levelEditor.setVisible(true);
+        levelEditor.grabKeyboardFocus();
+        levelEditor.selectAll();
+        repaint();
+    }
+
+    void endLevelEdit(bool keep)
+    {
+        if (!typingLevel)
+            return;
+        typingLevel = false; // first: hiding the editor loses the focus
+        const auto typed = levelEditor.getText();
+        levelEditor.setVisible(false);
+        repaint();
+        if (!keep)
+            return;
+        const auto level = typedLevel(typed);
+        if (!level || std::abs(*level - row.gainDb) < 1.0e-4f)
+            return;
+        row.gainDb = *level;
+        applying = true;
+        slider.setValue(row.gainDb, juce::dontSendNotification);
+        applying = false;
+        repaint();
+        if (owner.onGainChanged)
+            owner.onGainChanged(row.id, row.gainDb);
+    }
 
     ColourStrip strip;
-    MacroSlider slider;
+    LevelFader slider;
     MarkButton mute{"M", juce::Colour(0xFFE8A33Du)}, solo{"S", juce::Colour(0xFFE9DC5Au)};
     CompactSelectionButton locate;
     MarkButton notes{juce::String::fromUTF8("\xe2\x99\xaa"), juce::Colour(0xFF8FC7FFu)};
@@ -518,6 +613,8 @@ private:
     bool applying = false;
     bool renaming = false;
     juce::TextEditor editor;
+    bool typingLevel = false;
+    juce::TextEditor levelEditor;
 };
 
 // ---------------------------------------------------------------------------
@@ -587,6 +684,29 @@ juce::String MixerPanel::levelText(float dB)
     if (dB <= static_cast<float>(kMinDb))
         return juce::String::fromUTF8("-\xe2\x88\x9e dB");
     return juce::String(dB, 1) + " dB";
+}
+
+std::optional<float> MixerPanel::typedLevel(const juce::String& text)
+{
+    auto typed = text.trim().toLowerCase().replace("db", "").trim();
+    if (typed == "-inf" || typed == juce::String::fromUTF8("-\xe2\x88\x9e"))
+        return static_cast<float>(kMinDb);
+    if (!typed.containsAnyOf("0123456789") || !typed.containsOnly("+-.,0123456789"))
+        return std::nullopt;
+    const double level = juce::jlimit(kMinDb, kMaxDb, typed.replaceCharacter(',', '.').getDoubleValue());
+    return static_cast<float>(std::round(level * 10.0) / 10.0);
+}
+
+juce::TextEditor* MixerPanel::levelEditor(const juce::String& id)
+{
+    auto* row = find(id);
+    return row != nullptr ? row->levelEditorIfShown() : nullptr;
+}
+
+juce::Rectangle<int> MixerPanel::levelBounds(const juce::String& id) const
+{
+    const auto* row = find(id);
+    return row != nullptr && row->canTypeLevel() ? row->levelArea() : juce::Rectangle<int>();
 }
 
 juce::Colour MixerPanel::colourFor(int colour)

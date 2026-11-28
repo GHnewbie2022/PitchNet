@@ -455,6 +455,7 @@ ParameterPanel::ParameterPanel()
     brightnessSlider.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
     brightnessSlider.setLookAndFeel(&brightnessSliderLookAndFeel);
     brightnessSlider.setDoubleClickReturnValue(true, 100.0);
+    setStandaloneControls(false);
     brightnessSlider.onValueChange = [this]()
     {
         if (isUpdating)
@@ -1182,6 +1183,15 @@ void ParameterPanel::applyLanguageSelection(const juce::String& languageCode)
     // listening component re-read their strings. The owner only persists it.
     if (onLanguageChanged)
         onLanguageChanged(languageCode);
+}
+
+void ParameterPanel::setStandaloneControls(bool on)
+{
+    for (auto* field : std::initializer_list<juce::Slider*>{&timelineTempoSlider, &referenceSlider, &brightnessSlider})
+        field->setScrollWheelEnabled(!on);
+    // A double click puts it back either way; Cmd+click too in the standalone.
+    brightnessSlider.setDoubleClickReturnValue(true, 100.0,
+                                               on ? juce::ModifierKeys::commandModifier : juce::ModifierKeys::altModifier);
 }
 
 void ParameterPanel::setPluginMode(bool pluginMode)

@@ -32,6 +32,16 @@ public:
 
     void setProject(Project* proj);
     void setPluginMode(bool pluginMode);
+    /**
+     * The standalone's (the user, 2026-11-28; the plug-in keeps them as
+     * they were): the tempo, the A4 reference and the brightness take no
+     * scroll wheel - a wheel over them scrolls the panel instead of changing
+     * them by chance - and Cmd+click puts the brightness back to 100 %.
+     */
+    void setStandaloneControls(bool on);
+    juce::Slider& tempoControl() { return timelineTempoSlider; }
+    juce::Slider& referenceControl() { return referenceSlider; }
+    juce::Slider& brightnessControl() { return brightnessSlider; }
 
     /** Re-applies every caption and tooltip after a language change. */
     void refreshLocalisedText();

@@ -871,6 +871,7 @@ MainComponent::MainComponent(bool enableAudioDevice)
   pianoRoll.setUndoManager(undoManager);
   parameterPanel.setUndoManager(undoManager);
   parameterPanel.setPluginMode(isPluginMode());
+  parameterPanel.setStandaloneControls(!isPluginMode());
   parameterPanel.setUiBrightness(settingsManager->getUiBrightnessPercent());
   applyUiBrightness(settingsManager->getUiBrightnessPercent());
   if (enableAudioDeviceFlag && !isPluginMode())

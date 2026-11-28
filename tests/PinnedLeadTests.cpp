@@ -3,6 +3,7 @@
 // plug-in's canvas as before); never clickable; let go before its Project is.
 // The real PianoRollComponent and the mouse calls the App gets.
 #include "../Source/UI/PianoRollComponent.h"
+#include "../Source/UI/Main/MenuHandler.h"
 #include "../Source/UI/PianoRoll/PianoRollInteractionContext.h"
 #include "../Source/Undo/KeyFlagEdits.h"
 #include "../Source/Undo/PitchUndoManager.h"
@@ -241,11 +242,38 @@ void noteColours(PianoRollComponent &roll)
   lead.reset();
   roll.setPinnedPreviewsOutsideTrackView(false);
 }
+
+// Where it is chosen: the standalone's menu bar, View, "Note colour" - the
+// three, the one in use ticked; the plug-in has no View menu.
+void theViewMenu()
+{
+  MenuHandler menus;
+  menus.setPluginMode(false);
+  const auto names = menus.getMenuBarNames();
+  CHECK(names.size() == 3 && names[2] == TR("menu.view"));
+  menus.noteColouring = [] { return 1; };
+  std::vector<int> chosen;
+  menus.onNoteColouringChosen = [&chosen](int mode) { chosen.push_back(mode); };
+  const auto menu = menus.getMenuForIndex(2, names[2]);
+  std::vector<std::pair<int, bool>> items;
+  for (juce::PopupMenu::MenuItemIterator it(menu); it.next();)
+    if (it.getItem().itemID != 0)
+      items.push_back({it.getItem().itemID, it.getItem().isTicked});
+  CHECK(items.size() == 3);
+  for (int mode = 0; mode < 3; ++mode)
+    CHECK(items[static_cast<size_t>(mode)].first == MenuHandler::kNoteColouringBaseId + mode &&
+          items[static_cast<size_t>(mode)].second == (mode == 1));
+  menus.menuItemSelected(MenuHandler::kNoteColouringBaseId + 2, 2);
+  CHECK(chosen == std::vector<int>{2});
+  menus.setPluginMode(true);
+  CHECK(!menus.getMenuBarNames().contains(TR("menu.view")));
+}
 } // namespace
 
 int main()
 {
   juce::ScopedJuceInitialiser_GUI gui;
+  theViewMenu();
   {
     PianoRollComponent roll;
     roll.setSize(1100, 400);

@@ -123,6 +123,61 @@ void inThePanel()
     CHECK(picker->isVisible() && panel.getPreferredHeight() == withRow);
 }
 
+// The standalone's fields (the user, 2026-11-28): the tempo, the A4
+// reference and the brightness take no wheel there - it changed them by
+// chance - and Cmd+click puts the brightness back to 100 %. The plug-in's
+// as before: the wheel turns them, Alt+click resets the brightness.
+void theFieldsAndTheWheel()
+{
+    ParameterPanel panel;
+    panel.setSize(250, panel.getPreferredHeight());
+    int wheels = 0; // each its own time: JUCE drops a wheel event at the time of the one before
+    const auto wheelOver = [&wheels](juce::Slider& field)
+    {
+        const double before = field.getValue();
+        const auto at = field.getLocalBounds().getCentre().toFloat();
+        const auto when = juce::Time::getCurrentTime() + juce::RelativeTime::milliseconds(++wheels * 10);
+        juce::MouseEvent e(juce::Desktop::getInstance().getMainMouseSource(), at, juce::ModifierKeys(), 1.0f, 0, 0,
+                           0, 0, &field, &field, when, at, when, 0, false);
+        juce::MouseWheelDetails wheel{0.0f, 0.5f, false, false, false};
+        field.mouseWheelMove(e, wheel);
+        const bool moved = field.getValue() != before;
+        field.setValue(before, juce::dontSendNotification);
+        return moved;
+    };
+    const auto press = [](juce::Slider& field, int modifier)
+    {
+        const auto at = juce::Point<float>(4.0f, static_cast<float>(field.getHeight()) * 0.5f);
+        juce::MouseEvent e(juce::Desktop::getInstance().getMainMouseSource(), at,
+                           juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier | modifier), 1.0f, 0, 0, 0, 0,
+                           &field, &field, juce::Time::getCurrentTime(), at, juce::Time::getCurrentTime(), 1, false);
+        field.mouseDown(e);
+        field.mouseUp(e);
+    };
+    auto& brightness = panel.brightnessControl();
+
+    // As the plug-in has them.
+    for (auto* field : {&panel.tempoControl(), &panel.referenceControl(), &brightness})
+        CHECK(wheelOver(*field));
+    brightness.setValue(150.0, juce::dontSendNotification);
+    press(brightness, juce::ModifierKeys::altModifier);
+    CHECK(brightness.getValue() == 100.0);
+
+    // The standalone's.
+    panel.setStandaloneControls(true);
+    for (auto* field : {&panel.tempoControl(), &panel.referenceControl(), &brightness})
+        CHECK(!wheelOver(*field));
+    brightness.setValue(150.0, juce::dontSendNotification);
+    press(brightness, juce::ModifierKeys::commandModifier);
+    CHECK(brightness.getValue() == 100.0);
+    // A plain press is no reset (it is where the thumb goes).
+    brightness.setValue(150.0, juce::dontSendNotification);
+    press(brightness, 0);
+    CHECK(brightness.getValue() != 100.0);
+    panel.setStandaloneControls(false);
+    CHECK(wheelOver(panel.tempoControl()));
+}
+
 void theSetting()
 {
     SettingsManager settings;
@@ -142,6 +197,7 @@ int main()
     whatAScreenHolds();
     thePicker();
     inThePanel();
+    theFieldsAndTheWheel();
     theSetting();
     std::printf("UiScaleTests: all passed\n");
     return 0;
