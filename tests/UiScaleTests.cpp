@@ -286,6 +286,14 @@ void theTitleBarZooms()
         // The project's name in the title bar (the user, 2026-11-30).
         PlatformUtils::showTitle(peer->getNativeHandle(), "error二重唱");
         CHECK(PlatformUtils::titleOf(peer->getNativeHandle()) == "error二重唱");
+        // Centred across the bar, larger than the system's 13 pt (the user,
+        // 2026-11-30: small at the left, unnoticed).
+        const auto place = PlatformUtils::titlePlace(peer->getNativeHandle());
+        CHECK(place[1] > 0.0 && std::abs(place[0] - place[1] * 0.5) < 1.0 && place[2] >= 14.0);
+        window.setSize(600, 300); // wider: still centred
+        PlatformUtils::showTitle(peer->getNativeHandle(), "error二重唱");
+        const auto wider = PlatformUtils::titlePlace(peer->getNativeHandle());
+        CHECK(wider[1] > place[1] && std::abs(wider[0] - wider[1] * 0.5) < 1.0);
         window.removeFromDesktop();
     }
     desktop.setGlobalScaleFactor(scaleBefore);

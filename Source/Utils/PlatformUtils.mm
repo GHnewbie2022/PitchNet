@@ -9,6 +9,8 @@
 #if defined(__APPLE__)
 #import <Cocoa/Cocoa.h>
 #import <objc/runtime.h>
+#include <algorithm>
+#include <cmath>
 
 namespace PlatformUtils
 {
@@ -71,10 +73,60 @@ namespace PlatformUtils
     {
         if (NSWindow* window = getWindowFromNativeHandle(nativeHandle))
         {
-            window.titleVisibility = NSWindowTitleVisible; // the project's name (showTitle)
+            window.titleVisibility = NSWindowTitleHidden; // its own label instead (showTitle)
             window.titlebarAppearsTransparent = YES;
             window.backgroundColor = titleBarColour();
             zoomToTheScreen(window);
+        }
+    }
+
+    namespace
+    {
+        // The title bar's own view (where the close button is).
+        NSView* titleBarView(NSWindow* window)
+        {
+            NSButton* close = [window standardWindowButton:NSWindowCloseButton];
+            return close != nil ? close.superview : nil;
+        }
+
+        NSString* const kTitleLabel = @"pitchnet.title";
+
+        // The project's name, centred across the title bar in a size that is
+        // seen (the user, 2026-11-30: the system's title sat small at the
+        // left, unnoticed).
+        NSTextField* titleLabel(NSWindow* window, bool create)
+        {
+            NSView* bar = titleBarView(window);
+            if (bar == nil)
+                return nil;
+            for (NSView* child in bar.subviews)
+                if ([child.identifier isEqualToString:kTitleLabel])
+                    return static_cast<NSTextField*>(child);
+            if (!create)
+                return nil;
+            NSTextField* label = [NSTextField labelWithString:@""];
+            label.identifier = kTitleLabel;
+            label.font = [NSFont systemFontOfSize:14.0 weight:NSFontWeightSemibold];
+            label.textColor = [NSColor colorWithCalibratedWhite:0.86 alpha:1.0];
+            label.alignment = NSTextAlignmentCenter;
+            label.lineBreakMode = NSLineBreakByTruncatingMiddle;
+            label.autoresizingMask = NSViewWidthSizable | NSViewMinYMargin | NSViewMaxYMargin;
+            [bar addSubview:label];
+            return label;
+        }
+
+        // Across the bar, clear of the window buttons on both sides alike so
+        // the text stays on the window's centre line.
+        void placeTitle(NSWindow* window, NSTextField* label)
+        {
+            NSView* bar = titleBarView(window);
+            NSButton* zoom = [window standardWindowButton:NSWindowZoomButton];
+            if (bar == nil || label == nil)
+                return;
+            const CGFloat clear = zoom != nil ? NSMaxX(zoom.frame) + 12.0 : 80.0;
+            const CGFloat height = std::ceil(label.intrinsicContentSize.height);
+            label.frame = NSMakeRect(clear, std::floor((bar.bounds.size.height - height) * 0.5),
+                                     std::max<CGFloat>(0.0, bar.bounds.size.width - 2.0 * clear), height);
         }
     }
 
@@ -84,14 +136,37 @@ namespace PlatformUtils
         if (window == nil)
             return;
         NSString* title = [NSString stringWithUTF8String:utf8Title != nullptr ? utf8Title : ""];
-        if (title != nil && ![window.title isEqualToString:title])
-            window.title = title;
+        if (title == nil)
+            return;
+        NSTextField* label = titleLabel(window, true);
+        if (label == nil)
+            return;
+        if (![label.stringValue isEqualToString:title])
+        {
+            label.stringValue = title;
+            window.title = title; // the Window menu, Mission Control
+        }
+        const NSRect was = label.frame;
+        placeTitle(window, label);
+        if (!NSEqualRects(was, label.frame))
+            [label setNeedsDisplay:YES];
     }
 
     std::string titleOf(void* nativeHandle)
     {
         NSWindow* window = getWindowFromNativeHandle(nativeHandle);
-        return window != nil && window.title != nil ? std::string(window.title.UTF8String) : std::string();
+        NSTextField* label = window != nil ? titleLabel(window, false) : nil;
+        return label != nil ? std::string(label.stringValue.UTF8String) : std::string();
+    }
+
+    std::array<double, 3> titlePlace(void* nativeHandle)
+    {
+        NSWindow* window = getWindowFromNativeHandle(nativeHandle);
+        NSTextField* label = window != nil ? titleLabel(window, false) : nil;
+        NSView* bar = window != nil ? titleBarView(window) : nil;
+        if (label == nil || bar == nil)
+            return {0.0, 0.0, 0.0};
+        return {NSMidX(label.frame), bar.bounds.size.width, label.font.pointSize};
     }
 
     std::array<double, 4> zoomedFrame(void* nativeHandle, std::array<double, 4> offered)
@@ -117,6 +192,7 @@ namespace PlatformUtils
     void configureStandaloneTitleBar(void*) {}
     void showTitle(void*, const char*) {}
     std::string titleOf(void*) { return {}; }
+    std::array<double, 3> titlePlace(void*) { return {0.0, 0.0, 0.0}; }
     std::array<double, 4> zoomedFrame(void*, std::array<double, 4> offered) { return offered; }
 }
 
