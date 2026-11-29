@@ -2,6 +2,7 @@
 // the rows it is given and says what the user did - through its own
 // buttons, faders and mouse calls, and the file-drop calls JUCE makes, as
 // the App's window wires them.
+#include <algorithm>
 #include "../Source/UI/MixerPanel.h"
 #include "TestAssert.h"
 
@@ -469,6 +470,32 @@ void severalLeads()
         onRow->mouseUp(mouse(*onRow, centre));
         pump();
         CHECK(heard.said.size() == 1 && heard.said[0] == "select b");
+        heard.said.clear();
+    }
+    // A lead being read in says so, not "drop a recording here" (the user,
+    // 2026-11-30); a press on it chooses nothing meanwhile.
+    {
+        MixerPanel::Row waiting;
+        waiting.id = "w";
+        waiting.editable = true;
+        CHECK(MixerPanel::emptyHint(waiting) == TR("mixer.empty_voice"));
+        waiting.status = MixerPanel::Status::loading;
+        waiting.analysing = true;
+        CHECK(MixerPanel::emptyHint(waiting) == TR("mixer.analysing"));
+        waiting.analysing = false;
+        CHECK(MixerPanel::emptyHint(waiting) == TR("mixer.loading"));
+        waiting.analysing = true;
+        state.rows = {a, b, band, waiting};
+        panel.setState(state);
+        heard.said.clear();
+        auto* row = panel.rowComponent("w");
+        const auto at = row->getLocalBounds().getCentre();
+        row->mouseDown(mouse(*row, at));
+        row->mouseUp(mouse(*row, at));
+        pump();
+        CHECK(std::none_of(heard.said.begin(), heard.said.end(), [](const juce::String& w) { return w.startsWith("choose"); }));
+        state.rows = {a, b, band};
+        panel.setState(state);
         heard.said.clear();
     }
     panel.notesButton("b")->triggerClick();

@@ -251,6 +251,7 @@
   "progress.analyzing_title": "Analisando o áudio...",
   "progress.loading_project_title": "Carregando o projeto...",
   "mixer.add_lead": "Faixa de voz",
+  "mixer.analysing": "Analisando…",
   "mixer.source_missing": "Este arquivo não foi encontrado",
   "title.untitled": "Projeto sem título",
   "progress.extracting_pitch": "Extraindo a altura...",

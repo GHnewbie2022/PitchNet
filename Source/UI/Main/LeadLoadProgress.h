@@ -1,6 +1,10 @@
 #pragma once
 
+#include "../../JuceHeader.h"
+
 #include <algorithm>
+#include <map>
+#include <vector>
 
 /**
  * One bar for a session's leads opened one after another (the user,
@@ -29,5 +33,32 @@ inline double bar(int finished, int total, Phase phase, double done)
     return std::clamp(done, 0.0, 1.0);
   const double within = phase.from + (phase.to - phase.from) * std::clamp(done, 0.0, 1.0);
   return std::clamp((static_cast<double>(finished) + within) / static_cast<double>(total), 0.0, 1.0);
+}
+/** What a lead's card says while the leads are read in one after another
+ *  (the user, 2026-11-30: a lead being analysed said "drop a recording
+ *  here", as an empty one): nothing; being read in or waiting its turn - a
+ *  recording analysed, or a track file opened. */
+enum class Opening
+{
+  none,
+  analysing,
+  reading
+};
+
+inline Opening opening(const juce::String &id, const juce::String &loadingId, const juce::File &loadingFile,
+                       const std::vector<juce::String> &queue, const std::map<juce::String, juce::File> &given,
+                       const juce::File &trackFile)
+{
+  juce::File file;
+  if (id.isNotEmpty() && id == loadingId)
+    file = loadingFile;
+  else if (std::find(queue.begin(), queue.end(), id) != queue.end())
+  {
+    const auto found = given.find(id);
+    file = found != given.end() ? found->second : trackFile;
+  }
+  else
+    return Opening::none;
+  return file.hasFileExtension("pitchnet") ? Opening::reading : Opening::analysing;
 }
 } // namespace leadload

@@ -411,7 +411,8 @@ public:
                                                         : row.sourcePath);
         mute.setTooltip(TR("mixer.mute"));
         solo.setTooltip(TR("mixer.solo"));
-        setMouseCursor(row.hasContent ? juce::MouseCursor::NormalCursor : juce::MouseCursor::PointingHandCursor);
+        setMouseCursor(row.hasContent || row.status == Status::loading ? juce::MouseCursor::NormalCursor
+                                                                       : juce::MouseCursor::PointingHandCursor);
         resized();
         repaint();
     }
@@ -481,7 +482,7 @@ public:
                        juce::Justification::centredLeft, true);
             g.setFont(AppFont::getFont(13.0f));
             g.setColour(APP_COLOR_TEXT_MUTED);
-            g.drawFittedText(TR(row.editable ? "mixer.empty_voice" : "mixer.empty_track"),
+            g.drawFittedText(emptyHint(row),
                              juce::Rectangle<int>(kInsetX, kLineTwoY - 2, getWidth() - kInsetX - kPadRight,
                                                   kLineTwoHeight + 4),
                              juce::Justification::centredLeft, 1, 0.7f);
@@ -580,7 +581,7 @@ public:
             return;
         }
         // An empty row is where a file is chosen for it.
-        if (!row.hasContent && e.getNumberOfClicks() < 2 && owner.onChooseFile)
+        if (!row.hasContent && row.status != Status::loading && e.getNumberOfClicks() < 2 && owner.onChooseFile)
             owner.onChooseFile(row.id);
     }
 
@@ -785,6 +786,13 @@ juce::Rectangle<int> MixerPanel::levelBounds(const juce::String& id) const
 juce::Colour MixerPanel::colourFor(int colour)
 {
     return juce::Colour(kPalette[static_cast<size_t>(juce::jlimit(1, kColourCount, colour) - 1)]);
+}
+
+juce::String MixerPanel::emptyHint(const Row& row)
+{
+    if (row.status == Status::loading)
+        return TR(row.analysing ? "mixer.analysing" : "mixer.loading");
+    return TR(row.editable ? "mixer.empty_voice" : "mixer.empty_track");
 }
 
 juce::String MixerPanel::shownName(const Row& row, int place)

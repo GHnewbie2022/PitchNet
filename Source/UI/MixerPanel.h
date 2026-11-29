@@ -41,6 +41,7 @@ public:
         juce::String name;       // empty: "Track N", by its place in the list
         juce::String fileName;   // the file it is, named when it was not found
         juce::String sourcePath; // its recording's full path: a wave mark beside the name says it on hover
+        bool analysing = false;  // status loading, a lead: its recording analysed (else its track file read)
         bool hasContent = false; // editable: a recording is open; reference: it has a file
         Status status = Status::ready;
         float gainDb = 0.0f;
@@ -151,6 +152,9 @@ public:
     static juce::Colour colourFor(int colour);
     /** The name a row shows: its own, or "Track N" by its place (from 1). */
     static juce::String shownName(const Row& row, int place);
+    /** What a row with nothing in it says under its name: where a file goes;
+     *  being read in, "Analysing…" or "Loading…" (the user, 2026-11-30). */
+    static juce::String emptyHint(const Row& row);
 
     // Files dragged over the panel (juce::FileDragAndDropTarget): audio, a
     // track file or a session file. The row under them lights up.

@@ -638,6 +638,8 @@ void MainComponent::continueLeadLoad() {
       continue;
     }
     leadLoading = id;
+    leadLoadingFile = file;
+    refreshMixerPanel(); // its card: "Analysing…" (or "Loading…")
     leadLoadShownBefore = shownProjects;
     sessionAdoption = SessionAdoption::keep;
     LOG("leads: open " + file.getFullPathName());
@@ -804,6 +806,15 @@ void MainComponent::refreshMixerPanel() {
           row.name = lead->getFilePath().getFileNameWithoutExtension();
       }
       row.notesToggle = !row.editing && content;
+      // Being read in, or waiting its turn: said so, not "drop a recording here".
+      if (!content) {
+        const auto opening = leadload::opening(track.id, leadLoading, leadLoadingFile, leadLoadQueue,
+                                               leadLoadFiles, track.file);
+        if (opening != leadload::Opening::none) {
+          row.status = MixerPanel::Status::loading;
+          row.analysing = opening == leadload::Opening::analysing;
+        }
+      }
       if (leadTracks.status(track.id) == LeadTracks::Status::missing) {
         row.hasContent = true; // a file it should have: "not found, locate..."
         row.status = MixerPanel::Status::missing;

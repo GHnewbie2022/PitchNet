@@ -578,6 +578,7 @@ private:
   void continueLeadLoad();
   std::vector<juce::String> leadLoadQueue;
   juce::String leadLoading;          // the lead whose track file is being opened
+  juce::File leadLoadingFile;        // and the file it is being opened from
   // Projects shown on the canvas so far (adoptSessionForShownProject): a
   // lead's file is in once this has moved on. (Not the Project's address:
   // the one shown before is freed while loading, and the new one can take

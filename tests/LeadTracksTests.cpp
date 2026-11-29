@@ -553,9 +553,27 @@ static void oneBarForAllLeads()
   CHECK(leadload::bar(0, 0, leadload::kWhole, 0.4) == 0.4);
 }
 
+// What a lead's card says while the leads are read in (the user,
+// 2026-11-30: one being analysed said "drop a recording here").
+static void whileTheLeadsAreReadIn()
+{
+    const std::vector<juce::String> queue{"c", "d"};
+    const std::map<juce::String, juce::File> given{{"c", juce::File("/tmp/c.wav")}};
+    using leadload::Opening;
+    CHECK(leadload::opening("b", "b", juce::File("/tmp/b.wav"), queue, given, {}) == Opening::analysing);
+    CHECK(leadload::opening("b", "b", juce::File("/tmp/b.pitchnet"), queue, given, {}) == Opening::reading);
+    CHECK(leadload::opening("c", "b", juce::File("/tmp/b.wav"), queue, given, juce::File("/tmp/c.pitchnet")) ==
+          Opening::analysing); // the file given to it, not its track file
+    CHECK(leadload::opening("d", "b", juce::File("/tmp/b.wav"), queue, given, juce::File("/tmp/d.pitchnet")) ==
+          Opening::reading); // a session's: its track file
+    CHECK(leadload::opening("e", "b", juce::File("/tmp/b.wav"), queue, given, {}) == Opening::none);
+    CHECK(leadload::opening("e", "", {}, {}, {}, {}) == Opening::none);
+}
+
 int main()
 {
     oneBarForAllLeads();
+    whileTheLeadsAreReadIn();
     juce::ScopedJuceInitialiser_GUI juce;
     switching();
     ownHistories();

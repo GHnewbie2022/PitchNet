@@ -254,6 +254,7 @@
   "progress.analyzing_title": "Analyzing Audio...",
   "progress.loading_project_title": "Loading Project...",
   "mixer.add_lead": "Vocal track",
+  "mixer.analysing": "Analysing…",
   "mixer.source_missing": "This file was not found",
   "title.untitled": "Untitled project",
   "progress.extracting_pitch": "Extracting pitch...",
