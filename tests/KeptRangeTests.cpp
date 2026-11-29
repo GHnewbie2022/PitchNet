@@ -504,11 +504,39 @@ void theSquaresAreDragged(PianoRollComponent &roll)
 }
 } // namespace
 
+// The voiced and VAD marks of a whole song read back as saved, and soon:
+// one character a frame, read once (ProjectSerializer::stringToBoolArray
+// counted the text from its start for every frame - about 0.5 s a lead
+// track of a 4-minute song; the user, 2026-11-29: projects slow to open).
+void theVoicingMarksReadBackSoon()
+{
+  constexpr int frames = 200000; // over 38 minutes at 5.8 ms a frame
+  Project project;
+  auto &audio = project.getAudioData();
+  audio.f0.assign(frames, 220.0f);
+  audio.voicedMask.resize(frames);
+  audio.vadMask.resize(frames);
+  for (int f = 0; f < frames; ++f)
+  {
+    audio.voicedMask[static_cast<size_t>(f)] = (f * 7919) % 13 < 6;
+    audio.vadMask[static_cast<size_t>(f)] = (f / 97) % 3 != 0;
+  }
+  const auto json = juce::JSON::parse(juce::JSON::toString(ProjectSerializer::toSavedJson(project)));
+  Project reopened;
+  const double start = juce::Time::getMillisecondCounterHiRes();
+  CHECK(ProjectSerializer::fromJson(reopened, json));
+  const double ms = juce::Time::getMillisecondCounterHiRes() - start;
+  CHECK(reopened.getAudioData().voicedMask == audio.voicedMask);
+  CHECK(reopened.getAudioData().vadMask == audio.vadMask);
+  CHECK(ms < 500.0); // read the old way: about 50 s
+}
+
 int main()
 {
   juce::ScopedJuceInitialiser_GUI gui;
   theMarksBelongToOneWay();
   theMarksAreSaved();
+  theVoicingMarksReadBackSoon();
   aSplitSharesThem();
   aMergeKeepsTheEnds();
   aMovedEdgeKeepsTheSameSound();

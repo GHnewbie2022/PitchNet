@@ -1654,12 +1654,12 @@ std::vector<bool> ProjectSerializer::stringToBoolArray(const juce::String& str) 
     if (str.isEmpty())
         return {};
 
+    // Read once from start to end: str[i] and str.length() each count the
+    // UTF-8 text from its start, which made this quadratic (about 0.5 s a
+    // lead track for a 4-minute song, 2026-11-29).
     std::vector<bool> result;
-    result.reserve(static_cast<size_t>(str.length()));
-
-    for (int i = 0; i < str.length(); ++i) {
-        result.push_back(str[i] == '1');
-    }
+    for (auto p = str.getCharPointer(); !p.isEmpty(); ++p)
+        result.push_back(*p == '1');
 
     return result;
 }
