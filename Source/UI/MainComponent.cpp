@@ -20,6 +20,8 @@
 #include "../Utils/OnnxRuntimeLoader.h"
 #include "../Utils/PlatformPaths.h"
 #include "Main/SharedControls.h"
+#include "Main/WindowTitle.h"
+#include "../Utils/PlatformUtils.h"
 #include "../Utils/SHA256Utils.h"
 #include "../Utils/UI/WindowSizing.h"
 #include "../Utils/UI/UiScale.h"
@@ -2041,14 +2043,23 @@ void MainComponent::timerCallback()
     }
   }
 
-  // The open project's file, or its recording until it is saved.
+  // The open project's name: the standalone's in its title bar (the user,
+  // 2026-11-30: the toolbar had no room; each track's recording is on its
+  // card), the plug-in's on the toolbar as before.
+  if (isPluginMode())
   {
     toolbar.setDocumentName(documentFile());
-    // And the recording it plays and renders from (none in the plug-in: the
-    // host's audio has no path).
+    toolbar.setSourceFile({}); // the host's audio has no path
+  }
+  else
+  {
+    toolbar.setDocumentName({});
+    toolbar.setSourceFile({});
     const auto *open = getProject();
-    toolbar.setSourceFile(open != nullptr && !isPluginMode() ? open->getFilePath()
-                                                             : juce::File{});
+    const auto title = windowtitle::text(session.getFile(), open != nullptr ? open->getProjectFilePath() : juce::File{},
+                                         hasAnalyzedProject(), TR("title.untitled"));
+    if (auto *peer = getTopLevelComponent() != nullptr ? getTopLevelComponent()->getPeer() : nullptr)
+      PlatformUtils::showTitle(peer->getNativeHandle(), title.toRawUTF8());
   }
 
   // Handle throttled cursor updates (30Hz max)

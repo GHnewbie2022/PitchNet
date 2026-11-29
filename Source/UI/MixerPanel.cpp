@@ -92,6 +92,44 @@ private:
     juce::Colour lit;
 };
 
+/** A row's recording, as a small wave beside its name: the full path on
+ *  hover (the user, 2026-11-30: the toolbar's shortened path said nothing;
+ *  the project's name went to the title bar). */
+class SourceMark final : public juce::Component, public juce::SettableTooltipClient
+{
+public:
+    SourceMark() { setRepaintsOnMouseActivity(true); }
+
+    // Only a tooltip: a press is the row's (selected, its menu).
+    void mouseDown(const juce::MouseEvent& e) override { pass(e, &juce::Component::mouseDown); }
+    void mouseUp(const juce::MouseEvent& e) override { pass(e, &juce::Component::mouseUp); }
+
+private:
+    void pass(const juce::MouseEvent& e, void (juce::Component::*to)(const juce::MouseEvent&))
+    {
+        if (auto* parent = getParentComponent())
+            (parent->*to)(e.getEventRelativeTo(parent));
+    }
+
+public:
+
+    void paint(juce::Graphics& g) override
+    {
+        const auto area = getLocalBounds().toFloat().reduced(1.0f, 3.0f);
+        g.setColour((isMouseOver() ? titleColour : APP_COLOR_TEXT_MUTED).withAlpha(isMouseOver() ? 1.0f : 0.8f));
+        // Five bars of a waveform, the middle tallest.
+        const float heights[] = {0.35f, 0.7f, 1.0f, 0.6f, 0.3f};
+        const float step = area.getWidth() / 5.0f;
+        for (int i = 0; i < 5; ++i)
+        {
+            const float h = area.getHeight() * heights[i];
+            g.fillRoundedRectangle(area.getX() + step * static_cast<float>(i) + step * 0.2f, area.getCentreY() - h * 0.5f,
+                                   step * 0.6f, h, step * 0.3f);
+        }
+    }
+};
+constexpr int kSourceMarkWidth = 16;
+
 /** A row's colour strip, at its left edge: pressed, the colours to choose
  *  from (the user, 2026-11-28: no menu between). Wider while pointed at. */
 class ColourStrip final : public juce::Component, public juce::SettableTooltipClient
@@ -331,7 +369,7 @@ public:
         levelEditor.onEscapeKey = [this] { endLevelEdit(false); };
         levelEditor.onFocusLost = [this] { endLevelEdit(true); };
         strip.onPress = [this] { owner.showColoursFor(row.id); };
-        for (auto* child : std::initializer_list<juce::Component*>{&strip, &slider, &mute, &solo, &locate, &notes})
+        for (auto* child : std::initializer_list<juce::Component*>{&strip, &slider, &mute, &solo, &locate, &notes, &source})
             addAndMakeVisible(child);
         addChildComponent(editor);
         addChildComponent(levelEditor);
@@ -368,6 +406,9 @@ public:
         locate.setButtonText(TR("mixer.locate"));
         strip.set(colourFor(row.colour), row.hasContent ? 1.0f : 0.8f);
         strip.setTooltip(TR("mixer.colour"));
+        source.setVisible(showsSource());
+        source.setTooltip(row.status == Status::missing ? row.sourcePath + "\n" + TR("mixer.source_missing")
+                                                        : row.sourcePath);
         mute.setTooltip(TR("mixer.mute"));
         solo.setTooltip(TR("mixer.solo"));
         setMouseCursor(row.hasContent ? juce::MouseCursor::NormalCursor : juce::MouseCursor::PointingHandCursor);
@@ -383,9 +424,14 @@ public:
         auto line = juce::Rectangle<int>(kInsetX, kLineOneY, getWidth() - kInsetX - kPadRight, kLineOneHeight);
         if (row.hasContent)
             line.removeFromRight(marksWidth() + 6);
+        if (showsSource())
+            line.removeFromRight(kSourceMarkWidth + 4);
         line.removeFromRight(tagsWidth());
         return line;
     }
+
+    bool showsSource() const { return row.hasContent && row.sourcePath.isNotEmpty(); }
+    SourceMark source;
 
     void resized() override
     {
@@ -403,6 +449,7 @@ public:
             solo.setBounds(marks.withTrimmedLeft(kMarkWidth + kMarkGap));
             line.removeFromRight(6);
         }
+        source.setBounds(line.removeFromRight(kSourceMarkWidth).withSizeKeepingCentre(kSourceMarkWidth, kMarkHeight));
 
         auto second = juce::Rectangle<int>(kInsetX, kLineTwoY, getWidth() - kInsetX - kPadRight, kLineTwoHeight);
         locate.setBounds(second.removeFromRight(kLocateWidth));
@@ -944,6 +991,12 @@ juce::TextEditor* MixerPanel::renameEditor(const juce::String& id)
 }
 
 juce::Button& MixerPanel::addTrackButton() { return *addTrackRow; }
+
+juce::Component* MixerPanel::sourceMark(const juce::String& id)
+{
+    auto* row = find(id);
+    return row != nullptr && row->source.isVisible() ? &row->source : nullptr;
+}
 
 juce::Button* MixerPanel::notesButton(const juce::String& id)
 {

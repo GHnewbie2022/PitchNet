@@ -251,6 +251,8 @@
   "progress.analyzing_title": "Анализ аудио...",
   "progress.loading_project_title": "Загрузка проекта...",
   "mixer.add_lead": "Вокальная дорожка",
+  "mixer.source_missing": "Файл не найден",
+  "title.untitled": "Проект без названия",
   "progress.extracting_pitch": "Определение высоты тона...",
   "dialog.select_track_files": "Выберите записи или файлы дорожек для добавления",
   "mixer.add_reference": "Референс",

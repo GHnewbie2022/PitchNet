@@ -799,6 +799,7 @@ void MainComponent::refreshMixerPanel() {
       row.hasContent = content;
       if (content) {
         row.fileName = lead->getFilePath().getFileName();
+        row.sourcePath = lead->getFilePath().getFullPathName();
         if (row.name.isEmpty())
           row.name = lead->getFilePath().getFileNameWithoutExtension();
       }
@@ -807,10 +808,12 @@ void MainComponent::refreshMixerPanel() {
         row.hasContent = true; // a file it should have: "not found, locate..."
         row.status = MixerPanel::Status::missing;
         row.fileName = leadTracks.missingFile(track.id).getFileName();
+        row.sourcePath = leadTracks.missingFile(track.id).getFullPathName();
       }
     } else {
       row.hasContent = track.hasFile();
       row.fileName = track.file.getFileName();
+      row.sourcePath = track.hasFile() ? track.file.getFullPathName() : juce::String();
       row.instrumental = track.id == session.getInstrumentalId();
       const auto status = sessionMixer.status(track.id);
       row.status = status == SessionMixer::Status::missing   ? MixerPanel::Status::missing

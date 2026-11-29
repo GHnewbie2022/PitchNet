@@ -40,6 +40,7 @@ public:
         bool editable = false;   // the track that is tuned; else a reference track
         juce::String name;       // empty: "Track N", by its place in the list
         juce::String fileName;   // the file it is, named when it was not found
+        juce::String sourcePath; // its recording's full path: a wave mark beside the name says it on hover
         bool hasContent = false; // editable: a recording is open; reference: it has a file
         Status status = Status::ready;
         float gainDb = 0.0f;
@@ -177,6 +178,9 @@ public:
     juce::TextEditor* renameEditor(const juce::String& id); // null unless the name is being edited
     juce::Button& addTrackButton();
     juce::Button* notesButton(const juce::String& id);
+    /** A row's recording mark (its tooltip the full path); null when the row
+     *  shows none. */
+    juce::Component* sourceMark(const juce::String& id);
     juce::Button& wizardEntry() { return wizardButton; }
     /** A row's colour strip: pressed, the colours to choose from. */
     juce::Component* colourStrip(const juce::String& id);

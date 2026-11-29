@@ -433,6 +433,44 @@ void severalLeads()
         CHECK(litWith(3) == MixerPanel::colourFor(3));
         CHECK(litWith(9) == MixerPanel::colourFor(9));
     }
+    // Each track's recording: a wave beside the name, the full path on hover
+    // (the user, 2026-11-30); none on a row with nothing in it; a press on it
+    // is the row's.
+    {
+        b.sourcePath = "/Songs/error/error - Lead vocal - rei.wav";
+        band.sourcePath = "/Songs/error/error - Inst.wav";
+        state.rows = {a, b, band};
+        panel.setState(state);
+        auto* mark = panel.sourceMark("b");
+        CHECK(mark != nullptr && panel.sourceMark("a") == nullptr); // a: no path given
+        auto* tip = dynamic_cast<juce::SettableTooltipClient*>(mark);
+        CHECK(tip != nullptr && tip->getTooltip() == b.sourcePath);
+        CHECK(panel.sourceMark("r") != nullptr);
+        const auto markInRow = mark->getBoundsInParent();
+        CHECK(!markInRow.intersects(panel.nameBounds("b")) && markInRow.getRight() <= panel.notesButton("b")->getX());
+        CHECK(mark->getWidth() >= 12 && mark->getHeight() >= 12);
+        auto missing = b;
+        missing.status = MixerPanel::Status::missing;
+        state.rows = {a, missing, band};
+        panel.setState(state);
+        tip = dynamic_cast<juce::SettableTooltipClient*>(panel.sourceMark("b"));
+        CHECK(tip != nullptr && tip->getTooltip().startsWith(b.sourcePath) && tip->getTooltip().contains("\n"));
+        auto empty = band;
+        empty.hasContent = false;
+        state.rows = {a, b, empty};
+        panel.setState(state);
+        CHECK(panel.sourceMark("r") == nullptr);
+        state.rows = {a, b, band};
+        panel.setState(state);
+        heard.said.clear();
+        auto* onRow = panel.sourceMark("b");
+        const auto centre = onRow->getLocalBounds().getCentre();
+        onRow->mouseDown(mouse(*onRow, centre));
+        onRow->mouseUp(mouse(*onRow, centre));
+        pump();
+        CHECK(heard.said.size() == 1 && heard.said[0] == "select b");
+        heard.said.clear();
+    }
     panel.notesButton("b")->triggerClick();
     panel.addTrackButton().triggerClick();
     pump();

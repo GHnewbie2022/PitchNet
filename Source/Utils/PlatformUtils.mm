@@ -71,12 +71,27 @@ namespace PlatformUtils
     {
         if (NSWindow* window = getWindowFromNativeHandle(nativeHandle))
         {
-            window.title = @"";
-            window.titleVisibility = NSWindowTitleHidden;
+            window.titleVisibility = NSWindowTitleVisible; // the project's name (showTitle)
             window.titlebarAppearsTransparent = YES;
             window.backgroundColor = titleBarColour();
             zoomToTheScreen(window);
         }
+    }
+
+    void showTitle(void* nativeHandle, const char* utf8Title)
+    {
+        NSWindow* window = getWindowFromNativeHandle(nativeHandle);
+        if (window == nil)
+            return;
+        NSString* title = [NSString stringWithUTF8String:utf8Title != nullptr ? utf8Title : ""];
+        if (title != nil && ![window.title isEqualToString:title])
+            window.title = title;
+    }
+
+    std::string titleOf(void* nativeHandle)
+    {
+        NSWindow* window = getWindowFromNativeHandle(nativeHandle);
+        return window != nil && window.title != nil ? std::string(window.title.UTF8String) : std::string();
     }
 
     std::array<double, 4> zoomedFrame(void* nativeHandle, std::array<double, 4> offered)
@@ -100,6 +115,8 @@ namespace PlatformUtils
 {
     void setDarkAppearance(void*) {}
     void configureStandaloneTitleBar(void*) {}
+    void showTitle(void*, const char*) {}
+    std::string titleOf(void*) { return {}; }
     std::array<double, 4> zoomedFrame(void*, std::array<double, 4> offered) { return offered; }
 }
 

@@ -7,6 +7,7 @@
 #include "../Source/UI/Main/SharedControls.h"
 #include "../Source/UI/IMainView.h"
 #include "../Source/Utils/PlatformUtils.h"
+#include "../Source/UI/Main/WindowTitle.h"
 #include "TestAssert.h"
 
 #include <cstdio>
@@ -256,6 +257,15 @@ void thePluginHasThemToo()
 // The standalone window takes the frame AppKit offers.
 void theTitleBarZooms()
 {
+    // The title: the multi-track project's name, else the track file's; a
+    // recording open, not saved yet: untitled; nothing open: nothing.
+    const juce::File session(juce::String::fromUTF8("/tmp/song/error二重唱.pitchnetproj")), track("/tmp/song/error - Lead_rei.pitchnet"),
+        wav("/tmp/song/error - Lead vocal - rei.wav");
+    CHECK(windowtitle::text(session, track, true, "Untitled") == juce::String::fromUTF8("error二重唱"));
+    CHECK(windowtitle::text({}, track, true, "Untitled") == "error - Lead_rei");
+    CHECK(windowtitle::text({}, wav, true, "Untitled") == "Untitled");
+    CHECK(windowtitle::text({}, {}, true, "Untitled") == "Untitled");
+    CHECK(windowtitle::text({}, {}, false, "Untitled").isEmpty());
 #if JUCE_MAC
     auto& desktop = juce::Desktop::getInstance();
     const float scaleBefore = desktop.getGlobalScaleFactor();
@@ -273,6 +283,9 @@ void theTitleBarZooms()
         CHECK(PlatformUtils::zoomedFrame(peer->getNativeHandle(), offered) != offered); // JUCE's own answer
         PlatformUtils::configureStandaloneTitleBar(peer->getNativeHandle());
         CHECK(PlatformUtils::zoomedFrame(peer->getNativeHandle(), offered) == offered);
+        // The project's name in the title bar (the user, 2026-11-30).
+        PlatformUtils::showTitle(peer->getNativeHandle(), "error二重唱");
+        CHECK(PlatformUtils::titleOf(peer->getNativeHandle()) == "error二重唱");
         window.removeFromDesktop();
     }
     desktop.setGlobalScaleFactor(scaleBefore);

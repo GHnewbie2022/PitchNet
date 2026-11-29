@@ -214,6 +214,8 @@
   "progress.analyzing_title": "正在分析音频...",
   "progress.loading_project_title": "正在读取项目...",
   "mixer.add_lead": "人声轨",
+  "mixer.source_missing": "找不到这个文件",
+  "title.untitled": "未命名项目",
   "progress.extracting_pitch": "正在检测音高...",
   "dialog.select_track_files": "选择要加入的音频或轨道文件",
   "mixer.add_reference": "参考轨",
