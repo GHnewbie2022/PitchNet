@@ -98,8 +98,9 @@ int main()
 
   // The note splitter's noise fixed (NoteNoise.h; the user, 2026-11-29):
   // the same notes every time, one chunk after another or four at once.
-  CHECK(game.givesSegmenterNoise());
-  notenoise::fixed = true;
+  // Fixed unless told otherwise: the standalone and the plug-in alike (the
+  // user, 2026-11-29: the plug-in too; neither sets it).
+  CHECK(game.givesSegmenterNoise() && notenoise::fixed.load());
   const auto same = [](const std::vector<GAMEDetector::NoteEvent> &a, const std::vector<GAMEDetector::NoteEvent> &b) {
     if (a.size() != b.size())
       return false;
@@ -135,7 +136,6 @@ int main()
   notenoise::fill(d, 1000, 0, false);
   CHECK(c != d); // not fixed: drawn anew, as the model drew it
 
-  notenoise::fixed = false;
   analysisparallel::rmvpeChunks = 1;
   analysisparallel::gameChunks = 1;
   std::printf("AnalysisParallelTests: all passed\n");

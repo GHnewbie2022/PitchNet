@@ -7,16 +7,17 @@
 
 /**
  * The noise GAME's segmenter draws at each of its steps (OnnxGraphEdit.h
- * makes it an input). Fixed (the standalone; the user, 2026-11-29): the same
+ * makes it an input). Fixed (the user, 2026-11-29): the same
  * recording is split into the same notes every time - drawn from the
  * chunk's place in the recording and the step, so neither the order chunks
- * run in nor how many run at once changes it. Not fixed (the default, and
- * the plug-in's): drawn anew each time, as the model drew it itself. Either
- * way uniform in [0, 1), as the model's own RandomUniformLike.
+ * run in nor how many run at once changes it. Fixed by default, in the
+ * standalone and the plug-in alike (the user, 2026-11-29: the plug-in too).
+ * Not fixed: drawn anew each time, as the model drew it itself. Either way
+ * uniform in [0, 1), as the model's own RandomUniformLike.
  */
 namespace notenoise
 {
-inline std::atomic<bool> fixed{false};
+inline std::atomic<bool> fixed{true};
 
 /** `noise` filled for the chunk starting at `chunkStart` (model samples),
  *  segmenter step `step`. */
