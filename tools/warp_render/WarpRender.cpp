@@ -12,6 +12,7 @@
 // the whole file). Run from the repository root so Resources/models is found.
 // --snapshot draws the piano roll in the Warp and Timing tools to
 // <prefix>_*.png, with a drag of the first anchor pushed past its limit.
+#include "../../Source/Audio/AnalysisParallel.h"
 #include "../../Source/Audio/SourceAudio.h"
 #include "../../Source/Audio/TailPad.h"
 #include "../../Source/Audio/AudioEngine.h"
@@ -1588,6 +1589,17 @@ static int leadMemory(const juce::File &input, int copies, bool stretch)
   else
   {
     const double t0 = clock();
+    // PITCHNET_ANALYSIS_CACHE: analyses kept there, as the App keeps them
+    // (AnalysisCache.h); run twice, the second opens what the first kept.
+    if (const char *kept = std::getenv("PITCHNET_ANALYSIS_CACHE"); kept != nullptr && *kept != 0)
+      controller.setAnalysisCacheFolder(juce::File(juce::String::fromUTF8(kept)));
+    // PITCHNET_STANDALONE_ANALYSIS: chunks side by side, as the App runs them
+    // (AnalysisParallel.h); without, one after another as the plug-in does.
+    if (std::getenv("PITCHNET_STANDALONE_ANALYSIS") != nullptr)
+    {
+      analysisparallel::rmvpeChunks = analysisparallel::kStandaloneRmvpeChunks;
+      analysisparallel::gameChunks = analysisparallel::kStandaloneGameChunks;
+    }
     std::atomic<bool> loaded{false}, failed{false};
     controller.loadAudioFileAsync(
         input, [](double, const juce::String &) {},
@@ -1601,6 +1613,23 @@ static int leadMemory(const juce::File &input, int copies, bool stretch)
       return 1;
     }
     std::printf("time       analyse the recording %.0f ms\n", clock() - t0);
+    {
+      // What was opened, to compare a kept analysis with a fresh one.
+      const auto &opened = *controller.getProject();
+      const auto &data = opened.getAudioData();
+      const auto saved = juce::JSON::toString(ProjectSerializer::toSavedJson(opened));
+      juce::int64 sound = 0;
+      for (const auto *buffer : {&data.waveform, &data.originalWaveform})
+        for (int c = 0; c < buffer->getNumChannels(); ++c)
+          sound = sound * 31 + juce::String::toHexString(buffer->getReadPointer(c),
+                                                         buffer->getNumSamples() * 4, 0).hashCode64();
+      if (const char *dump = std::getenv("PITCHNET_ANALYSIS_DUMP"); dump != nullptr && *dump != 0)
+        juce::File(juce::String::fromUTF8(dump)).replaceWithText(saved);
+      std::printf("analysis   saved %s, sound %s, notes %d, frames %d\n",
+                  juce::String::toHexString(saved.hashCode64()).toRawUTF8(),
+                  juce::String::toHexString(sound).toRawUTF8(), static_cast<int>(opened.getNotes().size()),
+                  static_cast<int>(data.f0.size()));
+    }
   }
   stamp("project open");
 

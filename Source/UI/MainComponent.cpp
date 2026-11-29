@@ -19,6 +19,7 @@
 #include "../Utils/OnnxRuntime.h"
 #include "../Utils/OnnxRuntimeLoader.h"
 #include "../Utils/PlatformPaths.h"
+#include "../Audio/AnalysisParallel.h"
 #include "../Utils/SHA256Utils.h"
 #include "../Utils/UI/WindowSizing.h"
 #include "../Utils/UI/UiScale.h"
@@ -712,6 +713,14 @@ MainComponent::MainComponent(bool enableAudioDevice)
         settingsManager->getSynthesisEngineType());
     editorController->setDeviceConfig(settingsManager->getDevice(),
                                       settingsManager->getGPUDeviceId());
+    // Recordings analysed once are not analysed again (AnalysisCache.h).
+    if (!isPluginMode())
+    {
+      editorController->setAnalysisCacheFolder(PlatformPaths::getAnalysisCacheDirectory());
+      // A recording's chunks analysed side by side (AnalysisParallel.h).
+      analysisparallel::rmvpeChunks = analysisparallel::kStandaloneRmvpeChunks;
+      analysisparallel::gameChunks = analysisparallel::kStandaloneGameChunks;
+    }
     editorController->onSynthesisEngineFallback =
         [safeThis = juce::Component::SafePointer<MainComponent>(this)](
             SynthesisEngineType type)

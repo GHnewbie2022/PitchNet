@@ -1,6 +1,8 @@
 #include "RMVPEPitchDetector.h"
+#include "AnalysisParallel.h"
 #include "../Utils/AppLogger.h"
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <thread>
@@ -457,16 +459,30 @@ std::vector<float> RMVPEPitchDetector::extractF0(const float *audio,
 
     // Long audio: process in chunks
     std::vector<float> allF0;
-    int pos = 0;
     int totalSamples = static_cast<int>(audio16k.size());
+    std::vector<int> starts;
+    for (int at = 0; at < totalSamples; at += MAX_CHUNK_SAMPLES - OVERLAP_SAMPLES)
+      starts.push_back(at);
+    std::vector<std::vector<float>> chunks(starts.size());
+    // Side by side when the App asks (AnalysisParallel.h), joined in order.
+    const int workers = std::max(1, analysisparallel::rmvpeChunks.load());
+    std::atomic<size_t> next{0};
+    auto work = [&] {
+      for (size_t i = next++; i < starts.size(); i = next++)
+        chunks[i] = extractF0Chunk(audio16k.data() + starts[i],
+                                   std::min(starts[i] + MAX_CHUNK_SAMPLES, totalSamples) - starts[i], threshold);
+    };
+    std::vector<std::thread> pool;
+    for (int i = 1; i < workers; ++i)
+      pool.emplace_back(work);
+    work();
+    for (auto &t : pool)
+      t.join();
 
-    while (pos < totalSamples)
+    for (size_t i = 0; i < starts.size(); ++i)
     {
-      int chunkEnd = std::min(pos + MAX_CHUNK_SAMPLES, totalSamples);
-      int chunkSize = chunkEnd - pos;
-
-      auto chunkF0 =
-          extractF0Chunk(audio16k.data() + pos, chunkSize, threshold);
+      const int pos = starts[i];
+      auto chunkF0 = std::move(chunks[i]);
       if (chunkF0.empty())
         return {};
 
@@ -485,8 +501,6 @@ std::vector<float> RMVPEPitchDetector::extractF0(const float *audio,
                        chunkF0.end());
         }
       }
-
-      pos += MAX_CHUNK_SAMPLES - OVERLAP_SAMPLES;
     }
 
     return allF0;
@@ -520,13 +534,19 @@ std::vector<float> RMVPEPitchDetector::extractF0Chunk(const float *audio16k,
     return {};
   }
 
-  thresholdScratch[0] = threshold;
+  // Per call, not the detector's: chunks of one recording run side by side
+  // (extractF0), each with its own buffers; the session runs them at once.
+  std::array<int64_t, 2> waveformShapeScratch{1, 0};
+  std::array<int64_t, 3> melShapeScratch{1, N_MELS, 0};
+  std::array<int64_t, 1> thresholdShapeScratch{1};
+  std::array<float, 1> thresholdScratch{threshold};
+  std::vector<float> melInputScratch;
+  std::vector<float> latentScratch;
+  std::vector<Ort::Value> inputTensorScratch;
 
   static const auto memoryInfo = Ort::MemoryInfo::CreateCpu(
       OrtAllocatorType::OrtArenaAllocator, OrtMemType::OrtMemTypeDefault);
   static const Ort::RunOptions runOptions{nullptr};
-
-  inputTensorScratch.clear();
 
   std::vector<std::vector<float>> mel;
   if (usesMelInput)

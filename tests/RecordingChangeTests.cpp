@@ -4,6 +4,7 @@
 #include <algorithm>
 #include "TestAssert.h"
 
+#include "../Source/Audio/AnalysisCache.h"
 #include "../Source/Audio/RecordingChange.h"
 #include "../Source/Audio/SourceAudio.h"
 #include "../Source/Audio/WarpLayer.h"
@@ -501,6 +502,73 @@ void anotherFileTakesTheRecordingsPlace()
 }
 } // namespace
 
+// A recording's analysis kept (AnalysisCache.h; the user, 2026-11-29: a WAV
+// from the recent files analysed again for 10 s): read back as it was kept,
+// as if just analysed; not for a recording changed since; named by the
+// recording and the settings; no more than kept.
+void analysesAreKept()
+{
+  const auto folder = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("AnalysisCacheTests");
+  folder.deleteRecursively();
+  const auto file = juce::File::createTempFile(".wav");
+  writeRecording(file, recordingOf(3.0));
+  Project analysed;
+  CHECK(ProjectSerializer::fromJson(analysed, savedProjectOf(file)));
+  CHECK(recordingchange::openLinked(analysed, file, samePitch).result == recordingchange::Opened::Result::opened);
+  analysed.setLinksRecording(false);
+
+  const auto sha = SHA256Utils::fileSHA256(file);
+  const auto kept = analysiscache::fileFor(folder, sha, "detector Ensemble, device CPU, build 1");
+  CHECK(kept.getParentDirectory() == folder && kept.hasFileExtension("pitchnet"));
+  CHECK(analysiscache::fileFor(folder, sha, "detector RMVPE, device CPU, build 1") != kept);
+  CHECK(analysiscache::fileFor(folder, sha, "detector Ensemble, device CPU, build 2") != kept);
+  CHECK(analysiscache::fileFor(folder, sha.toUpperCase(), "detector Ensemble, device CPU, build 1") == kept);
+  CHECK(analysiscache::load(kept, file) == nullptr); // none kept yet
+
+  CHECK(analysiscache::store(analysed, kept) && kept.existsAsFile());
+  CHECK(kept.getSize() < 2 * 1024 * 1024); // the analysis, not the audio
+  std::vector<double> said;
+  auto back = analysiscache::load(kept, file, [&](double p) { said.push_back(p); });
+  CHECK(back != nullptr && !said.empty() && said.back() == 1.0);
+  CHECK(back->getProjectFilePath() == juce::File{} && !back->isModified() && !back->linksRecording());
+  CHECK(back->getFilePath() == file);
+  CHECK(juce::JSON::toString(ProjectSerializer::toSavedJson(*back)) ==
+        juce::JSON::toString(ProjectSerializer::toSavedJson(analysed)));
+  const auto &a = analysed.getAudioData();
+  const auto &b = back->getAudioData();
+  CHECK(a.waveform.getNumSamples() == b.waveform.getNumSamples() &&
+        a.originalWaveform.getNumSamples() == b.originalWaveform.getNumSamples());
+  for (int i = 0; i < a.waveform.getNumSamples(); ++i)
+    CHECK(a.waveform.getSample(0, i) == b.waveform.getSample(0, i) &&
+          a.originalWaveform.getSample(0, i) == b.originalWaveform.getSample(0, i));
+  CHECK(a.f0 == b.f0 && a.voicedMask == b.voicedMask && a.melSpectrogram == b.melSpectrogram);
+
+  // The recording changed since (same length, other samples): not used.
+  AudioData read;
+  CHECK(sourceaudio::load(read, file));
+  writeRecording(file, cleaned(read.sourceAudio));
+  CHECK(analysiscache::load(kept, file) == nullptr);
+
+  // No more than kept: the ones opened longest ago go.
+  for (int i = 0; i < 5; ++i)
+  {
+    const auto extra = folder.getChildFile("old" + juce::String(i) + ".pitchnet");
+    CHECK(extra.replaceWithText("{}"));
+    extra.setLastModificationTime(juce::Time::getCurrentTime() - juce::RelativeTime::days(10 - i));
+  }
+  analysiscache::prune(folder, 3);
+  CHECK(folder.findChildFiles(juce::File::findFiles, false, "*.pitchnet").size() == 3);
+  CHECK(kept.existsAsFile() && folder.getChildFile("old4.pitchnet").existsAsFile() &&
+        folder.getChildFile("old3.pitchnet").existsAsFile() && !folder.getChildFile("old2.pitchnet").existsAsFile());
+  // Nothing without its recording known (it would hold the audio).
+  Project unknown;
+  CHECK(!analysiscache::store(unknown, folder.getChildFile("unknown.pitchnet")));
+
+  folder.deleteRecursively();
+  file.deleteFile();
+  std::printf("  analyses kept: read back as kept, not for a changed recording, at most kept\n");
+}
+
 int main()
 {
   juce::ScopedJuceInitialiser_GUI juce;
@@ -511,6 +579,7 @@ int main()
   bakedContoursFollowAsFarAsTheyFollowedTheRecording();
   aRecordingOverwrittenAndThenSavedIsStillFound();
   anotherFileTakesTheRecordingsPlace();
+  analysesAreKept();
   std::printf("RecordingChangeTests passed\n");
   return 0;
 }

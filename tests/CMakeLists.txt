@@ -13,6 +13,7 @@
 #   ctest --test-dir build --output-on-failure
 
 set(PITCHNET_TEST_SOURCES
+    AnalysisParallelTests.cpp
     AudioEngineLayerTests.cpp
     AudioEngineSwapTests.cpp
     AraRegionMergeTests.cpp

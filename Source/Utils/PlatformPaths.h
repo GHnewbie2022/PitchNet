@@ -244,6 +244,19 @@ namespace PlatformPaths
 #endif
     }
 
+    /** Recordings' analyses kept (AnalysisCache.h): the system may clear
+     *  them; they are made again. macOS: ~/Library/Caches/PitchNet/Analyses. */
+    inline juce::File getAnalysisCacheDirectory()
+    {
+#if JUCE_MAC
+        return juce::File::getSpecialLocation(juce::File::userHomeDirectory)
+            .getChildFile("Library/Caches/PitchNet/Analyses");
+#else
+        return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
+            .getChildFile("PitchNet/Analyses");
+#endif
+    }
+
     inline juce::File getConfigDirectory()
     {
         // All platforms use userApplicationDataDirectory

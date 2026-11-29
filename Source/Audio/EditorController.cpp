@@ -6,6 +6,7 @@
 #include "../Utils/AudioResampler.h"
 #include "SourceAudio.h"
 #include "RecordingChange.h"
+#include "AnalysisCache.h"
 #include "../Utils/SHA256Utils.h"
 #include "../Utils/ScaleUtils.h"
 #include "../Utils/Constants.h"
@@ -577,7 +578,26 @@ void EditorController::loadAudioFileAsync(
     }
 
     updateProgress(0.17, TR("progress.analyzing_audio"));
-    analyzeAudio(*newProject, updateProgress);
+    // Analysed before (standalone, AnalysisCache.h): opened as a track
+    // file is, in under a second instead of the analysis.
+    const auto cacheFolder = getAnalysisCacheFolder();
+    const auto cacheFile = cacheFolder != juce::File{}
+                               ? analysiscache::fileFor(cacheFolder, newProject->getAudioSha256(),
+                                                        analysisSettings())
+                               : juce::File{};
+    auto kept = cacheFile != juce::File{}
+                    ? analysiscache::load(cacheFile, file,
+                                          [&](double p) {
+                                            updateProgress(0.17 + 0.78 * p, TR("progress.analyzing_audio"));
+                                          })
+                    : nullptr;
+    const bool fromBefore = kept != nullptr;
+    if (fromBefore) {
+      LOG("Analysis kept from before: " + cacheFile.getFileName());
+      newProject = std::move(kept);
+    } else {
+      analyzeAudio(*newProject, updateProgress);
+    }
 
     if (cancelLoadingFlag.load()) {
       isLoadingAudio = false;
@@ -589,10 +609,17 @@ void EditorController::loadAudioFileAsync(
     updateProgress(0.95, TR("progress.finalizing"));
 
     // Store pristine original waveform in AudioData for blend-based synthesis
-    audioData.originalWaveform.makeCopyOf(audioData.waveform);
+    auto &analysed = newProject->getAudioData();
+    analysed.originalWaveform.makeCopyOf(analysed.waveform);
 
     juce::AudioBuffer<float> originalWaveform;
-    originalWaveform.makeCopyOf(audioData.waveform);
+    originalWaveform.makeCopyOf(analysed.waveform);
+
+    // Kept once analysed, with the analysis copy beside it (a linked track
+    // file needs both; without, it would hold the audio itself).
+    if (!fromBefore && cacheFile != juce::File{} && !analysed.f0.empty() &&
+        !analysiscache::store(*newProject, cacheFile))
+      LOG("Analysis could not be kept: " + cacheFile.getFullPathName());
 
     juce::MessageManager::callAsync(
         [this, project = std::move(newProject),
@@ -1942,4 +1969,25 @@ void EditorController::segmentIntoNotesImpl(Project &targetProject,
 
   if (!audioData.f0.empty())
     PitchCurveProcessor::rebuildCurvesFromSource(targetProject, audioData.f0);
+}
+
+void EditorController::setAnalysisCacheFolder(const juce::File &folder)
+{
+  const std::lock_guard<std::mutex> lock(analysisCacheMutex);
+  analysisCacheFolder = folder;
+}
+
+juce::File EditorController::getAnalysisCacheFolder() const
+{
+  const std::lock_guard<std::mutex> lock(analysisCacheMutex);
+  return analysisCacheFolder;
+}
+
+juce::String EditorController::analysisSettings() const
+{
+  // A build of the App is another analysis: the code may have changed.
+  static const auto build = juce::String(
+      juce::File::getSpecialLocation(juce::File::currentExecutableFile).getLastModificationTime().toMilliseconds());
+  return "detector " + juce::String(pitchDetectorTypeToString(pitchDetectorType)) + ", device " + device +
+         ", build " + build;
 }

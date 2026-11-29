@@ -103,6 +103,13 @@ public:
                          const LoadCompleteCallback &onComplete);
   void requestCancelLoading();
 
+  /** Where recordings' analyses are kept (AnalysisCache.h); none (the
+   *  default, and the plug-in's): analysed every time. */
+  void setAnalysisCacheFolder(const juce::File &folder);
+  juce::File getAnalysisCacheFolder() const;
+  /** What an analysis depends on besides the recording. */
+  juce::String analysisSettings() const;
+
   void resynthesizeIncrementalAsync(
       Project &project,
       const std::function<void(const juce::String &)> &onProgress,
@@ -182,6 +189,8 @@ private:
   SynthesisEngineType synthesisEngineType = defaultSynthesisEngineType();
   juce::String device = "CPU";
   int deviceId = 0;
+  mutable std::mutex analysisCacheMutex;
+  juce::File analysisCacheFolder;
 
   std::atomic<bool> shuttingDown{false};
   std::atomic<bool> isReloadingModels{false};

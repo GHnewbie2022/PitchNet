@@ -1,6 +1,9 @@
 #include "GAMEDetector.h"
+#include "AnalysisParallel.h"
 #include "../Utils/AppLogger.h"
 #include "../Utils/Localization.h"
+#include <atomic>
+#include <thread>
 #include <algorithm>
 #include <cmath>
 #include <chrono>
@@ -364,18 +367,51 @@ std::vector<GAMEDetector::NoteEvent> GAMEDetector::detectNotesWithProgress(
         std::vector<NoteEvent> allNotes;
         const double progressPerChunk = 0.90 / static_cast<double>(chunks.size());
 
-        for (size_t ci = 0; ci < chunks.size(); ++ci)
+        const int workers = std::max(1, analysisparallel::gameChunks.load());
+        if (workers == 1)
         {
-            const auto &chunk = chunks[ci];
-            std::vector<float> chunkWaveform(
-                waveform.begin() + chunk.startSample,
-                waveform.begin() + chunk.endSample);
+            for (size_t ci = 0; ci < chunks.size(); ++ci)
+            {
+                const auto &chunk = chunks[ci];
+                std::vector<float> chunkWaveform(
+                    waveform.begin() + chunk.startSample,
+                    waveform.begin() + chunk.endSample);
 
-            double base = 0.05 + static_cast<double>(ci) * progressPerChunk;
-            auto chunkNotes = processChunk(chunkWaveform, chunk.startSample,
-                                           progressCallback, base, progressPerChunk);
+                double base = 0.05 + static_cast<double>(ci) * progressPerChunk;
+                auto chunkNotes = processChunk(chunkWaveform, chunk.startSample,
+                                               progressCallback, base, progressPerChunk);
 
-            allNotes.insert(allNotes.end(), chunkNotes.begin(), chunkNotes.end());
+                allNotes.insert(allNotes.end(), chunkNotes.begin(), chunkNotes.end());
+            }
+        }
+        else
+        {
+            // Side by side (AnalysisParallel.h): each chunk on its own, the
+            // notes joined in order; progress said here as chunks finish.
+            std::vector<std::vector<NoteEvent>> found(chunks.size());
+            std::atomic<size_t> next{0};
+            std::atomic<size_t> done{0};
+            const auto caller = std::this_thread::get_id();
+            const auto work = [&] {
+                for (size_t ci = next++; ci < chunks.size(); ci = next++)
+                {
+                    const auto &chunk = chunks[ci];
+                    std::vector<float> chunkWaveform(waveform.begin() + chunk.startSample,
+                                                     waveform.begin() + chunk.endSample);
+                    found[ci] = processChunk(chunkWaveform, chunk.startSample, {}, 0.0, 0.0);
+                    const auto finished = ++done;
+                    if (progressCallback && std::this_thread::get_id() == caller)
+                        progressCallback(0.05 + static_cast<double>(finished) * progressPerChunk);
+                }
+            };
+            std::vector<std::thread> others;
+            for (int i = 1; i < workers; ++i)
+                others.emplace_back(work);
+            work();
+            for (auto &other : others)
+                other.join();
+            for (auto &chunkNotes : found)
+                allNotes.insert(allNotes.end(), chunkNotes.begin(), chunkNotes.end());
         }
 
         if (progressCallback)
