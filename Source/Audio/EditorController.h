@@ -130,9 +130,20 @@ public:
   bool detectPitch(const float *samples, int numSamples, int frames,
                    std::vector<float> &f0, std::vector<bool> &voiced);
 
+  /** GAME's notes found already, from the audio alone, while the pitch was
+   *  being found (analyzeAudio; the user, 2026-11-29: faster). */
+  struct EarlyNotes
+  {
+    bool ran = false;
+    std::vector<GAMEDetector::NoteEvent> notes;
+    std::vector<GAMEDetector::ChunkRange> chunks;
+    juce::String error;
+  };
+
   void segmentIntoNotes(Project &targetProject,
                         std::function<void()> onStreamingUpdate = nullptr,
-                        std::function<void(double)> onProgress = nullptr);
+                        std::function<void(double)> onProgress = nullptr,
+                        const EarlyNotes *early = nullptr);
 
   void analyzeAudioAsync(
       const std::function<void(Project &)> &onProjectReady,
@@ -156,7 +167,8 @@ private:
                         std::function<void()> onComplete);
   void segmentIntoNotesImpl(Project &targetProject,
                             std::function<void()> onStreamingUpdate,
-                            std::function<void(double)> onProgress);
+                            std::function<void(double)> onProgress,
+                            const EarlyNotes *early);
   static void reportAnalysisException(const juce::String &where,
                                       const juce::String &what);
   GPUProvider getProviderFromDevice(const juce::String &device) const;

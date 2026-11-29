@@ -1,8 +1,10 @@
 #include "RMVPEPitchDetector.h"
+#include "OrtThreads.h"
 #include "AnalysisParallel.h"
 #include "../Utils/AppLogger.h"
 #include <algorithm>
 #include <atomic>
+#include <mutex>
 #include <chrono>
 #include <cmath>
 #include <thread>
@@ -26,6 +28,7 @@ Ort::SessionOptions createCpuFallbackSessionOptions()
   const int numThreads =
       std::max(1u, std::thread::hardware_concurrency()) / 2;
   sessionOptions.SetIntraOpNumThreads(std::max(numThreads, 2));
+  ortthreads::noSpinning(sessionOptions);
   sessionOptions.EnableMemPattern();
   return sessionOptions;
 }
@@ -52,11 +55,13 @@ bool RMVPEPitchDetector::loadModel(const juce::File &modelPath,
     {
       const int numThreads = std::max(1u, std::thread::hardware_concurrency()) / 2;
       sessionOptions.SetIntraOpNumThreads(std::max(numThreads, 2));
+      ortthreads::noSpinning(sessionOptions);
       sessionOptions.EnableMemPattern();
     }
     else
     {
       sessionOptions.SetIntraOpNumThreads(1);
+      ortthreads::noSpinning(sessionOptions);
       sessionOptions.SetInterOpNumThreads(1);
     }
 
@@ -471,17 +476,18 @@ std::vector<float> RMVPEPitchDetector::extractF0(const float *audio,
     // Side by side when the App asks (AnalysisParallel.h), joined in order.
     const int workers = std::max(1, analysisparallel::rmvpeChunks.load());
     std::atomic<size_t> next{0};
-    std::atomic<size_t> done{0};
-    const auto caller = std::this_thread::get_id();
+    std::mutex saying;
+    size_t done = 0;
     auto work = [&] {
       for (size_t i = next++; i < starts.size(); i = next++)
       {
         chunks[i] = extractF0Chunk(audio16k.data() + starts[i],
                                    std::min(starts[i] + MAX_CHUNK_SAMPLES, totalSamples) - starts[i], threshold);
-        const auto finished = ++done;
-        // Said where it was asked for, as chunks finish.
-        if (progress && std::this_thread::get_id() == caller)
-          progress(static_cast<double>(finished) / static_cast<double>(starts.size()));
+        // Said as each chunk finishes, whichever thread ran it.
+        const std::lock_guard<std::mutex> held(saying);
+        ++done;
+        if (progress)
+          progress(static_cast<double>(done) / static_cast<double>(starts.size()));
       }
     };
     std::vector<std::thread> pool;

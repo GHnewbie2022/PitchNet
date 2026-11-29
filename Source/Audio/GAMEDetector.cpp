@@ -1,10 +1,12 @@
 #include "GAMEDetector.h"
+#include "OrtThreads.h"
 #include "AnalysisParallel.h"
 #include "NoteNoise.h"
 #include "OnnxGraphEdit.h"
 #include "../Utils/AppLogger.h"
 #include "../Utils/Localization.h"
 #include <atomic>
+#include <mutex>
 #include <optional>
 #include <thread>
 #include <algorithm>
@@ -167,11 +169,13 @@ GAMEDetector::createSessionOptions(GPUProvider provider, int deviceId)
         const int numThreads =
             std::max(1u, std::thread::hardware_concurrency()) / 2;
         options.SetIntraOpNumThreads(std::max(numThreads, 2));
+        ortthreads::noSpinning(options);
         options.EnableMemPattern();
     }
     else
     {
         options.SetIntraOpNumThreads(1);
+        ortthreads::noSpinning(options);
         options.SetInterOpNumThreads(1);
     }
 
@@ -265,8 +269,10 @@ bool GAMEDetector::loadModels(const juce::File &gameDir, GPUProvider provider,
         // single thread avoids thread-pool overhead on trivial ops.
         auto lightOpts = createSessionOptions(provider, deviceId);
         lightOpts.SetIntraOpNumThreads(1);
+        ortthreads::noSpinning(lightOpts);
         auto cpuLightOpts = createSessionOptions(GPUProvider::CPU, 0);
         cpuLightOpts.SetIntraOpNumThreads(1);
+        ortthreads::noSpinning(cpuLightOpts);
 
         // Load all required models
         struct ModelEntry
@@ -413,8 +419,12 @@ std::vector<GAMEDetector::NoteEvent> GAMEDetector::detectNotesWithProgress(
             // notes joined in order; progress said here as chunks finish.
             std::vector<std::vector<NoteEvent>> found(chunks.size());
             std::atomic<size_t> next{0};
-            std::atomic<size_t> done{0};
-            const auto caller = std::this_thread::get_id();
+            // As the share of the audio done: the chunks (cut at silences)
+            // are of any length.
+            std::mutex saying;
+            double done = 0.0, total = 0.0;
+            for (const auto &chunk : chunks)
+                total += static_cast<double>(chunk.endSample - chunk.startSample);
             const auto work = [&] {
                 for (size_t ci = next++; ci < chunks.size(); ci = next++)
                 {
@@ -422,9 +432,11 @@ std::vector<GAMEDetector::NoteEvent> GAMEDetector::detectNotesWithProgress(
                     std::vector<float> chunkWaveform(waveform.begin() + chunk.startSample,
                                                      waveform.begin() + chunk.endSample);
                     found[ci] = processChunk(chunkWaveform, chunk.startSample, {}, 0.0, 0.0);
-                    const auto finished = ++done;
-                    if (progressCallback && std::this_thread::get_id() == caller)
-                        progressCallback(0.05 + static_cast<double>(finished) * progressPerChunk);
+                    // Said as each chunk finishes, whichever thread ran it.
+                    const std::lock_guard<std::mutex> held(saying);
+                    done += static_cast<double>(chunk.endSample - chunk.startSample);
+                    if (progressCallback)
+                        progressCallback(0.05 + 0.90 * (total > 0.0 ? done / total : 1.0));
                 }
             };
             std::vector<std::thread> others;

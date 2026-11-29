@@ -8,6 +8,7 @@
 #include "RecordingChange.h"
 #include "AnalysisCache.h"
 #include "AnalysisProgress.h"
+#include "AnalysisParallel.h"
 #include "../Utils/SHA256Utils.h"
 #include "../Utils/ScaleUtils.h"
 #include "../Utils/Constants.h"
@@ -984,12 +985,36 @@ void EditorController::analyzeAudioImpl(
 
   int targetFrames = static_cast<int>(audioData.melSpectrogram.size());
 
-  onProgress(analysisprogress::pitch(0.0), TR("progress.extracting_pitch"));
-  // RMVPE is the longest of the pitch models: the bar follows its chunks
-  // (said on the thread that runs it; the callers' callbacks take any).
-  const auto pitchSaid = [&onProgress](double done) {
-    onProgress(analysisprogress::pitch(done), TR("progress.extracting_pitch"));
-  };
+  // The pitch and the notes side by side (AnalysisProgress.h): GAME needs
+  // the audio alone, and the pitch leaves cores free once FCPE is done. One
+  // bar for both, said from any thread.
+  analysisprogress::Together together(onProgress, TR("progress.extracting_pitch"),
+                                      TR("progress.detecting_notes"));
+  together.pitchAt(0.0);
+  // RMVPE is the longest of the pitch models: the bar follows its chunks.
+  const auto pitchSaid = [&together](double done) { together.pitchAt(done); };
+  const auto notesSaid = [&together](double done) { together.notesAt(done); };
+  std::shared_ptr<SharedInferenceModels> notesModels;
+  std::shared_ptr<GAMEDetector> notesGame;
+  {
+    const std::lock_guard<std::mutex> lock(modelPtrMutex);
+    notesModels = sharedModels;
+    notesGame = gameDetector;
+  }
+  std::future<EarlyNotes> earlyNotes;
+  if (analysisparallel::notesWithPitch.load() && notesGame && notesGame->isLoaded() && numSamples > 0)
+    earlyNotes = std::async(std::launch::async, [&, samples, numSamples]() {
+      EarlyNotes found;
+      auto gameLock = lockModel(notesModels, notesGame, &SharedInferenceModels::game,
+                                &SharedInferenceModels::gameMutex, shuttingDown);
+      if (shuttingDown.load())
+        return found;
+      found.notes = notesGame->detectNotesWithProgress(samples, numSamples, GAMEDetector::SAMPLE_RATE, notesSaid);
+      found.chunks = notesGame->getLastChunkRanges();
+      found.error = found.notes.empty() ? notesGame->getLastError() : juce::String();
+      found.ran = true;
+      return found;
+    });
 
   // Hold this analysis' models so a device switch on another thread cannot
   // free them mid-inference.
@@ -1360,7 +1385,8 @@ void EditorController::analyzeAudioImpl(
     // as original audio instead of vocoding them.
     breathsibilance::analyse(audioData, audioData.waveform);
 
-    onProgress(analysisprogress::kPreparePitch, TR("progress.preparing_pitch"));
+    together.pitchAt(1.0);
+    onProgress(together.now(), TR("progress.preparing_pitch"));
     audioData.cleanedF0 =
         F0Smoother::removeOutliers(audioData.rawF0, 1.5f);
     audioData.denseF0 = PitchCurveProcessor::interpolateWithUvMask(
@@ -1371,7 +1397,7 @@ void EditorController::analyzeAudioImpl(
   if (shuttingDown.load())
     return;
 
-  onProgress(analysisprogress::kVocoder, TR("progress.loading_vocoder"));
+  onProgress(together.now(), TR("progress.loading_vocoder"));
   auto modelPath = PlatformPaths::getVocoderModelFile();
 
   if (!modelPath.exists() && !vocoder->isLoaded())
@@ -1401,9 +1427,9 @@ void EditorController::analyzeAudioImpl(
   if (shuttingDown.load())
     return;
 
-  onProgress(analysisprogress::notes(0.0), TR("progress.detecting_notes"));
-  segmentIntoNotes(targetProject, nullptr, [&](double progress)
-                   { onProgress(analysisprogress::notes(progress), TR("progress.detecting_notes")); });
+  together.pitchAt(1.0);
+  const EarlyNotes early = earlyNotes.valid() ? earlyNotes.get() : EarlyNotes{};
+  segmentIntoNotes(targetProject, nullptr, notesSaid, &early);
 
   if (shuttingDown.load())
     return;
@@ -1585,12 +1611,13 @@ void EditorController::segmentIntoNotesAsync(
 
 void EditorController::segmentIntoNotes(Project &targetProject,
                                         std::function<void()> onStreamingUpdate,
-                                        std::function<void(double)> onProgress)
+                                        std::function<void(double)> onProgress,
+                                        const EarlyNotes *early)
 {
   try
   {
     segmentIntoNotesImpl(targetProject, std::move(onStreamingUpdate),
-                         std::move(onProgress));
+                         std::move(onProgress), early);
     // Remember how the analysis cut the notes, for "Restore note separation".
     for (auto &note : targetProject.getNotes())
       if (!note.isRest() && note.getAnalysisSpans().empty())
@@ -1609,7 +1636,8 @@ void EditorController::segmentIntoNotes(Project &targetProject,
 
 void EditorController::segmentIntoNotesImpl(Project &targetProject,
                                             std::function<void()> onStreamingUpdate,
-                                            std::function<void(double)> onProgress)
+                                            std::function<void(double)> onProgress,
+                                            const EarlyNotes *early)
 {
   auto &audioData = targetProject.getAudioData();
   auto &notes = targetProject.getNotes();
@@ -1667,17 +1695,33 @@ void EditorController::segmentIntoNotesImpl(Project &targetProject,
     int numSamples = audioData.waveform.getNumSamples();
     const int f0Size = static_cast<int>(audioData.f0.size());
 
-    auto gameLock = lockModel(models, game, &SharedInferenceModels::game,
-                              &SharedInferenceModels::gameMutex, shuttingDown);
-    if (shuttingDown.load())
-      return;
-    auto gameNotes = game->detectNotesWithProgress(
-        samples, numSamples, GAMEDetector::SAMPLE_RATE, onProgress);
-    // Copied under the lock: the ranges are this call's detector scratch state.
-    auto slicerChunks = game->getLastChunkRanges();
-    juce::String gameError = gameNotes.empty() ? game->getLastError() : juce::String();
-    if (gameLock.owns_lock())
-      gameLock.unlock();
+    std::vector<GAMEDetector::NoteEvent> gameNotes;
+    std::vector<GAMEDetector::ChunkRange> slicerChunks;
+    juce::String gameError;
+    if (early != nullptr && early->ran)
+    {
+      // Found while the pitch was (analyzeAudio): the same audio, the same
+      // detector.
+      gameNotes = early->notes;
+      slicerChunks = early->chunks;
+      gameError = early->error;
+      if (onProgress)
+        onProgress(1.0);
+    }
+    else
+    {
+      auto gameLock = lockModel(models, game, &SharedInferenceModels::game,
+                                &SharedInferenceModels::gameMutex, shuttingDown);
+      if (shuttingDown.load())
+        return;
+      gameNotes = game->detectNotesWithProgress(
+          samples, numSamples, GAMEDetector::SAMPLE_RATE, onProgress);
+      // Copied under the lock: the ranges are this call's detector scratch state.
+      slicerChunks = game->getLastChunkRanges();
+      gameError = gameNotes.empty() ? game->getLastError() : juce::String();
+      if (gameLock.owns_lock())
+        gameLock.unlock();
+    }
 
     // Like the pitch detectors, GAME can create GPU sessions successfully and
     // then fail inside Run() on some adapters/drivers (seen with DirectML).

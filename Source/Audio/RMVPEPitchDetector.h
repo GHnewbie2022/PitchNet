@@ -68,7 +68,8 @@ public:
      * @param threshold Confidence threshold (default 0.03)
      * @param progress How far it has come, 0 to 1, as its 30 s chunks
      *        finish (the user, 2026-11-29: the bar stood at 28 % through
-     *        the pitch); said on the calling thread.
+     *        the pitch); said from the thread that ran the chunk, never
+     *        back, one at a time.
      * @return F0 values in Hz (0 for unvoiced frames)
      */
     std::vector<float> extractF0(const float *audio, int numSamples,

@@ -8,6 +8,7 @@
 #include "../Source/Audio/AnalysisProgress.h"
 #include "../Source/Audio/GAMEDetector.h"
 #include "../Source/Audio/NoteNoise.h"
+#include "../Source/Audio/OrtThreads.h"
 #include "../Source/Audio/RMVPEPitchDetector.h"
 #include "../Source/Utils/OnnxRuntime.h"
 #include "../Source/Utils/PlatformPaths.h"
@@ -16,6 +17,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <mutex>
 #include <thread>
 
 namespace
@@ -54,9 +56,17 @@ int main()
     std::printf("AnalysisParallelTests: skipped (no models)\n");
     return 0;
   }
+  // The models' threads wait without spinning (OrtThreads.h).
+  {
+    Ort::SessionOptions options;
+    ortthreads::noSpinning(options);
+    CHECK(options.HasConfigEntry("session.intra_op.allow_spinning") &&
+          options.GetConfigEntry("session.intra_op.allow_spinning") == "0" &&
+          options.GetConfigEntry("session.inter_op.allow_spinning") == "0");
+  }
   // Side by side unless told otherwise: the standalone and the plug-in
   // alike (the user, 2026-11-29: the plug-in too; neither sets it).
-  CHECK(analysisparallel::rmvpeChunks.load() == 2 && analysisparallel::gameChunks.load() == 4);
+  CHECK(analysisparallel::rmvpeChunks.load() == 3 && analysisparallel::gameChunks.load() == 4 && analysisparallel::notesWithPitch.load());
   const int rate = 44100;
   const auto audio = sung(rate);
 
@@ -76,31 +86,80 @@ int main()
                                                      RMVPEPitchDetector::DEFAULT_THRESHOLD, {});
   CHECK(inItsLoop == oneByOne);
   // Said as its chunks finish (the user, 2026-11-29: the bar stood still
-  // through the pitch), one by one or side by side, on the calling thread;
-  // the pitch the same as unasked.
+  // through the pitch), one by one or side by side, from whichever thread
+  // ran the chunk, never back; the pitch the same as unasked.
   for (const int workers : {1, analysisparallel::kRmvpeChunks})
   {
     analysisparallel::rmvpeChunks = workers;
     std::vector<double> said;
-    const auto here = std::this_thread::get_id();
-    bool elsewhere = false;
     const auto told = rmvpe.extractF0(audio.data(), static_cast<int>(audio.size()), rate,
-                                      RMVPEPitchDetector::DEFAULT_THRESHOLD, [&](double p) {
-                                        said.push_back(p);
-                                        elsewhere = elsewhere || std::this_thread::get_id() != here;
-                                      });
-    CHECK(told == oneByOne && !elsewhere);
+                                      RMVPEPitchDetector::DEFAULT_THRESHOLD,
+                                      [&](double p) { said.push_back(p); }); // one at a time (its lock)
+    CHECK(told == oneByOne);
     CHECK(said.size() >= 2 && said.back() == 1.0);
     CHECK(std::count_if(said.begin(), said.end(), [](double p) { return p > 0.0 && p < 1.0; }) >= 1);
     for (size_t i = 1; i < said.size(); ++i)
       CHECK(said[i] >= said[i - 1]);
   }
-  // Where the steps sit on the analysis' bar: the pitch, the longest, a
-  // large share; in order, to the end.
-  CHECK(analysisprogress::kMel < analysisprogress::pitch(0.0) && analysisprogress::pitch(1.0) <= analysisprogress::kPreparePitch &&
-        analysisprogress::kPreparePitch <= analysisprogress::kVocoder && analysisprogress::kVocoder <= analysisprogress::notes(0.0) &&
-        analysisprogress::notes(1.0) == 1.0);
-  CHECK(analysisprogress::pitch(1.0) - analysisprogress::pitch(0.0) >= 0.4);
+  // One bar for the pitch and the notes found side by side (the user,
+  // 2026-11-29: smoother): the pitch the larger share, never back whatever
+  // thread says what, the status the pitch's until it is found.
+  {
+    CHECK(analysisprogress::work(0.0, 0.0) == analysisprogress::kWorkFrom &&
+          analysisprogress::work(1.0, 1.0) == analysisprogress::kWorkTo);
+    CHECK(analysisprogress::kPitchShare > analysisprogress::kNotesShare &&
+          std::abs(analysisprogress::kPitchShare + analysisprogress::kNotesShare - 1.0) < 1e-12);
+    std::mutex heardLock;
+    std::vector<std::pair<double, juce::String>> heard;
+    {
+      analysisprogress::Together together(
+          [&](double p, const juce::String &msg) {
+            const std::lock_guard<std::mutex> held(heardLock);
+            heard.push_back({p, msg});
+          },
+          "pitch", "notes", std::chrono::milliseconds(0));
+      std::thread a([&] { for (int i = 1; i <= 50; ++i) together.pitchAt(i / 50.0 * 0.9); });
+      std::thread b([&] { for (int i = 1; i <= 50; ++i) together.notesAt(i / 50.0); });
+      a.join();
+      b.join();
+      together.notesAt(0.5); // late, from before: changes nothing
+      together.pitchAt(1.0);
+    }
+    CHECK(!heard.empty() && std::abs(heard.back().first - analysisprogress::kWorkTo) < 1e-12 && heard.back().second == "notes");
+    for (size_t i = 1; i < heard.size(); ++i)
+      CHECK(heard[i].first >= heard[i - 1].first);
+    for (const auto &[p, msg] : heard)
+      CHECK(msg == (p < analysisprogress::kWorkTo ? juce::String("pitch") : juce::String("notes")) || msg == "pitch");
+    // Between things said: on at the pace so far, at most kCreepAhead more.
+    CHECK(std::abs(analysisprogress::creep(0.2, 0.4, 2.0, 2.0) - 0.5) < 1e-12); // 0.1 a second, capped at +0.10
+    CHECK(std::abs(analysisprogress::creep(0.2, 0.4, 4.0, 0.5) - 0.425) < 1e-12);
+    // Less than a second gone: the first guess, not one early word's pace.
+    CHECK(analysisprogress::creep(0.2, 0.25, 0.01, 0.1) < 0.25 + 0.02);
+    // Nothing said yet: the first guess's pace.
+    const double guess = (analysisprogress::kWorkTo - analysisprogress::kWorkFrom) / analysisprogress::kFirstGuessSeconds;
+    CHECK(std::abs(analysisprogress::creep(0.2, 0.2, 0.5, 0.5) - (0.2 + guess * 0.5)) < 1e-12);
+    CHECK(analysisprogress::creep(0.2, 0.95, 1.0, 5.0) < analysisprogress::kWorkTo);
+    // Left alone with its ticker, it creeps; no further than allowed.
+    std::vector<double> crept;
+    {
+      analysisprogress::Together ticking(
+          [&](double p, const juce::String &) {
+            const std::lock_guard<std::mutex> held(heardLock);
+            crept.push_back(p);
+          },
+          "pitch", "notes", std::chrono::milliseconds(10));
+      std::this_thread::sleep_for(std::chrono::milliseconds(100));
+      ticking.pitchAt(0.2); // 0.2 of the pitch in 0.1 s
+      std::this_thread::sleep_for(std::chrono::milliseconds(300));
+      ticking.pitchAt(0.21); // further, but short of where it crept: not said
+    }
+    for (size_t i = 1; i < crept.size(); ++i)
+      CHECK(crept[i] >= crept[i - 1]);
+    const double said = analysisprogress::work(0.2, 0.0);
+    CHECK(crept.size() >= 3 && crept.back() > said + 0.01 && crept.back() <= said + analysisprogress::kCreepAhead + 1e-9);
+    // It crept before anything was said, too (the first chunks take a second).
+    CHECK(crept.front() > analysisprogress::kWorkFrom && crept.front() < said);
+  }
   int voiced = 0;
   for (const float hz : oneByOne)
     voiced += hz > 0.0f ? 1 : 0;

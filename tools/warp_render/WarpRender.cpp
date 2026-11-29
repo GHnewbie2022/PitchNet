@@ -1601,14 +1601,28 @@ static int leadMemory(const juce::File &input, int copies, bool stretch)
     // before 2026-11-29 (NoteNoise.h); without, fixed as both now run.
     if (std::getenv("PITCHNET_NOTE_NOISE_DRAWN") != nullptr)
       notenoise::fixed = false;
+    // PITCHNET_NOTES_AFTER_PITCH: GAME after the pitch, as before 2026-11-29.
+    if (std::getenv("PITCHNET_NOTES_AFTER_PITCH") != nullptr)
+      analysisparallel::notesWithPitch = false;
+    // PITCHNET_RMVPE_CHUNKS / PITCHNET_GAME_CHUNKS: how many at once (to measure).
+    if (const char *n = std::getenv("PITCHNET_RMVPE_CHUNKS"))
+      analysisparallel::rmvpeChunks = std::max(1, std::atoi(n));
+    if (const char *n = std::getenv("PITCHNET_GAME_CHUNKS"))
+      analysisparallel::gameChunks = std::max(1, std::atoi(n));
     if (std::getenv("PITCHNET_ONE_CHUNK_AT_A_TIME") != nullptr)
     {
       analysisparallel::rmvpeChunks = 1;
       analysisparallel::gameChunks = 1;
     }
     std::atomic<bool> loaded{false}, failed{false};
+    // PITCHNET_PROGRESS_LOG: each progress said, with when (ms from the start).
+    const bool sayProgress = std::getenv("PITCHNET_PROGRESS_LOG") != nullptr;
     controller.loadAudioFileAsync(
-        input, [](double, const juce::String &) {},
+        input,
+        [sayProgress, t0, &clock](double p, const juce::String &msg) {
+          if (sayProgress)
+            std::printf("progress   %7.0f ms  %5.1f %%  %s\n", clock() - t0, p * 100.0, msg.toRawUTF8());
+        },
         [&](const juce::AudioBuffer<float> &) { loaded = true; }, [&]() {
           failed = true;
           loaded = true;

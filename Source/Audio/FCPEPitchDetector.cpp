@@ -1,4 +1,5 @@
 #include "FCPEPitchDetector.h"
+#include "OrtThreads.h"
 #include "../Utils/AppLogger.h"
 #include <algorithm>
 #include <chrono>
@@ -26,6 +27,7 @@ Ort::SessionOptions createCpuFallbackSessionOptions()
   const int numThreads =
       std::max(1u, std::thread::hardware_concurrency()) / 2;
   sessionOptions.SetIntraOpNumThreads(std::max(numThreads, 2));
+  ortthreads::noSpinning(sessionOptions);
   sessionOptions.EnableMemPattern();
   return sessionOptions;
 }
@@ -227,11 +229,13 @@ bool FCPEPitchDetector::loadModel(const juce::File &modelPath,
       const int numThreads =
           std::max(1u, std::thread::hardware_concurrency()) / 2;
       sessionOptions.SetIntraOpNumThreads(std::max(numThreads, 2));
+      ortthreads::noSpinning(sessionOptions);
       sessionOptions.EnableMemPattern();
     }
     else
     {
       sessionOptions.SetIntraOpNumThreads(1);
+      ortthreads::noSpinning(sessionOptions);
       sessionOptions.SetInterOpNumThreads(1);
     }
 
