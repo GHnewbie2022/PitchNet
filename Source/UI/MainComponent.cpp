@@ -20,6 +20,7 @@
 #include "../Utils/OnnxRuntimeLoader.h"
 #include "../Utils/PlatformPaths.h"
 #include "../Audio/AnalysisParallel.h"
+#include "../Audio/NoteNoise.h"
 #include "../Utils/SHA256Utils.h"
 #include "../Utils/UI/WindowSizing.h"
 #include "../Utils/UI/UiScale.h"
@@ -720,6 +721,8 @@ MainComponent::MainComponent(bool enableAudioDevice)
       // A recording's chunks analysed side by side (AnalysisParallel.h).
       analysisparallel::rmvpeChunks = analysisparallel::kStandaloneRmvpeChunks;
       analysisparallel::gameChunks = analysisparallel::kStandaloneGameChunks;
+      // The same recording split into the same notes every time (NoteNoise.h).
+      notenoise::fixed = true;
     }
     editorController->onSynthesisEngineFallback =
         [safeThis = juce::Component::SafePointer<MainComponent>(this)](

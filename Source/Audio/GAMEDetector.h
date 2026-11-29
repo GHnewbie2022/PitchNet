@@ -46,6 +46,16 @@ public:
                     GPUProvider provider = GPUProvider::CPU,
                     int deviceId = 0);
     bool isLoaded() const { return loaded; }
+    /** Whether the segmenter's noise is given (NoteNoise.h); else the
+     *  model draws its own (another model, or one this could not edit). */
+    bool givesSegmenterNoise() const
+    {
+#ifdef HAVE_ONNXRUNTIME
+        return !segmenterNoiseInput.empty();
+#else
+        return false;
+#endif
+    }
 
     std::vector<NoteEvent> detectNotes(const float *audio, int numSamples,
                                        int sampleRate);
@@ -121,8 +131,10 @@ private:
         std::vector<const char *> inputNames;
         std::vector<const char *> outputNames;
 
+        /** From `path`, or from `bytes` (the model edited) when given. */
         bool load(Ort::Env &env, const juce::File &path,
-                  const Ort::SessionOptions &options);
+                  const Ort::SessionOptions &options,
+                  const juce::MemoryBlock *bytes = nullptr);
         int findInput(const std::string &name) const;
         int findOutput(const std::string &name) const;
     };
@@ -130,6 +142,9 @@ private:
     std::unique_ptr<Ort::Env> onnxEnv;
     ModelSession encoder;
     ModelSession segmenter;
+    // The segmenter's noise, given as this input (OnnxGraphEdit.h,
+    // NoteNoise.h); empty: the model draws its own.
+    std::string segmenterNoiseInput;
     ModelSession estimator;
     ModelSession bd2dur;
 

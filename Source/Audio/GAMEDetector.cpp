@@ -1,8 +1,11 @@
 #include "GAMEDetector.h"
 #include "AnalysisParallel.h"
+#include "NoteNoise.h"
+#include "OnnxGraphEdit.h"
 #include "../Utils/AppLogger.h"
 #include "../Utils/Localization.h"
 #include <atomic>
+#include <optional>
 #include <thread>
 #include <algorithm>
 #include <cmath>
@@ -73,10 +76,15 @@ std::vector<float> GAMEDetector::resampleToModelRate(const float *audio,
 // ─── ModelSession helpers ───────────────────────────────────────────
 
 bool GAMEDetector::ModelSession::load(Ort::Env &env, const juce::File &path,
-                                      const Ort::SessionOptions &options)
+                                      const Ort::SessionOptions &options,
+                                      const juce::MemoryBlock *bytes)
 {
     try
     {
+        if (bytes != nullptr)
+            session = std::make_unique<Ort::Session>(env, bytes->getData(), bytes->getSize(), options);
+        else
+        {
 #ifdef _WIN32
         std::wstring modelPathW = path.getFullPathName().toWideCharPointer();
         session =
@@ -86,6 +94,7 @@ bool GAMEDetector::ModelSession::load(Ort::Env &env, const juce::File &path,
         session =
             std::make_unique<Ort::Session>(env, modelPathStr.c_str(), options);
 #endif
+        }
 
         Ort::AllocatorWithDefaultOptions allocator;
 
@@ -282,7 +291,21 @@ bool GAMEDetector::loadModels(const juce::File &gameDir, GPUProvider provider,
                 loaded = false;
                 return false;
             }
-            if (!entry.session->load(*onnxEnv, path, *entry.opts))
+            // The segmenter's noise as an input (NoteNoise.h): the file is
+            // read and edited here, the one on disk left as it is.
+            std::optional<juce::MemoryBlock> edited;
+            if (entry.session == &segmenter)
+            {
+                segmenterNoiseInput.clear();
+                juce::MemoryBlock original;
+                if (path.loadFileAsData(original))
+                    edited = onnxedit::outputAsInput(original, "RandomUniformLike", segmenterNoiseInput);
+                if (!edited)
+                    segmenterNoiseInput.clear();
+                LOG("GAME segmenter noise: " + juce::String(edited ? "given (" + segmenterNoiseInput + ")" : "the model's own"));
+            }
+            const juce::MemoryBlock *bytes = edited ? &*edited : nullptr;
+            if (!entry.session->load(*onnxEnv, path, *entry.opts, bytes))
             {
                 if (provider == GPUProvider::CPU)
                 {
@@ -293,7 +316,7 @@ bool GAMEDetector::loadModels(const juce::File &gameDir, GPUProvider provider,
                 LOG("Retrying GAME " + juce::String(entry.filename) +
                     " with CPU");
                 auto &cpuOpts = entry.opts == &lightOpts ? cpuLightOpts : cpuHeavyOpts;
-                if (!entry.session->load(*onnxEnv, path, cpuOpts))
+                if (!entry.session->load(*onnxEnv, path, cpuOpts, bytes))
                 {
                     loaded = false;
                     return false;
@@ -714,6 +737,10 @@ GAMEDetector::processChunk(const std::vector<float> &chunkWaveform, int chunkSta
         return idx >= 0 ? idx : 0;
     }();
 
+    // The segmenter's noise, drawn for each step (NoteNoise.h).
+    std::vector<float> noise(maskTSize);
+    const bool fixedNoise = notenoise::fixed.load();
+
     // Build input tensors once; only tVal and prevBoundaries data change per step.
     // Tensors wrap raw pointers, so updating the underlying data is sufficient.
     std::vector<Ort::Value> segInputs;
@@ -748,6 +775,9 @@ GAMEDetector::processChunk(const std::vector<float> &chunkWaveform, int chunkSta
         else if (name == "language")
             segInputs.emplace_back(Ort::Value::CreateTensor<int64_t>(
                 memInfo, &language, 1, langShape, 1));
+        else if (!segmenterNoiseInput.empty() && name == segmenterNoiseInput)
+            segInputs.emplace_back(Ort::Value::CreateTensor<float>(
+                memInfo, noise.data(), noise.size(), frameMaskShape, 2));
         else
         {
             LOG("GAME segmenter: unexpected input '" + juce::String(name) + "'");
@@ -763,6 +793,8 @@ GAMEDetector::processChunk(const std::vector<float> &chunkWaveform, int chunkSta
                    : 0.0f;
 
         // segInputs wraps raw pointers → tVal and prevBoundaries already updated in place
+        if (!segmenterNoiseInput.empty())
+            notenoise::fill(noise, chunkStartSample, step, fixedNoise);
 
         auto segOutputs = segmenter.session->Run(
             runOptions, segmenter.inputNames.data(), segInputs.data(),

@@ -1,9 +1,12 @@
 // A recording's chunks analysed side by side (Audio/AnalysisParallel.h; the
 // user, 2026-11-29: a WAV took 10 s to analyse): the pitch is the same
 // value for value as one chunk after another, and the notes come back in
-// the order of the recording. Needs the installed models (skipped without).
+// the order of the recording. With the note splitter's noise fixed
+// (NoteNoise.h), the same notes every time. Needs the installed models
+// (skipped without).
 #include "../Source/Audio/AnalysisParallel.h"
 #include "../Source/Audio/GAMEDetector.h"
+#include "../Source/Audio/NoteNoise.h"
 #include "../Source/Audio/RMVPEPitchDetector.h"
 #include "../Source/Utils/OnnxRuntime.h"
 #include "../Source/Utils/PlatformPaths.h"
@@ -93,6 +96,46 @@ int main()
   for (size_t i = 1; i < said.size(); ++i)
     CHECK(said[i] >= said[i - 1]);
 
+  // The note splitter's noise fixed (NoteNoise.h; the user, 2026-11-29):
+  // the same notes every time, one chunk after another or four at once.
+  CHECK(game.givesSegmenterNoise());
+  notenoise::fixed = true;
+  const auto same = [](const std::vector<GAMEDetector::NoteEvent> &a, const std::vector<GAMEDetector::NoteEvent> &b) {
+    if (a.size() != b.size())
+      return false;
+    for (size_t i = 0; i < a.size(); ++i)
+      if (a[i].startFrame != b[i].startFrame || a[i].endFrame != b[i].endFrame || a[i].midiNote != b[i].midiNote)
+        return false;
+    return true;
+  };
+  analysisparallel::gameChunks = 1;
+  const auto first = game.detectNotes(audio.data(), static_cast<int>(audio.size()), rate);
+  const auto again = game.detectNotes(audio.data(), static_cast<int>(audio.size()), rate);
+  analysisparallel::gameChunks = analysisparallel::kStandaloneGameChunks;
+  const auto fourAtOnce = game.detectNotes(audio.data(), static_cast<int>(audio.size()), rate);
+  CHECK(!first.empty() && same(first, again) && same(first, fourAtOnce));
+  // A model loaded again: still the same.
+  GAMEDetector reloaded;
+  CHECK(reloaded.loadModels(gameDir) && same(first, reloaded.detectNotes(audio.data(), static_cast<int>(audio.size()), rate)));
+  // The noise itself: from the chunk's place and the step alone, uniform in [0, 1).
+  std::vector<float> a(4000), b(4000), c(4000), d(4000);
+  notenoise::fill(a, 1000, 0, true);
+  notenoise::fill(b, 1000, 0, true);
+  notenoise::fill(c, 1000, 1, true);
+  notenoise::fill(d, 2000, 0, true);
+  CHECK(a == b && a != c && a != d);
+  double sum = 0.0;
+  for (const float v : a)
+  {
+    CHECK(v >= 0.0f && v < 1.0f);
+    sum += v;
+  }
+  CHECK(std::abs(sum / a.size() - 0.5) < 0.02);
+  notenoise::fill(c, 1000, 0, false);
+  notenoise::fill(d, 1000, 0, false);
+  CHECK(c != d); // not fixed: drawn anew, as the model drew it
+
+  notenoise::fixed = false;
   analysisparallel::rmvpeChunks = 1;
   analysisparallel::gameChunks = 1;
   std::printf("AnalysisParallelTests: all passed\n");
