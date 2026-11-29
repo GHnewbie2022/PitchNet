@@ -133,11 +133,24 @@ private:
 class LevelFader final : public MacroSlider
 {
 public:
-    LevelFader() { setScrollWheelEnabled(false); }
+    LevelFader()
+    {
+        setScrollWheelEnabled(false);
+        setSliderSnapsToMousePosition(false); // the dot moved by as much as dragged
+    }
+
+    /** Pressed on the dot (the user, 2026-11-29: a press elsewhere on the
+     *  bar moved the level by mistake). */
+    bool onThumb(juce::Point<int> at) const
+    {
+        const float radius = static_cast<float>(getLookAndFeel().getSliderThumbRadius(const_cast<LevelFader&>(*this)));
+        return std::abs(static_cast<float>(at.x) - getPositionOfValue(getValue())) <= radius + 2.0f;
+    }
 
     void mouseDown(const juce::MouseEvent& e) override
     {
-        ignoring = e.mods.isPopupMenu() || !e.mods.isLeftButtonDown();
+        ignoring = e.mods.isPopupMenu() || !e.mods.isLeftButtonDown()
+                   || (!onThumb(e.getPosition()) && !e.mods.isCommandDown()); // Cmd+click: back to 0 dB, anywhere
         if (!ignoring)
             MacroSlider::mouseDown(e);
         else if (getParentComponent() != nullptr)

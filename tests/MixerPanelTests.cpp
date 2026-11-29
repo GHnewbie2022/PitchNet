@@ -577,10 +577,23 @@ void theLevelByHand()
     pump();
     juce::PopupMenu::dismissAllActiveMenus();
     pump();
-    // The left button moves it.
-    fader->mouseDown(mouse(*fader, nearEnd));
-    fader->mouseUp(mouse(*fader, nearEnd));
-    CHECK(fader->getValue() != before && !levels.empty() && levels.back().first == "a");
+    // A left press on the bar away from the dot: not moved, not even dragged
+    // (the user, 2026-11-29: by mistake).
+    fader->setValue(-6.0, juce::dontSendNotification);
+    const double atSix = fader->getValue();
+    const int dot = juce::roundToInt(fader->getPositionOfValue(atSix));
+    const juce::Point<int> away(dot + 40, fader->getHeight() / 2);
+    fader->mouseDown(mouse(*fader, away));
+    fader->mouseDrag(mouse(*fader, away.translated(20, 0)));
+    fader->mouseUp(mouse(*fader, away.translated(20, 0)));
+    CHECK(fader->getValue() == atSix && levels.empty());
+    // The dot pressed: no jump; dragged: moved by as much.
+    const juce::Point<int> onDot(dot + 3, fader->getHeight() / 2);
+    fader->mouseDown(mouse(*fader, onDot));
+    CHECK(fader->getValue() == atSix);
+    fader->mouseDrag(mouse(*fader, onDot.translated(-30, 0)));
+    fader->mouseUp(mouse(*fader, onDot.translated(-30, 0)));
+    CHECK(fader->getValue() < atSix && !levels.empty() && levels.back().first == "a");
     levels.clear();
 
     // No wheel (the user, 2026-11-28: it moved levels by chance).
