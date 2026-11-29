@@ -213,6 +213,7 @@
   "progress.analyzing_title": "音声を解析中...",
   "progress.loading_project_title": "プロジェクトを読み込み中...",
   "mixer.add_lead": "ボーカルトラック",
+  "progress.extracting_pitch": "ピッチを抽出中...",
   "dialog.select_track_files": "追加する音声ファイルまたはトラックファイルを選択",
   "mixer.add_reference": "参照",
   "mixer.tag_editing": "編集中",

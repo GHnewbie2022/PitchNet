@@ -430,7 +430,8 @@ std::vector<float> RMVPEPitchDetector::decodeF0(const float *hidden,
 
 std::vector<float> RMVPEPitchDetector::extractF0(const float *audio,
                                                  int numSamples, int sampleRate,
-                                                 float threshold)
+                                                 float threshold,
+                                                 const std::function<void(double)> &progress)
 {
 #ifdef HAVE_ONNXRUNTIME
   lastError.clear();
@@ -453,8 +454,11 @@ std::vector<float> RMVPEPitchDetector::extractF0(const float *audio,
     if (static_cast<int>(audio16k.size()) <= MAX_CHUNK_SAMPLES)
     {
       // Short audio: process directly
-      return extractF0Chunk(audio16k.data(), static_cast<int>(audio16k.size()),
-                            threshold);
+      auto f0 = extractF0Chunk(audio16k.data(), static_cast<int>(audio16k.size()),
+                               threshold);
+      if (progress)
+        progress(1.0);
+      return f0;
     }
 
     // Long audio: process in chunks
@@ -467,10 +471,18 @@ std::vector<float> RMVPEPitchDetector::extractF0(const float *audio,
     // Side by side when the App asks (AnalysisParallel.h), joined in order.
     const int workers = std::max(1, analysisparallel::rmvpeChunks.load());
     std::atomic<size_t> next{0};
+    std::atomic<size_t> done{0};
+    const auto caller = std::this_thread::get_id();
     auto work = [&] {
       for (size_t i = next++; i < starts.size(); i = next++)
+      {
         chunks[i] = extractF0Chunk(audio16k.data() + starts[i],
                                    std::min(starts[i] + MAX_CHUNK_SAMPLES, totalSamples) - starts[i], threshold);
+        const auto finished = ++done;
+        // Said where it was asked for, as chunks finish.
+        if (progress && std::this_thread::get_id() == caller)
+          progress(static_cast<double>(finished) / static_cast<double>(starts.size()));
+      }
     };
     std::vector<std::thread> pool;
     for (int i = 1; i < workers; ++i)
@@ -478,6 +490,8 @@ std::vector<float> RMVPEPitchDetector::extractF0(const float *audio,
     work();
     for (auto &t : pool)
       t.join();
+    if (progress)
+      progress(1.0);
 
     for (size_t i = 0; i < starts.size(); ++i)
     {

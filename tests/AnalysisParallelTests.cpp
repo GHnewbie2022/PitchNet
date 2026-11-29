@@ -5,6 +5,7 @@
 // (NoteNoise.h), the same notes every time. Needs the installed models
 // (skipped without).
 #include "../Source/Audio/AnalysisParallel.h"
+#include "../Source/Audio/AnalysisProgress.h"
 #include "../Source/Audio/GAMEDetector.h"
 #include "../Source/Audio/NoteNoise.h"
 #include "../Source/Audio/RMVPEPitchDetector.h"
@@ -15,6 +16,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <thread>
 
 namespace
 {
@@ -73,6 +75,32 @@ int main()
   const auto inItsLoop = rmvpe.extractF0WithProgress(audio.data(), static_cast<int>(audio.size()), rate,
                                                      RMVPEPitchDetector::DEFAULT_THRESHOLD, {});
   CHECK(inItsLoop == oneByOne);
+  // Said as its chunks finish (the user, 2026-11-29: the bar stood still
+  // through the pitch), one by one or side by side, on the calling thread;
+  // the pitch the same as unasked.
+  for (const int workers : {1, analysisparallel::kRmvpeChunks})
+  {
+    analysisparallel::rmvpeChunks = workers;
+    std::vector<double> said;
+    const auto here = std::this_thread::get_id();
+    bool elsewhere = false;
+    const auto told = rmvpe.extractF0(audio.data(), static_cast<int>(audio.size()), rate,
+                                      RMVPEPitchDetector::DEFAULT_THRESHOLD, [&](double p) {
+                                        said.push_back(p);
+                                        elsewhere = elsewhere || std::this_thread::get_id() != here;
+                                      });
+    CHECK(told == oneByOne && !elsewhere);
+    CHECK(said.size() >= 2 && said.back() == 1.0);
+    CHECK(std::count_if(said.begin(), said.end(), [](double p) { return p > 0.0 && p < 1.0; }) >= 1);
+    for (size_t i = 1; i < said.size(); ++i)
+      CHECK(said[i] >= said[i - 1]);
+  }
+  // Where the steps sit on the analysis' bar: the pitch, the longest, a
+  // large share; in order, to the end.
+  CHECK(analysisprogress::kMel < analysisprogress::pitch(0.0) && analysisprogress::pitch(1.0) <= analysisprogress::kPreparePitch &&
+        analysisprogress::kPreparePitch <= analysisprogress::kVocoder && analysisprogress::kVocoder <= analysisprogress::notes(0.0) &&
+        analysisprogress::notes(1.0) == 1.0);
+  CHECK(analysisprogress::pitch(1.0) - analysisprogress::pitch(0.0) >= 0.4);
   int voiced = 0;
   for (const float hz : oneByOne)
     voiced += hz > 0.0f ? 1 : 0;

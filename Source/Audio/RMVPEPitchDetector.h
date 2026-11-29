@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include "../JuceHeader.h"
 #include "GPUProvider.h"
 #include <vector>
@@ -65,10 +66,14 @@ public:
      * @param numSamples Number of samples
      * @param sampleRate Original sample rate
      * @param threshold Confidence threshold (default 0.03)
+     * @param progress How far it has come, 0 to 1, as its 30 s chunks
+     *        finish (the user, 2026-11-29: the bar stood at 28 % through
+     *        the pitch); said on the calling thread.
      * @return F0 values in Hz (0 for unvoiced frames)
      */
     std::vector<float> extractF0(const float *audio, int numSamples,
-                                 int sampleRate, float threshold = DEFAULT_THRESHOLD);
+                                 int sampleRate, float threshold = DEFAULT_THRESHOLD,
+                                 const std::function<void(double)> &progress = {});
 
     /**
      * Extract F0 with progress callback.

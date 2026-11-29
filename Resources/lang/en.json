@@ -254,6 +254,7 @@
   "progress.analyzing_title": "Analyzing Audio...",
   "progress.loading_project_title": "Loading Project...",
   "mixer.add_lead": "Vocal track",
+  "progress.extracting_pitch": "Extracting pitch...",
   "dialog.select_track_files": "Choose recordings or track files to add",
   "mixer.add_reference": "Reference",
   "mixer.tag_editing": "Editing",

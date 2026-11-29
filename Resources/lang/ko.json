@@ -211,6 +211,7 @@
   "progress.analyzing_title": "오디오 분석 중...",
   "progress.loading_project_title": "프로젝트를 불러오는 중...",
   "mixer.add_lead": "보컬 트랙",
+  "progress.extracting_pitch": "음높이 추출 중...",
   "dialog.select_track_files": "추가할 녹음 또는 트랙 파일 선택",
   "mixer.add_reference": "참조",
   "mixer.tag_editing": "편집 중",

@@ -7,6 +7,7 @@
 #include "SourceAudio.h"
 #include "RecordingChange.h"
 #include "AnalysisCache.h"
+#include "AnalysisProgress.h"
 #include "../Utils/SHA256Utils.h"
 #include "../Utils/ScaleUtils.h"
 #include "../Utils/Constants.h"
@@ -596,7 +597,11 @@ void EditorController::loadAudioFileAsync(
       LOG("Analysis kept from before: " + cacheFile.getFileName());
       newProject = std::move(kept);
     } else {
-      analyzeAudio(*newProject, updateProgress);
+      // The analysis' own 0 to 1 (AnalysisProgress.h) between reading the
+      // file and finishing, so the bar never goes back at the end.
+      analyzeAudio(*newProject, [&](double p, const juce::String &msg) {
+        updateProgress(0.17 + 0.78 * juce::jlimit(0.0, 1.0, p), msg);
+      });
     }
 
     if (cancelLoadingFlag.load()) {
@@ -969,7 +974,7 @@ void EditorController::analyzeAudioImpl(
   const float *samples = audioData.waveform.getReadPointer(0);
   int numSamples = audioData.waveform.getNumSamples();
 
-  onProgress(0.175, TR("progress.mel_spectrogram"));
+  onProgress(analysisprogress::kMel, TR("progress.mel_spectrogram"));
   MelSpectrogram melComputer(audioData.sampleRate, N_FFT, HOP_SIZE, NUM_MELS,
                              FMIN, FMAX);
   audioData.melSpectrogram = melComputer.compute(samples, numSamples);
@@ -979,7 +984,12 @@ void EditorController::analyzeAudioImpl(
 
   int targetFrames = static_cast<int>(audioData.melSpectrogram.size());
 
-  onProgress(0.275, "Extracting pitch (F0)...");
+  onProgress(analysisprogress::pitch(0.0), TR("progress.extracting_pitch"));
+  // RMVPE is the longest of the pitch models: the bar follows its chunks
+  // (said on the thread that runs it; the callers' callbacks take any).
+  const auto pitchSaid = [&onProgress](double done) {
+    onProgress(analysisprogress::pitch(done), TR("progress.extracting_pitch"));
+  };
 
   // Hold this analysis' models so a device switch on another thread cannot
   // free them mid-inference.
@@ -1082,7 +1092,8 @@ void EditorController::analyzeAudioImpl(
     if (shuttingDown.load())
       return;
     extractedF0 = rmvpeModel->extractF0(samples, numSamples,
-                                        audioData.sampleRate);
+                                        audioData.sampleRate,
+                                        RMVPEPitchDetector::DEFAULT_THRESHOLD, pitchSaid);
     pitchInferenceError = rmvpeModel->getLastError();
   }
   else if (detectorType == PitchDetectorType::FCPE)
@@ -1126,7 +1137,8 @@ void EditorController::analyzeAudioImpl(
                     &SharedInferenceModels::rmvpeMutex, shuttingDown);
       if (shuttingDown.load())
         return std::vector<float>{};
-      return rmvpeModel->extractF0(samples, numSamples, audioData.sampleRate); });
+      return rmvpeModel->extractF0(samples, numSamples, audioData.sampleRate,
+                                   RMVPEPitchDetector::DEFAULT_THRESHOLD, pitchSaid); });
     auto runFcpe = std::async(std::launch::async, [&]
                               {
       const auto modelLock =
@@ -1348,7 +1360,7 @@ void EditorController::analyzeAudioImpl(
     // as original audio instead of vocoding them.
     breathsibilance::analyse(audioData, audioData.waveform);
 
-    onProgress(0.325, TR("progress.preparing_pitch"));
+    onProgress(analysisprogress::kPreparePitch, TR("progress.preparing_pitch"));
     audioData.cleanedF0 =
         F0Smoother::removeOutliers(audioData.rawF0, 1.5f);
     audioData.denseF0 = PitchCurveProcessor::interpolateWithUvMask(
@@ -1359,7 +1371,7 @@ void EditorController::analyzeAudioImpl(
   if (shuttingDown.load())
     return;
 
-  onProgress(0.375, TR("progress.loading_vocoder"));
+  onProgress(analysisprogress::kVocoder, TR("progress.loading_vocoder"));
   auto modelPath = PlatformPaths::getVocoderModelFile();
 
   if (!modelPath.exists() && !vocoder->isLoaded())
@@ -1389,10 +1401,9 @@ void EditorController::analyzeAudioImpl(
   if (shuttingDown.load())
     return;
 
-  onProgress(0.50, TR("progress.detecting_notes"));
+  onProgress(analysisprogress::notes(0.0), TR("progress.detecting_notes"));
   segmentIntoNotes(targetProject, nullptr, [&](double progress)
-                   { onProgress(0.50 + juce::jlimit(0.0, 1.0, progress) * 0.50,
-                                TR("progress.detecting_notes")); });
+                   { onProgress(analysisprogress::notes(progress), TR("progress.detecting_notes")); });
 
   if (shuttingDown.load())
     return;

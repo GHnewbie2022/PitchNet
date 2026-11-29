@@ -214,6 +214,7 @@
   "progress.analyzing_title": "正在分析音訊...",
   "progress.loading_project_title": "正在讀取專案...",
   "mixer.add_lead": "人聲軌",
+  "progress.extracting_pitch": "正在偵測音高...",
   "dialog.select_track_files": "選擇要加入的音檔或軌道檔",
   "mixer.add_reference": "參考軌",
   "mixer.tag_editing": "編輯中",

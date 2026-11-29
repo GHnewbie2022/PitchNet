@@ -251,6 +251,7 @@
   "progress.analyzing_title": "Analisando o áudio...",
   "progress.loading_project_title": "Carregando o projeto...",
   "mixer.add_lead": "Faixa de voz",
+  "progress.extracting_pitch": "Extraindo a altura...",
   "dialog.select_track_files": "Escolha gravações ou arquivos de faixa para adicionar",
   "mixer.add_reference": "Referência",
   "mixer.tag_editing": "Editando",
