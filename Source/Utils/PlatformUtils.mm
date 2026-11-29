@@ -8,6 +8,7 @@
 // platforms, so __APPLE__ is the correct guard.
 #if defined(__APPLE__)
 #import <Cocoa/Cocoa.h>
+#import <objc/runtime.h>
 
 namespace PlatformUtils
 {
@@ -27,6 +28,26 @@ namespace PlatformUtils
                 return [static_cast<NSView*>(nativeObject) window];
 
             return nil;
+        }
+
+        // The title bar double-clicked (or Option+green button): the window
+        // fills the screen's usable area, as other Apps' do, and a second time
+        // goes back (AppKit keeps the size before). JUCE works out this size
+        // from its constrainer and the window's bounds in scaled points while
+        // the screen is in points, so at 200 % the window grew to 1920 x 1200
+        // of a 2560 x 1410 screen (the user, 2026-11-30). The window is its
+        // own delegate (JUCE): its answer is replaced with the one AppKit
+        // offers, the screen's visible frame. Standalone only (only it calls
+        // this).
+        void zoomToTheScreen(NSWindow* window)
+        {
+            const SEL standardFrame = @selector(windowWillUseStandardFrame:defaultFrame:);
+            Class windowClass = object_getClass(window);
+            Method existing = class_getInstanceMethod(windowClass, standardFrame);
+            if (existing == nullptr)
+                return;
+            IMP fills = imp_implementationWithBlock(^NSRect(id, NSWindow*, NSRect offered) { return offered; });
+            class_replaceMethod(windowClass, standardFrame, fills, method_getTypeEncoding(existing));
         }
 
         NSColor* titleBarColour()
@@ -54,7 +75,22 @@ namespace PlatformUtils
             window.titleVisibility = NSWindowTitleHidden;
             window.titlebarAppearsTransparent = YES;
             window.backgroundColor = titleBarColour();
+            zoomToTheScreen(window);
         }
+    }
+
+    std::array<double, 4> zoomedFrame(void* nativeHandle, std::array<double, 4> offered)
+    {
+        NSWindow* window = getWindowFromNativeHandle(nativeHandle);
+        const SEL standardFrame = @selector(windowWillUseStandardFrame:defaultFrame:);
+        if (window == nil || ![window respondsToSelector:standardFrame])
+            return offered;
+        // As AppKit asks it (the window is its own delegate).
+        using Answer = NSRect (*)(id, SEL, NSWindow*, NSRect);
+        const auto answer = reinterpret_cast<Answer>([window methodForSelector:standardFrame]);
+        const NSRect r = answer(window, standardFrame, window,
+                                NSMakeRect(offered[0], offered[1], offered[2], offered[3]));
+        return {r.origin.x, r.origin.y, r.size.width, r.size.height};
     }
 }
 
@@ -64,6 +100,7 @@ namespace PlatformUtils
 {
     void setDarkAppearance(void*) {}
     void configureStandaloneTitleBar(void*) {}
+    std::array<double, 4> zoomedFrame(void*, std::array<double, 4> offered) { return offered; }
 }
 
 #endif

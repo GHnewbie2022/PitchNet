@@ -6,6 +6,7 @@
 #include "../Source/UI/ParameterPanel.h"
 #include "../Source/UI/Main/SharedControls.h"
 #include "../Source/UI/IMainView.h"
+#include "../Source/Utils/PlatformUtils.h"
 #include "TestAssert.h"
 
 #include <cstdio>
@@ -249,6 +250,35 @@ void thePluginHasThemToo()
     CHECK(activeTrackColour(tracks, "gone", true) == juce::Colour(kDefaultTrackColour));
 }
 
+// The title bar double-clicked fills the screen's usable area (the user,
+// 2026-11-30: at 200 % it grew to 1920 x 1200 of a 2560 x 1410 screen -
+// JUCE works the size out in scaled points against a screen in points).
+// The standalone window takes the frame AppKit offers.
+void theTitleBarZooms()
+{
+#if JUCE_MAC
+    auto& desktop = juce::Desktop::getInstance();
+    const float scaleBefore = desktop.getGlobalScaleFactor();
+    desktop.setGlobalScaleFactor(2.0f);
+    {
+        juce::DocumentWindow window("zoom", juce::Colours::black, juce::DocumentWindow::allButtons, false);
+        window.setUsingNativeTitleBar(true);
+        window.setResizable(true, true);
+        window.setResizeLimits(300, 200, 640, 360); // the screen's usable area, scaled
+        window.addToDesktop();
+        window.setBounds(100, 100, 400, 300);
+        auto* peer = window.getPeer();
+        CHECK(peer != nullptr);
+        const std::array<double, 4> offered{0.0, 30.0, 1280.0, 720.0};
+        CHECK(PlatformUtils::zoomedFrame(peer->getNativeHandle(), offered) != offered); // JUCE's own answer
+        PlatformUtils::configureStandaloneTitleBar(peer->getNativeHandle());
+        CHECK(PlatformUtils::zoomedFrame(peer->getNativeHandle(), offered) == offered);
+        window.removeFromDesktop();
+    }
+    desktop.setGlobalScaleFactor(scaleBefore);
+#endif
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI juce;
@@ -258,6 +288,7 @@ int main()
     inThePanel();
     theFieldsAndTheWheel();
     thePluginHasThemToo();
+    theTitleBarZooms();
     theSetting();
     std::printf("UiScaleTests: all passed\n");
     return 0;
