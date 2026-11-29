@@ -131,13 +131,28 @@ int main()
     for (const auto &[p, msg] : heard)
       CHECK(msg == (p < analysisprogress::kWorkTo ? juce::String("pitch") : juce::String("notes")) || msg == "pitch");
     // Between things said: on at the pace so far, at most kCreepAhead more.
-    CHECK(std::abs(analysisprogress::creep(0.2, 0.4, 2.0, 2.0) - 0.5) < 1e-12); // 0.1 a second, capped at +0.10
-    CHECK(std::abs(analysisprogress::creep(0.2, 0.4, 4.0, 0.5) - 0.425) < 1e-12);
+    // 0.1 a second at first, slowing as it nears +kCreepAhead, never there;
+    // never standing still (the user, 2026-11-30: it stood at 41 %).
+    const double cap = analysisprogress::kCreepAhead;
+    CHECK(std::abs(analysisprogress::creep(0.2, 0.4, 2.0, 0.01) - (0.4 + 0.001)) < 1e-5);
+    CHECK(std::abs(analysisprogress::creep(0.2, 0.4, 2.0, 2.0) - (0.4 + cap * (1.0 - std::exp(-0.2 / cap)))) < 1e-12);
+    double before = 0.4;
+    for (double t = 0.5; t <= 10.0; t += 0.5)
+    {
+      const double now = analysisprogress::creep(0.2, 0.4, 2.0, t);
+      CHECK(now > before && now < 0.4 + cap);
+      before = now;
+    }
+    // A small word after the bar crept past it: on from where the bar is,
+    // not back to the word (the user, 2026-11-30: it stood still there).
+    CHECK(analysisprogress::creep(0.2, 0.40, 2.0, 0.05, 0.45) > 0.45);
+    CHECK(analysisprogress::creep(0.2, 0.40, 2.0, 30.0, 0.45) < 0.40 + cap);
+    CHECK(analysisprogress::creep(0.2, 0.40, 2.0, 0.05, 0.60) == 0.60); // past the cap already: holds
     // Less than a second gone: the first guess, not one early word's pace.
     CHECK(analysisprogress::creep(0.2, 0.25, 0.01, 0.1) < 0.25 + 0.02);
     // Nothing said yet: the first guess's pace.
     const double guess = (analysisprogress::kWorkTo - analysisprogress::kWorkFrom) / analysisprogress::kFirstGuessSeconds;
-    CHECK(std::abs(analysisprogress::creep(0.2, 0.2, 0.5, 0.5) - (0.2 + guess * 0.5)) < 1e-12);
+    CHECK(std::abs(analysisprogress::creep(0.2, 0.2, 0.5, 0.5) - (0.2 + cap * (1.0 - std::exp(-guess * 0.5 / cap)))) < 1e-12);
     CHECK(analysisprogress::creep(0.2, 0.95, 1.0, 5.0) < analysisprogress::kWorkTo);
     // Left alone with its ticker, it creeps; no further than allowed.
     std::vector<double> crept;

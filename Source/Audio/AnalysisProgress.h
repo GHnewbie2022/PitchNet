@@ -3,6 +3,7 @@
 #include "../JuceHeader.h"
 
 #include <algorithm>
+#include <cmath>
 #include <functional>
 #include <chrono>
 #include <condition_variable>
@@ -26,10 +27,12 @@ inline constexpr double kWorkTo = 0.97;   // ...to here; the rest after
 // (about 5.5 s): the pitch takes most of the bar.
 inline constexpr double kPitchShare = 0.75;
 inline constexpr double kNotesShare = 0.25;
-// Between two things said, the bar creeps on at the pace so far, no more
-// than this beyond the last said (chunks finish three or four at once, then
-// nothing for most of a second).
-inline constexpr double kCreepAhead = 0.10;
+// Between two things said, the bar creeps on at the pace so far, slowing as
+// it nears this much beyond the last said, never reaching it (chunks finish
+// three at once; the first three take 2.4 s while every model starts, then
+// the bar jumps about 0.19). It never stands still (the user, 2026-11-30:
+// it stood at 41 % - the cap was 0.10, reached early).
+inline constexpr double kCreepAhead = 0.15;
 // Before anything is said: the pace of a whole analysis in this many
 // seconds (a 4-minute lead took about 4.5 s, 2026-11-29); the first chunks
 // take a second or more.
@@ -44,14 +47,23 @@ inline double work(double pitch, double notes)
 
 /** Where the bar creeps to `sinceSaid` seconds after `said` was said, the
  *  bar having gone from `from` to `said` in `sinceStart` seconds: on at that
- *  pace, no more than kCreepAhead beyond `said`, never to kWorkTo. */
-inline double creep(double from, double said, double sinceStart, double sinceSaid)
+ *  pace at first, slowing as it nears kCreepAhead beyond `said`, never to
+ *  kWorkTo. */
+inline double creep(double from, double said, double sinceStart, double sinceSaid, double shownThen = -1.0)
 {
+  // From where the bar was when `said` came (it may have crept past it: a
+  // small word after a long wait), toward kCreepAhead beyond `said`.
+  const double base = std::max(said, shownThen);
+  const double room = said + kCreepAhead - base;
   // The pace so far once there is a second of it to go by; before, the
   // first guess (one early word over a few milliseconds says nothing).
   const double pace = said > from && sinceStart >= 1.0 ? (said - from) / sinceStart
                                                        : (kWorkTo - kWorkFrom) / kFirstGuessSeconds;
-  return std::min({said + pace * std::max(0.0, sinceSaid), said + kCreepAhead, kWorkTo - 0.005});
+  if (room <= 0.0)
+    return std::min(base, kWorkTo - 0.005);
+  // Nearing the cap ever more slowly: at first at `pace`.
+  const double ahead = room * (1.0 - std::exp(-pace * std::max(0.0, sinceSaid) / room));
+  return std::min(base + ahead, kWorkTo - 0.005);
 }
 
 /** The two said as one, from any thread, never back; the status says the
@@ -75,7 +87,8 @@ public:
           if (stopping || pitch >= 1.0)
             continue; // the pitch found: the rest is said as it comes
           const auto now = std::chrono::steady_clock::now();
-          const double crept = creep(kWorkFrom, reported, seconds(started, saidAt), seconds(saidAt, now));
+          const double crept =
+              creep(kWorkFrom, reported, seconds(started, saidAt), seconds(saidAt, now), shownAtSaid);
           if (crept > shown + 1e-4)
           {
             shown = crept;
@@ -116,6 +129,7 @@ private:
     if (value > reported)
     {
       reported = value;
+      shownAtSaid = shown;
       saidAt = std::chrono::steady_clock::now();
     }
     if (value < shown)
@@ -130,7 +144,7 @@ private:
   mutable std::mutex lock;
   std::condition_variable woken;
   bool stopping = false;
-  double pitch = 0.0, notes = 0.0, shown = 0.0, reported = kWorkFrom;
+  double pitch = 0.0, notes = 0.0, shown = 0.0, reported = kWorkFrom, shownAtSaid = 0.0;
   std::chrono::steady_clock::time_point started, saidAt;
   std::thread ticker;
 };
