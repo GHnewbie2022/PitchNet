@@ -95,14 +95,16 @@ private:
 /** A row's recording, as a small wave beside its name: the full path on
  *  hover (the user, 2026-11-30: the toolbar's shortened path said nothing;
  *  the project's name went to the title bar). */
-class SourceMark final : public juce::Component, public juce::SettableTooltipClient
+/** A small mark on a row that only has a tooltip: a press on it is the
+ *  row's (selected, its menu). */
+class RowMark : public juce::Component, public juce::SettableTooltipClient
 {
 public:
-    SourceMark() { setRepaintsOnMouseActivity(true); }
+    RowMark() { setRepaintsOnMouseActivity(true); }
 
-    // Only a tooltip: a press is the row's (selected, its menu).
     void mouseDown(const juce::MouseEvent& e) override { pass(e, &juce::Component::mouseDown); }
     void mouseUp(const juce::MouseEvent& e) override { pass(e, &juce::Component::mouseUp); }
+    void mouseDoubleClick(const juce::MouseEvent& e) override { pass(e, &juce::Component::mouseDoubleClick); }
 
 private:
     void pass(const juce::MouseEvent& e, void (juce::Component::*to)(const juce::MouseEvent&))
@@ -110,7 +112,64 @@ private:
         if (auto* parent = getParentComponent())
             (parent->*to)(e.getEventRelativeTo(parent));
     }
+};
 
+/** What kind of track a row is, at its left before the name (the user,
+ *  2026-11-30: told at a glance): a microphone for a vocal track, piano
+ *  keys for a reference track (an instrument, the accompaniment). */
+class KindMark final : public RowMark
+{
+public:
+    void setVocal(bool isVocal)
+    {
+        if (vocal != isVocal)
+        {
+            vocal = isVocal;
+            repaint();
+        }
+    }
+    bool isVocal() const { return vocal; }
+
+    void paint(juce::Graphics& g) override
+    {
+        const auto box = getLocalBounds().toFloat().withSizeKeepingCentre(16.0f, 16.0f);
+        const auto ink = (isMouseOver() ? titleColour : APP_COLOR_TEXT_MUTED).withAlpha(isMouseOver() ? 1.0f : 0.85f);
+        g.setColour(ink);
+        if (vocal)
+        {
+            // A microphone: its head, the cradle round it, the stand and its foot.
+            const auto head = juce::Rectangle<float>(box.getCentreX() - 3.5f, box.getY() + 0.5f, 7.0f, 10.0f);
+            g.fillRoundedRectangle(head, 3.5f);
+            juce::Path cradle;
+            cradle.addCentredArc(box.getCentreX(), box.getY() + 6.5f, 5.5f, 5.0f, 0.0f,
+                                 juce::MathConstants<float>::halfPi, juce::MathConstants<float>::halfPi * 3.0f, true);
+            g.strokePath(cradle, juce::PathStrokeType(1.4f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+            g.drawLine(box.getCentreX(), box.getY() + 11.5f, box.getCentreX(), box.getBottom() - 1.0f, 1.4f);
+            g.drawLine(box.getCentreX() - 3.5f, box.getBottom() - 0.7f, box.getCentreX() + 3.5f, box.getBottom() - 0.7f,
+                       1.4f);
+        }
+        else
+        {
+            // Piano keys: three white keys, two black ones between.
+            const auto keys = box.reduced(0.5f, 2.0f);
+            g.drawRoundedRectangle(keys, 1.5f, 1.3f);
+            const float third = keys.getWidth() / 3.0f;
+            for (int i = 1; i < 3; ++i)
+                g.drawLine(keys.getX() + third * static_cast<float>(i), keys.getY() + keys.getHeight() * 0.55f,
+                           keys.getX() + third * static_cast<float>(i), keys.getBottom(), 1.1f);
+            for (int i = 1; i < 3; ++i)
+                g.fillRect(juce::Rectangle<float>(keys.getX() + third * static_cast<float>(i) - 1.8f, keys.getY(), 3.6f,
+                                                  keys.getHeight() * 0.58f));
+        }
+    }
+
+private:
+    bool vocal = true;
+};
+constexpr int kKindMarkWidth = 18, kKindMarkGap = 5;
+
+class SourceMark final : public RowMark
+{
 public:
 
     void paint(juce::Graphics& g) override
@@ -369,7 +428,7 @@ public:
         levelEditor.onEscapeKey = [this] { endLevelEdit(false); };
         levelEditor.onFocusLost = [this] { endLevelEdit(true); };
         strip.onPress = [this] { owner.showColoursFor(row.id); };
-        for (auto* child : std::initializer_list<juce::Component*>{&strip, &slider, &mute, &solo, &locate, &notes, &source})
+        for (auto* child : std::initializer_list<juce::Component*>{&strip, &slider, &mute, &solo, &locate, &notes, &source, &kind})
             addAndMakeVisible(child);
         addChildComponent(editor);
         addChildComponent(levelEditor);
@@ -406,6 +465,8 @@ public:
         locate.setButtonText(TR("mixer.locate"));
         strip.set(colourFor(row.colour), row.hasContent ? 1.0f : 0.8f);
         strip.setTooltip(TR("mixer.colour"));
+        kind.setVocal(row.editable);
+        kind.setTooltip(TR(row.editable ? "mixer.add_lead" : "mixer.add_reference"));
         source.setVisible(showsSource());
         source.setTooltip(row.status == Status::missing ? row.sourcePath + "\n" + TR("mixer.source_missing")
                                                         : row.sourcePath);
@@ -423,6 +484,7 @@ public:
     juce::Rectangle<int> nameArea() const
     {
         auto line = juce::Rectangle<int>(kInsetX, kLineOneY, getWidth() - kInsetX - kPadRight, kLineOneHeight);
+        line.removeFromLeft(kKindMarkWidth + kKindMarkGap);
         if (row.hasContent)
             line.removeFromRight(marksWidth() + 6);
         if (showsSource())
@@ -433,11 +495,13 @@ public:
 
     bool showsSource() const { return row.hasContent && row.sourcePath.isNotEmpty(); }
     SourceMark source;
+    KindMark kind;
 
     void resized() override
     {
         strip.setBounds(0, 0, kInsetX - 1, getHeight());
         auto line = juce::Rectangle<int>(kInsetX, kLineOneY, getWidth() - kInsetX - kPadRight, kLineOneHeight);
+        kind.setBounds(line.removeFromLeft(kKindMarkWidth).withSizeKeepingCentre(kKindMarkWidth, kMarkHeight));
         if (row.hasContent)
         {
             auto marks = line.removeFromRight(marksWidth()).withSizeKeepingCentre(marksWidth(), kMarkHeight);
@@ -475,7 +539,7 @@ public:
                 g.fillRoundedRectangle(area, kCorner);
             }
             dashedRound(g, area, dropHere ? dropColour : selected ? colour : dashColour);
-            auto text = getLocalBounds().withTrimmedLeft(kInsetX).withTrimmedRight(kPadRight);
+            auto text = getLocalBounds().withTrimmedLeft(kInsetX + kKindMarkWidth + kKindMarkGap).withTrimmedRight(kPadRight);
             g.setFont(AppFont::getFont(15.0f));
             g.setColour(titleColour);
             g.drawText(shownName(row, place), text.removeFromTop(kLineOneY + kLineOneHeight).withTrimmedTop(kLineOneY),
@@ -999,6 +1063,18 @@ juce::TextEditor* MixerPanel::renameEditor(const juce::String& id)
 }
 
 juce::Button& MixerPanel::addTrackButton() { return *addTrackRow; }
+
+juce::Component* MixerPanel::kindMark(const juce::String& id)
+{
+    auto* row = find(id);
+    return row != nullptr ? &row->kind : nullptr;
+}
+
+bool MixerPanel::showsVocalMark(const juce::String& id)
+{
+    auto* row = find(id);
+    return row != nullptr && row->kind.isVocal();
+}
 
 juce::Component* MixerPanel::sourceMark(const juce::String& id)
 {

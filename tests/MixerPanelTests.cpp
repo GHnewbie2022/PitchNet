@@ -472,6 +472,28 @@ void severalLeads()
         CHECK(heard.said.size() == 1 && heard.said[0] == "select b");
         heard.said.clear();
     }
+    // Each row's kind at its left, before the name (the user, 2026-11-30):
+    // a microphone for a vocal track, piano keys for a reference track;
+    // empty rows too. A press on it is the row's.
+    {
+        CHECK(panel.kindMark("a") != nullptr && panel.kindMark("r") != nullptr);
+        CHECK(panel.showsVocalMark("a") && !panel.showsVocalMark("r"));
+        auto* vocal = dynamic_cast<juce::SettableTooltipClient*>(panel.kindMark("a"));
+        auto* band = dynamic_cast<juce::SettableTooltipClient*>(panel.kindMark("r"));
+        CHECK(vocal != nullptr && vocal->getTooltip() == TR("mixer.add_lead"));
+        CHECK(band != nullptr && band->getTooltip() == TR("mixer.add_reference"));
+        const auto mark = panel.kindMark("a")->getBoundsInParent();
+        CHECK(mark.getX() >= 12 && mark.getRight() <= panel.nameBounds("a").getX());
+        CHECK(panel.kindMark("a")->isVisible() && mark.getWidth() >= 16);
+        heard.said.clear();
+        auto* onMark = panel.kindMark("b");
+        const auto centre = onMark->getLocalBounds().getCentre();
+        onMark->mouseDown(mouse(*onMark, centre));
+        onMark->mouseUp(mouse(*onMark, centre));
+        pump();
+        CHECK(heard.said.size() == 1 && heard.said[0] == "select b");
+        heard.said.clear();
+    }
     // A lead being read in says so, not "drop a recording here" (the user,
     // 2026-11-30); a press on it chooses nothing meanwhile.
     {

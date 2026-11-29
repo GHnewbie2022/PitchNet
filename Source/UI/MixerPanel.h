@@ -185,6 +185,10 @@ public:
     /** A row's recording mark (its tooltip the full path); null when the row
      *  shows none. */
     juce::Component* sourceMark(const juce::String& id);
+    /** A row's kind at its left (a microphone: a vocal track; piano keys: a
+     *  reference track); its tooltip names the kind. */
+    juce::Component* kindMark(const juce::String& id);
+    bool showsVocalMark(const juce::String& id);
     juce::Button& wizardEntry() { return wizardButton; }
     /** A row's colour strip: pressed, the colours to choose from. */
     juce::Component* colourStrip(const juce::String& id);
