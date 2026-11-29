@@ -1594,16 +1594,17 @@ static int leadMemory(const juce::File &input, int copies, bool stretch)
     // (AnalysisCache.h); run twice, the second opens what the first kept.
     if (const char *kept = std::getenv("PITCHNET_ANALYSIS_CACHE"); kept != nullptr && *kept != 0)
       controller.setAnalysisCacheFolder(juce::File(juce::String::fromUTF8(kept)));
-    // PITCHNET_STANDALONE_ANALYSIS: chunks side by side, as the App runs them
-    // (AnalysisParallel.h); without, one after another as the plug-in does.
+    // PITCHNET_ONE_CHUNK_AT_A_TIME: each model's chunks one after another,
+    // as before 2026-11-29; without, side by side as the App and the
+    // plug-in run them (AnalysisParallel.h).
     // PITCHNET_NOTE_NOISE_DRAWN: the note splitter's noise drawn anew, as
     // before 2026-11-29 (NoteNoise.h); without, fixed as both now run.
     if (std::getenv("PITCHNET_NOTE_NOISE_DRAWN") != nullptr)
       notenoise::fixed = false;
-    if (std::getenv("PITCHNET_STANDALONE_ANALYSIS") != nullptr)
+    if (std::getenv("PITCHNET_ONE_CHUNK_AT_A_TIME") != nullptr)
     {
-      analysisparallel::rmvpeChunks = analysisparallel::kStandaloneRmvpeChunks;
-      analysisparallel::gameChunks = analysisparallel::kStandaloneGameChunks;
+      analysisparallel::rmvpeChunks = 1;
+      analysisparallel::gameChunks = 1;
     }
     std::atomic<bool> loaded{false}, failed{false};
     controller.loadAudioFileAsync(

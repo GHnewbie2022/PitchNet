@@ -4,6 +4,8 @@
 #include "../Source/UI/Components/UiScaleChoice.h"
 #include "../Source/UI/Main/SettingsManager.h"
 #include "../Source/UI/ParameterPanel.h"
+#include "../Source/UI/Main/SharedControls.h"
+#include "../Source/UI/IMainView.h"
 #include "TestAssert.h"
 
 #include <cstdio>
@@ -190,6 +192,63 @@ void theSetting()
 }
 } // namespace
 
+// What the plug-in has as the standalone has it (the user, 2026-11-29:
+// "the plug-in lacks things"): sharedcontrols::setUp, as the window calls it
+// in both - the note colouring on the toolbar, no wheel on tempo, A4 and
+// brightness with Cmd+click resetting the brightness, zoomed out to a whole
+// song. "By track colour" in the plug-in: the host's colour of the track edited.
+void thePluginHasThemToo()
+{
+    ParameterPanel panel;
+    panel.setPluginMode(true);
+    panel.setSize(250, panel.getPreferredHeight());
+    ToolbarComponent toolbar;
+    toolbar.setPluginMode(true);
+    toolbar.setSize(1400, 52);
+    CoordinateMapper::setMinPixelsPerSecond(20.0f); // as it was
+    CHECK(!toolbar.noteColourControl().isVisible());
+    sharedcontrols::setUp(toolbar, panel);
+
+    CHECK(toolbar.noteColourControl().isVisible());
+    CHECK(toolbar.noteColourControl().getRight() <= toolbar.scaleControl().getX());
+    CHECK(CoordinateMapper::minPixelsPerSecond == 1.0f);
+    int wheels = 100;
+    const auto wheelOver = [&wheels](juce::Slider& field)
+    {
+        const double before = field.getValue();
+        const auto at = field.getLocalBounds().getCentre().toFloat();
+        const auto when = juce::Time::getCurrentTime() + juce::RelativeTime::milliseconds(++wheels * 10);
+        juce::MouseEvent e(juce::Desktop::getInstance().getMainMouseSource(), at, juce::ModifierKeys(), 1.0f, 0, 0,
+                           0, 0, &field, &field, when, at, when, 0, false);
+        field.mouseWheelMove(e, juce::MouseWheelDetails{0.0f, 0.5f, false, false, false});
+        const bool moved = field.getValue() != before;
+        field.setValue(before, juce::dontSendNotification);
+        return moved;
+    };
+    for (auto* field : {&panel.referenceControl(), &panel.brightnessControl()})
+        CHECK(!wheelOver(*field));
+    auto& brightness = panel.brightnessControl();
+    brightness.setValue(150.0, juce::dontSendNotification);
+    const auto at = juce::Point<float>(4.0f, static_cast<float>(brightness.getHeight()) * 0.5f);
+    juce::MouseEvent e(juce::Desktop::getInstance().getMainMouseSource(), at,
+                       juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier | juce::ModifierKeys::commandModifier),
+                       1.0f, 0, 0, 0, 0, &brightness, &brightness, juce::Time::getCurrentTime(), at,
+                       juce::Time::getCurrentTime(), 1, false);
+    brightness.mouseDown(e);
+    brightness.mouseUp(e);
+    CHECK(brightness.getValue() == 100.0);
+
+    // The host's track colour for "by track colour".
+    const juce::Colour red(0xffcc3333), blue(0xff3366cc);
+    const std::vector<MainViewTrackEntry> tracks{{"a", "Vocal", red, true, false}, {"b", "Harmony", blue, true, false},
+                                                 {"c", "No colour", {}, false, false}};
+    CHECK(activeTrackColour(tracks, "b", true) == blue);
+    CHECK(activeTrackColour(tracks, "a", true) == red);
+    CHECK(activeTrackColour(tracks, "b", false) == juce::Colour(kDefaultTrackColour)); // "Use DAW Track Color" off
+    CHECK(activeTrackColour(tracks, "c", true) == juce::Colour(kDefaultTrackColour));  // the host sent none
+    CHECK(activeTrackColour(tracks, "gone", true) == juce::Colour(kDefaultTrackColour));
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI juce;
@@ -198,6 +257,7 @@ int main()
     thePicker();
     inThePanel();
     theFieldsAndTheWheel();
+    thePluginHasThemToo();
     theSetting();
     std::printf("UiScaleTests: all passed\n");
     return 0;

@@ -52,6 +52,9 @@ int main()
     std::printf("AnalysisParallelTests: skipped (no models)\n");
     return 0;
   }
+  // Side by side unless told otherwise: the standalone and the plug-in
+  // alike (the user, 2026-11-29: the plug-in too; neither sets it).
+  CHECK(analysisparallel::rmvpeChunks.load() == 2 && analysisparallel::gameChunks.load() == 4);
   const int rate = 44100;
   const auto audio = sung(rate);
 
@@ -60,7 +63,7 @@ int main()
   CHECK(rmvpe.loadModel(rmvpeFile));
   analysisparallel::rmvpeChunks = 1;
   const auto oneByOne = rmvpe.extractF0(audio.data(), static_cast<int>(audio.size()), rate);
-  analysisparallel::rmvpeChunks = analysisparallel::kStandaloneRmvpeChunks;
+  analysisparallel::rmvpeChunks = analysisparallel::kRmvpeChunks;
   const auto sideBySide = rmvpe.extractF0(audio.data(), static_cast<int>(audio.size()), rate);
   analysisparallel::rmvpeChunks = 3;
   const auto threeAtOnce = rmvpe.extractF0(audio.data(), static_cast<int>(audio.size()), rate);
@@ -81,7 +84,7 @@ int main()
   CHECK(game.loadModels(gameDir));
   analysisparallel::gameChunks = 1;
   const auto alone = game.detectNotes(audio.data(), static_cast<int>(audio.size()), rate);
-  analysisparallel::gameChunks = analysisparallel::kStandaloneGameChunks;
+  analysisparallel::gameChunks = analysisparallel::kGameChunks;
   std::vector<double> said;
   const auto together = game.detectNotesWithProgress(audio.data(), static_cast<int>(audio.size()), rate,
                                                      [&](double p) { said.push_back(p); });
@@ -112,7 +115,7 @@ int main()
   analysisparallel::gameChunks = 1;
   const auto first = game.detectNotes(audio.data(), static_cast<int>(audio.size()), rate);
   const auto again = game.detectNotes(audio.data(), static_cast<int>(audio.size()), rate);
-  analysisparallel::gameChunks = analysisparallel::kStandaloneGameChunks;
+  analysisparallel::gameChunks = analysisparallel::kGameChunks;
   const auto fourAtOnce = game.detectNotes(audio.data(), static_cast<int>(audio.size()), rate);
   CHECK(!first.empty() && same(first, again) && same(first, fourAtOnce));
   // A model loaded again: still the same.

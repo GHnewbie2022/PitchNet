@@ -655,7 +655,12 @@ private:
   void refreshToolbarLocators();
   void refreshMixerPanel();
   void trackColoursChanged(); // a track's colour chosen: the list, the lane, the leads' notes
-  void applyNoteColouring();  // the View menu's choice, with the edited lead's colour
+  void applyNoteColouring();
+  // The plug-in's tracks as the host gave them last, and the colour of the
+  // one edited (IMainView.h activeTrackColour).
+  std::vector<MainViewTrackEntry> hostTracks;
+  juce::String hostActiveTrack;
+  juce::Colour hostNoteColour{kDefaultTrackColour};  // the View menu's choice, with the edited lead's colour
   void connectMixerPanel();
   void selectTrack(const juce::String &id);
   void removeTrackAsked(const juce::String &id);

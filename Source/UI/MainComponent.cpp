@@ -19,7 +19,7 @@
 #include "../Utils/OnnxRuntime.h"
 #include "../Utils/OnnxRuntimeLoader.h"
 #include "../Utils/PlatformPaths.h"
-#include "../Audio/AnalysisParallel.h"
+#include "Main/SharedControls.h"
 #include "../Utils/SHA256Utils.h"
 #include "../Utils/UI/WindowSizing.h"
 #include "../Utils/UI/UiScale.h"
@@ -648,8 +648,6 @@ MainComponent::MainComponent(bool enableAudioDevice)
   {
     // The accompaniment's lane under the ruler (the plug-in has none).
     CoordinateMapper::setLaneHeight(kAccompanimentLaneHeight);
-    // Zoomed out as far as a whole song needs (Shift+F); the plug-in stops at 20 px/s.
-    CoordinateMapper::setMinPixelsPerSecond(1.0f);
     pianoRoll.onLaneClipSelectionChanged = [this] {
       if (commandManager)
         commandManager->commandStatusChanged();
@@ -717,9 +715,6 @@ MainComponent::MainComponent(bool enableAudioDevice)
     if (!isPluginMode())
     {
       editorController->setAnalysisCacheFolder(PlatformPaths::getAnalysisCacheDirectory());
-      // A recording's chunks analysed side by side (AnalysisParallel.h).
-      analysisparallel::rmvpeChunks = analysisparallel::kStandaloneRmvpeChunks;
-      analysisparallel::gameChunks = analysisparallel::kStandaloneGameChunks;
     }
     editorController->onSynthesisEngineFallback =
         [safeThis = juce::Component::SafePointer<MainComponent>(this)](
@@ -748,14 +743,14 @@ MainComponent::MainComponent(bool enableAudioDevice)
       settingsManager->saveConfig();
       applyNoteColouring();
     };
-    // ... and on the toolbar, left of the key (the user, 2026-11-28).
-    toolbar.setNoteColourShown(true);
-    toolbar.onNoteColourChosen = [this](int mode) {
-      settingsManager->setNoteColouring(mode);
-      settingsManager->saveConfig();
-      applyNoteColouring();
-    };
   }
+  // The note colouring on the toolbar, left of the key (the user,
+  // 2026-11-28; shown in both, SharedControls.h).
+  toolbar.onNoteColourChosen = [this](int mode) {
+    settingsManager->setNoteColouring(mode);
+    settingsManager->saveConfig();
+    applyNoteColouring();
+  };
   settingsManager->setVocoder(editorController ? editorController->getVocoder()
                                                : nullptr);
 
@@ -873,6 +868,8 @@ MainComponent::MainComponent(bool enableAudioDevice)
   {
     settingsManager->setUseDawTrackColour(use);
     settingsManager->saveConfig();
+    hostNoteColour = activeTrackColour(hostTracks, hostActiveTrack, use);
+    applyNoteColouring();
     // Pinned notes are outlined in the track colour; redraw them.
     if (onTrackColourModeChanged)
       onTrackColourModeChanged();
@@ -887,7 +884,8 @@ MainComponent::MainComponent(bool enableAudioDevice)
   pianoRoll.setUndoManager(undoManager);
   parameterPanel.setUndoManager(undoManager);
   parameterPanel.setPluginMode(isPluginMode());
-  parameterPanel.setStandaloneControls(!isPluginMode());
+  // What the standalone and the plug-in have alike (the user, 2026-11-29).
+  sharedcontrols::setUp(toolbar, parameterPanel);
   parameterPanel.setUiBrightness(settingsManager->getUiBrightnessPercent());
   applyUiBrightness(settingsManager->getUiBrightnessPercent());
   if (enableAudioDeviceFlag && !isPluginMode())
@@ -1444,6 +1442,7 @@ MainComponent::MainComponent(bool enableAudioDevice)
         safeThis->checkForUpdatesOnLaunch();
     });
 
+  applyNoteColouring(); // as chosen last (the plug-in: before any track is known)
   LOG("MainComponent: constructor complete");
 }
 
@@ -4511,6 +4510,11 @@ void MainComponent::updateTrackList(
     const std::vector<MainViewTrackEntry> &tracks,
     const juce::String &activeKey) {
   trackListPanel.setTracks(tracks, activeKey);
+  // "By track colour": the host's colour of the track edited.
+  hostTracks = tracks;
+  hostActiveTrack = activeKey;
+  hostNoteColour = activeTrackColour(tracks, activeKey, trackListPanel.getUseDawTrackColour());
+  applyNoteColouring();
 }
 
 void MainComponent::setHostTransportControlAvailable(bool available)

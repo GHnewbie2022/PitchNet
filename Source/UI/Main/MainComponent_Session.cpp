@@ -744,10 +744,11 @@ void MainComponent::trackColoursChanged() {
 }
 
 void MainComponent::applyNoteColouring() {
-  if (isPluginMode() || settingsManager == nullptr)
+  if (settingsManager == nullptr)
     return;
-  const auto *lead = session.find(leadTracks.activeId());
-  const auto colour = MixerPanel::colourFor(lead != nullptr ? lead->colour : 1);
+  // The edited lead's colour; in the plug-in, the host's for its track.
+  const auto *lead = isPluginMode() ? nullptr : session.find(leadTracks.activeId());
+  const auto colour = isPluginMode() ? hostNoteColour : MixerPanel::colourFor(lead != nullptr ? lead->colour : 1);
   pianoRoll.setNoteColouring(static_cast<NoteRenderer::Colouring>(settingsManager->getNoteColouring()), colour);
   toolbar.setNoteColour(settingsManager->getNoteColouring(), colour);
 }

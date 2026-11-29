@@ -58,6 +58,17 @@ inline juce::Colour resolveTrackColour(const MainViewTrackEntry &track,
              : juce::Colour(kDefaultTrackColour);
 }
 
+/** The colour the notes take "by track colour" in the plug-in (the user,
+ *  2026-11-29: the host's track colour): the active track's, as the track
+ *  list shows it; the default with no active track. */
+inline juce::Colour activeTrackColour(const std::vector<MainViewTrackEntry> &tracks,
+                                      const juce::String &activeKey, bool useDawTrackColour) {
+  for (const auto &track : tracks)
+    if (track.key == activeKey)
+      return resolveTrackColour(track, useDawTrackColour);
+  return juce::Colour(kDefaultTrackColour);
+}
+
 class IMainView {
 public:
   virtual ~IMainView() = default;
