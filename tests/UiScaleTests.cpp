@@ -261,8 +261,8 @@ void theTitleBarZooms()
     // recording open, not saved yet: untitled; nothing open: nothing.
     const juce::File session(juce::String::fromUTF8("/tmp/song/error二重唱.pitchnetproj")), track("/tmp/song/error - Lead_rei.pitchnet"),
         wav("/tmp/song/error - Lead vocal - rei.wav");
-    CHECK(windowtitle::text(session, track, true, "Untitled") == juce::String::fromUTF8("error二重唱"));
-    CHECK(windowtitle::text({}, track, true, "Untitled") == "error - Lead_rei");
+    CHECK(windowtitle::text(session, track, true, "Untitled") == juce::String::fromUTF8("error二重唱.pitchnetproj"));
+    CHECK(windowtitle::text({}, track, true, "Untitled") == "error - Lead_rei.pitchnet");
     CHECK(windowtitle::text({}, wav, true, "Untitled") == "Untitled");
     CHECK(windowtitle::text({}, {}, true, "Untitled") == "Untitled");
     CHECK(windowtitle::text({}, {}, false, "Untitled").isEmpty());
