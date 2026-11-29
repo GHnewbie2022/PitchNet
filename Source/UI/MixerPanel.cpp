@@ -77,6 +77,16 @@ public:
         g.drawText(mark, getLocalBounds(), juce::Justification::centred, false);
     }
 
+    /** Lit in another colour (♪: its track's, the user 2026-11-29). */
+    void setLit(juce::Colour colour)
+    {
+        if (colour != lit)
+        {
+            lit = colour;
+            repaint();
+        }
+    }
+
 private:
     juce::String mark;
     juce::Colour lit;
@@ -342,6 +352,7 @@ public:
         mute.setToggleState(row.muted, juce::dontSendNotification);
         solo.setToggleState(row.solo, juce::dontSendNotification);
         notes.setToggleState(row.showNotes, juce::dontSendNotification);
+        notes.setLit(colourFor(row.colour)); // ♪ lit in the track's colour
         applying = false;
 
         const bool playable = row.hasContent && row.status == Status::ready;

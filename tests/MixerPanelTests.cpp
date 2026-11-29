@@ -422,6 +422,20 @@ void severalLeads()
     state.rows = {a, b, band};
     panel.setState(state);
     CHECK(panel.notesButton("a") == nullptr && panel.notesButton("b") != nullptr);
+    // ♪ lit in its track's colour (the user, 2026-11-29: all light blue
+    // said nothing); another colour, another light.
+    {
+        const auto litWith = [&](int colour) {
+            b.colour = colour;
+            state.rows = {a, b, band};
+            panel.setState(state);
+            auto* button = panel.notesButton("b");
+            const auto image = button->createComponentSnapshot(button->getLocalBounds(), true, 1.0f);
+            return image.getPixelAt(3, image.getHeight() / 2); // beside the ♪, inside the corners
+        };
+        CHECK(litWith(3) == MixerPanel::colourFor(3));
+        CHECK(litWith(9) == MixerPanel::colourFor(9));
+    }
     panel.notesButton("b")->triggerClick();
     panel.addLeadButton().triggerClick();
     panel.addReferenceButton().triggerClick();
