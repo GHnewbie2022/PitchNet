@@ -318,6 +318,30 @@ inline double soloShare(const std::vector<DroppedFile>& files, const std::vector
     return heard == 0 ? 0.0 : static_cast<double>(alone) / static_cast<double>(heard);
 }
 
+/**
+ * Whether a file read (measure) is an accompaniment, the rest voices: its
+ * name says so ("inst", 伴奏...), or, its name not saying it is a voice,
+ * its sound - quiet no more than accompaniment::kVoiceQuietShare of the
+ * time, and heard from near the song's start to near its end (over half
+ * of `longest`, the song's length in half seconds): a short take sung
+ * without a break (an ad lib) is quiet as seldom, but over a fraction of
+ * the song. The wizard's sorting and "+ Add track" (TrackKind.h) alike.
+ */
+inline bool isAccompaniment(const DroppedFile& file, size_t longest)
+{
+    const auto name = file.file.getFileNameWithoutExtension();
+    if (accompaniment::nameSaysAccompaniment(name))
+        return true;
+    if (accompaniment::nameSaysVoice(name) || !file.read || file.quiet > accompaniment::kVoiceQuietShare)
+        return false;
+    const auto first = std::find(file.active.begin(), file.active.end(), true);
+    const auto last = std::find(file.active.rbegin(), file.active.rend(), true);
+    if (first == file.active.end())
+        return false;
+    const auto heard = static_cast<size_t>(std::distance(first, last.base()));
+    return heard * 2 >= longest;
+}
+
 inline DropSorted sortDropped(const std::vector<DroppedFile>& files)
 {
     DropSorted sorted;
@@ -328,30 +352,12 @@ inline DropSorted sortDropped(const std::vector<DroppedFile>& files)
         order[i] = static_cast<int>(i);
     std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return nameOf(a).compareNatural(nameOf(b)) < 0; });
 
-    // An accompaniment by its sound is heard from near the song's start to
-    // near its end: a short take sung without a break (an ad lib) is quiet
-    // as seldom, but over a fraction of the song.
     size_t longest = 0;
     for (const auto& file : files)
         longest = std::max(longest, file.active.size());
-    const auto spans = [&](const DroppedFile& file)
-    {
-        const auto first = std::find(file.active.begin(), file.active.end(), true);
-        const auto last = std::find(file.active.rbegin(), file.active.rend(), true);
-        if (first == file.active.end())
-            return false;
-        const auto heard = static_cast<size_t>(std::distance(first, last.base()));
-        return heard * 2 >= longest;
-    };
     std::vector<int> bands, voices;
     for (const int i : order)
-    {
-        const auto& file = files[static_cast<size_t>(i)];
-        const bool named = accompaniment::nameSaysAccompaniment(nameOf(i));
-        const bool sounds = !accompaniment::nameSaysVoice(nameOf(i)) && file.read &&
-                            file.quiet <= accompaniment::kVoiceQuietShare && spans(file);
-        (named || sounds ? bands : voices).push_back(i);
-    }
+        (isAccompaniment(files[static_cast<size_t>(i)], longest) ? bands : voices).push_back(i);
     // The accompaniment: one named so first, then the fullest.
     std::stable_sort(bands.begin(), bands.end(), [&](int a, int b) {
         const bool na = accompaniment::nameSaysAccompaniment(nameOf(a));

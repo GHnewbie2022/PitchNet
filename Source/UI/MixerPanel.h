@@ -64,9 +64,8 @@ public:
     /** Where files were dropped on the panel. */
     struct DropPlace
     {
-        bool onRow = false; // else on a button that adds a track, or the room around the rows
+        bool onRow = false; // else on "+ Add track", or the room around the rows
         juce::String rowId;
-        bool onAddLead = false; // on "+ Lead"
     };
 
     static constexpr double kMinDb = -60.0, kMaxDb = 12.0, kStepDb = 0.5;
@@ -117,8 +116,7 @@ public:
     void resized() override;
 
     std::function<void(const juce::String& id)> onSelect;
-    std::function<void()> onAddLead;      // "+ Lead"
-    std::function<void()> onAddReference; // "+ Reference"
+    std::function<void()> onAddTrack; // "+ Add track"
     std::function<void(const juce::String& id, bool shown)> onShowNotesChanged;
     std::function<void(const juce::String& id)> onRemoveTrack;
     std::function<void(const juce::String& id, const juce::String& name)> onRename;
@@ -177,8 +175,7 @@ public:
     void removeTrack(const juce::String& id);
     juce::Button* locateButton(const juce::String& id);
     juce::TextEditor* renameEditor(const juce::String& id); // null unless the name is being edited
-    juce::Button& addLeadButton();
-    juce::Button& addReferenceButton();
+    juce::Button& addTrackButton();
     juce::Button* notesButton(const juce::String& id);
     juce::Button& wizardEntry() { return wizardButton; }
     /** A row's colour strip: pressed, the colours to choose from. */
@@ -202,7 +199,7 @@ private:
 
     State state;
     std::vector<std::unique_ptr<TrackRow>> rows;
-    std::unique_ptr<AddRow> addLeadRow, addReferenceRow;
+    std::unique_ptr<AddRow> addTrackRow;
     CompactSelectionButton wizardButton;
     juce::String dropTarget;
     int lastHeight = 0;

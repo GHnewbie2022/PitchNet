@@ -62,8 +62,7 @@ struct Heard
     explicit Heard(MixerPanel& panel)
     {
         panel.onSelect = [this](const juce::String& id) { said.push_back("select " + id); };
-        panel.onAddReference = [this] { said.push_back("add"); };
-        panel.onAddLead = [this] { said.push_back("add lead"); };
+        panel.onAddTrack = [this] { said.push_back("add"); };
         panel.onShowNotesChanged = [this](const juce::String& id, bool on)
         { said.push_back("notes " + id + (on ? " on" : " off")); };
         panel.onRemoveTrack = [this](const juce::String& id) { said.push_back("remove " + id); };
@@ -82,9 +81,7 @@ struct Heard
         {
             dropped = files;
             place = where;
-            said.push_back(where.onRow       ? "drop on " + where.rowId
-                           : where.onAddLead ? juce::String("drop to add lead")
-                                             : juce::String("drop to add"));
+            said.push_back(where.onRow ? "drop on " + where.rowId : juce::String("drop to add"));
         };
         panel.onPreferredHeightChanged = [this] { ++heights; };
     }
@@ -109,8 +106,8 @@ void whatItShows()
     // Nothing given: the row that adds, and the way into the wizard.
     CHECK(panel.rowCount() == 0);
     const int bare = panel.getPreferredHeight();
-    CHECK(panel.addReferenceButton().isVisible() && panel.wizardEntry().isVisible());
-    CHECK(panel.addReferenceButton().getBottom() < panel.wizardEntry().getY());
+    CHECK(panel.addTrackButton().isVisible() && panel.wizardEntry().isVisible());
+    CHECK(panel.addTrackButton().getBottom() < panel.wizardEntry().getY());
 
     // Nothing open: the track that is tuned is an empty place for a recording.
     MixerPanel::State state;
@@ -143,7 +140,7 @@ void whatItShows()
     // In the order given, one under the other; the row that adds under them.
     CHECK(panel.rowBounds("v").getBottom() < panel.rowBounds("a").getY());
     CHECK(panel.rowBounds("a").getBottom() < panel.rowBounds("b").getY());
-    CHECK(panel.rowBounds("b").getBottom() < panel.addReferenceButton().getY());
+    CHECK(panel.rowBounds("b").getBottom() < panel.addTrackButton().getY());
     // Cmd+click (or a double click) puts a fader back to 0 dB, any track's.
     CHECK(panel.fader("v")->getDoubleClickReturnValue() == 0.0);
     CHECK(panel.fader("a")->getDoubleClickReturnValue() == 0.0);
@@ -243,7 +240,7 @@ void whatItSays()
 
     // Taking a track away (from the row's menu), the row that adds, the way into the wizard.
     panel.removeTrack("b"); // the row's menu (no × on the row)
-    panel.addReferenceButton().triggerClick();
+    panel.addTrackButton().triggerClick();
     panel.wizardEntry().triggerClick();
     pump();
     CHECK(heard.said.size() == 3 && heard.said[0] == "remove b" && heard.said[1] == "add" &&
@@ -342,7 +339,7 @@ void filesDropped()
 
     const juce::StringArray one{"/tmp/song.wav"};
     const auto onA = panel.rowBounds("a").getCentre();
-    const auto onAdd = panel.addReferenceButton().getBounds().getCentre();
+    const auto onAdd = panel.addTrackButton().getBounds().getCentre();
     const int below = panel.wizardEntry().getBottom() + 40;
 
     // Held over a row, that row is lit; over anything else, the row that adds.
@@ -437,22 +434,21 @@ void severalLeads()
         CHECK(litWith(9) == MixerPanel::colourFor(9));
     }
     panel.notesButton("b")->triggerClick();
-    panel.addLeadButton().triggerClick();
-    panel.addReferenceButton().triggerClick();
+    panel.addTrackButton().triggerClick();
     pump();
-    CHECK(heard.said.size() == 3 && heard.said[0] == "notes b off" && heard.said[1] == "add lead" &&
-          heard.said[2] == "add");
+    CHECK(heard.said.size() == 2 && heard.said[0] == "notes b off" && heard.said[1] == "add");
     heard.said.clear();
-    // Side by side, under the rows.
-    CHECK(panel.addLeadButton().getY() == panel.addReferenceButton().getY());
-    CHECK(panel.addLeadButton().getRight() <= panel.addReferenceButton().getX());
-    CHECK(panel.rowBounds("r").getBottom() < panel.addLeadButton().getY());
-    // Files held over "+ Lead": it lights; dropped there, they go to new leads.
-    const auto onLead = panel.addLeadButton().getBounds().getCentre();
-    panel.fileDragMove({"/tmp/song.wav"}, onLead.x, onLead.y);
-    CHECK(panel.dropHighlight() == "+lead");
-    panel.filesDropped({"/tmp/song.wav", "/tmp/two.wav"}, onLead.x, onLead.y);
-    CHECK(heard.only("drop to add lead") && heard.place.onAddLead && heard.dropped.size() == 2);
+    // One "+ Add track", as wide as the rows, under them (the user,
+    // 2026-11-29: not "+ Lead" and "+ Reference" side by side): files held
+    // over it light it; dropped there, they are given to add, whatever they are.
+    CHECK(panel.addTrackButton().getX() == 0 && panel.addTrackButton().getWidth() == panel.getWidth());
+    CHECK(panel.rowBounds("r").getBottom() < panel.addTrackButton().getY());
+    CHECK(panel.addTrackButton().getTitle() == TR("mixer.add_track"));
+    const auto onAddTrack = panel.addTrackButton().getBounds().getCentre();
+    panel.fileDragMove({"/tmp/song.wav"}, onAddTrack.x, onAddTrack.y);
+    CHECK(panel.dropHighlight() == "+");
+    panel.filesDropped({"/tmp/song.wav", "/tmp/two.wav", "/tmp/lead.pitchnet"}, onAddTrack.x, onAddTrack.y);
+    CHECK(heard.only("drop to add") && !heard.place.onRow && heard.dropped.size() == 3);
     // One lead left: the menu does not offer to take it away.
     a.removable = false;
     state.rows = {a, band};

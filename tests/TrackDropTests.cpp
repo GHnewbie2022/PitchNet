@@ -2,8 +2,10 @@
 // Main/TrackDrop.h): every case of the rule, asked of the one function the
 // App's window asks.
 #include "../Source/UI/Main/TrackDrop.h"
+#include "../Source/UI/Main/TrackKind.h"
 #include "TestAssert.h"
 
+#include <cmath>
 #include <cstdio>
 
 namespace
@@ -84,23 +86,26 @@ void onARow()
     CHECK(takes(trackdrop::decide(at(Place::row, "gone"), t.session, {kAudio}), Kind::setEditable, kAudio, t.voice));
 }
 
-// 2. On the row that adds a track, or the room under the list: a new track for each audio file.
+// 2. On "+ Add track", or the room under the list: a new track for each
+// audio file or track file, as dropped; what kind each is the window tells
+// from the file (TrackKind.h; the user, 2026-11-29: one button for both).
 void onTheRowThatAdds()
 {
     Tracks t;
     auto action = trackdrop::decide(at(Place::addRow, {}, t.full, true), t.session, {kAudio});
-    CHECK(action.kind == Kind::addReferences && action.files.size() == 1 && action.files[0] == juce::File(kAudio));
+    CHECK(action.kind == Kind::addTracks && action.files.size() == 1 && action.files[0] == juce::File(kAudio));
     CHECK(!action.replaces && action.trackId.isEmpty());
 
-    // Three at once: three tracks, in the order dropped. What is not audio is left out.
+    // Several at once, recordings and track files, in the order dropped;
+    // what is no file of ours is left out.
     action = trackdrop::decide(at(Place::addRow), t.session,
                                {"/tmp/1.wav", "/tmp/notes.txt", "/tmp/2.mp3", kTrackFile, "/tmp/3.aiff"});
-    CHECK(action.kind == Kind::addReferences && action.files.size() == 3);
+    CHECK(action.kind == Kind::addTracks && action.files.size() == 4);
     CHECK(action.files[0] == juce::File("/tmp/1.wav") && action.files[1] == juce::File("/tmp/2.mp3") &&
-          action.files[2] == juce::File("/tmp/3.aiff"));
-
-    // No audio among them: a reference track takes nothing else.
-    CHECK(takes(trackdrop::decide(at(Place::addRow), t.session, {kTrackFile}), Kind::refuse, kTrackFile));
+          action.files[2] == juce::File(kTrackFile) && action.files[3] == juce::File("/tmp/3.aiff"));
+    // A track file alone: a track too (a vocal track, opened).
+    action = trackdrop::decide(at(Place::addRow), t.session, {kTrackFile});
+    CHECK(action.kind == Kind::addTracks && action.files.size() == 1);
 }
 
 // 3. Anywhere else: the selected track; with none selected, the editable one.
@@ -202,16 +207,67 @@ void severalLeads()
     CHECK(takes(trackdrop::decide(elsewhere, t.session, {kAudio}), Kind::setReference, kAudio, t.empty));
     elsewhere.selectedId = {};
     CHECK(takes(trackdrop::decide(elsewhere, t.session, {kAudio}), Kind::setEditable, kAudio, second));
-    // On "+ Lead": a new lead for each recording or track file.
-    const auto leads = trackdrop::decide(at(Place::addLeadRow), t.session, {kAudio, kOther, kTrackFile});
-    CHECK(leads.kind == Kind::addLeads && leads.files.size() == 3);
     // The plug-in: still a track file opened, wherever it lands.
-    auto plugin = at(Place::addLeadRow);
+    auto plugin = at(Place::addRow);
     plugin.pluginMode = true;
     CHECK(trackdrop::decide(plugin, t.session, {kTrackFile}).kind == Kind::openProject);
     CHECK(trackdrop::decide(plugin, t.session, {kAudio}).kind == Kind::none);
 }
 } // namespace
+
+// 8. What "+ Add track" makes of each file (TrackKind.h; the user,
+// 2026-11-29): a voice - melody or harmony - or a track file a vocal track;
+// an accompaniment (by its name, else seldom quiet over the song) a
+// reference track. In the order given.
+juce::File written(const juce::String& name, double seconds, double onFor, double offFor)
+{
+    const auto file = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("TrackKindTests").getChildFile(name);
+    file.getParentDirectory().createDirectory();
+    file.deleteFile();
+    constexpr int rate = 8000;
+    juce::AudioBuffer<float> audio(1, static_cast<int>(seconds * rate));
+    juce::Random noise(7);
+    for (int i = 0; i < audio.getNumSamples(); ++i)
+    {
+        const double t = static_cast<double>(i) / rate;
+        const bool on = offFor <= 0.0 || std::fmod(t, onFor + offFor) < onFor;
+        audio.setSample(0, i, on ? 0.3f * (noise.nextFloat() * 2.0f - 1.0f) : 0.0f);
+    }
+    juce::WavAudioFormat wav;
+    std::unique_ptr<juce::AudioFormatWriter> writer(
+        wav.createWriterFor(new juce::FileOutputStream(file), rate, 1, 16, {}, 0));
+    writer->writeFromAudioSampleBuffer(audio, 0, audio.getNumSamples());
+    return file;
+}
+
+void whatEachFileBecomes()
+{
+    const auto band = written("song.wav", 60.0, 1.0, 0.0);              // never quiet: an accompaniment
+    const auto sung = written("take.wav", 60.0, 1.0, 0.5);              // quiet a third of the time: a voice
+    const auto named = written("Song Inst.wav", 60.0, 1.0, 0.5);        // quiet as a voice, named an instrumental
+    const auto leadName = written("Lead vocal.wav", 60.0, 1.0, 0.0);    // never quiet, named a voice
+    const auto adlib = written("adlib.wav", 5.0, 1.0, 0.0);             // never quiet, but 5 s of a 60 s song
+    const juce::File trackFile("/tmp/harmony.pitchnet");                // not read: a vocal track
+    std::vector<wizard::DroppedFile> given;
+    for (const auto& file : {sung, band, trackFile, named, leadName, adlib})
+        given.push_back(file.hasFileExtension("pitchnet") ? wizard::DroppedFile{file, 0.0, false, {}, {}}
+                                                          : wizard::measure(file));
+    const auto sorted = trackkind::sort(given, 0);
+    CHECK(sorted.vocals.size() == 4 && sorted.accompaniments.size() == 2);
+    CHECK(sorted.vocals[0] == sung && sorted.vocals[1] == trackFile && sorted.vocals[2] == leadName &&
+          sorted.vocals[3] == adlib);
+    CHECK(sorted.accompaniments[0] == band && sorted.accompaniments[1] == named);
+
+    // A short take never quiet, given alone: by the song's length (already
+    // open) a voice; with no song yet, nothing to tell it by - an accompaniment.
+    const std::vector<wizard::DroppedFile> alone{wizard::measure(adlib)};
+    CHECK(trackkind::sort(alone, 120).vocals.size() == 1);
+    CHECK(trackkind::sort(alone, 0).accompaniments.size() == 1);
+    // A file that cannot be read is a vocal track (its sound unknown).
+    const std::vector<wizard::DroppedFile> unreadable{wizard::measure(juce::File("/tmp/none.wav"))};
+    CHECK(trackkind::sort(unreadable, 0).vocals.size() == 1);
+    band.getParentDirectory().deleteRecursively();
+}
 
 int main()
 {
@@ -223,6 +279,7 @@ int main()
     whileTheWizardAsks();
     inThePlugIn();
     severalLeads();
+    whatEachFileBecomes();
     std::printf("TrackDropTests: all passed\n");
     return 0;
 }

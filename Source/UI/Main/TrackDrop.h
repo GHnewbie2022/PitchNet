@@ -14,9 +14,12 @@
  *      alone is opened, as Cmd+O does.
  *   2. A session file is opened, wherever it lands.
  *   3. While the wizard's files page shows, an audio file is the wizard's.
- *   4. On "+ Reference", or the room under the list: a new reference track
- *      for each audio file. On "+ Lead": a new lead for each audio file or
- *      track file, analysed or opened one after another.
+ *   4. On "+ Add track", or the room under the list: a new track for each
+ *      audio file or track file (addTracks). Which kind the window decides
+ *      from each file (TrackKind.h, the user 2026-11-29: a voice and an
+ *      instrumental are easy to tell apart): a voice or a track file is a
+ *      vocal track, analysed or opened one after another; an instrumental a
+ *      reference track.
  *   5. On a row: that track. Anywhere else: the selected track (the lead on
  *      the canvas when none is selected - so a recording dropped on an empty
  *      window is analysed, as it always was).
@@ -32,8 +35,7 @@ namespace trackdrop
 enum class Place
 {
     row,      // on a track's row
-    addRow,     // on "+ Reference", or the room under the list
-    addLeadRow, // on "+ Lead"
+    addRow,   // on "+ Add track", or the room under the list
     elsewhere // the canvas, the toolbar
 };
 
@@ -56,15 +58,14 @@ struct Action
         openProject,   // the plug-in: the track file, as Cmd+O
         openSession,   // the session file is opened
         toWizard,      // the audio file is for the wizard's files page
-        addReferences, // a new reference track for each file
+        addTracks,     // a new track for each file, of the kind the file is (TrackKind.h)
         setReference,  // the file is the reference track's
         setEditable,   // the file is that lead's: analysed, or (a track file) opened
-        addLeads,      // a new lead for each file
         refuse         // not audio, for a reference track
     };
 
     Kind kind = Kind::none;
-    juce::Array<juce::File> files; // what the action takes: one, but for addReferences
+    juce::Array<juce::File> files; // what the action takes: one, but for addTracks
     juce::String trackId;          // setReference, setEditable
     bool replaces = false;         // the track has content: asked first
 };
@@ -120,23 +121,10 @@ inline Action decide(const Input& input, const Session& session, const juce::Str
         return action;
     }
 
-    if (input.place == Place::addLeadRow)
-    {
-        action.kind = Action::Kind::addLeads;
-        action.files = known; // recordings and track files, as dropped
-        return action;
-    }
-
     if (input.place == Place::addRow)
     {
-        if (audio.isEmpty())
-        {
-            action.kind = Action::Kind::refuse;
-            action.files.add(first);
-            return action;
-        }
-        action.kind = Action::Kind::addReferences;
-        action.files = audio;
+        action.kind = Action::Kind::addTracks;
+        action.files = known; // recordings and track files, as dropped
         return action;
     }
 

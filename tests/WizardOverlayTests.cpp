@@ -766,7 +766,7 @@ void theDoorOnTheLeftPanel()
     panel.onOpenWizard = [&] { ++opened; };
     CHECK(panel.wizardEntry().isVisible() && panel.wizardEntry().isEnabled());
     CHECK(panel.wizardEntry().getBottom() <= panel.getPreferredHeight());
-    CHECK(panel.wizardEntry().getY() >= panel.addReferenceButton().getBottom());
+    CHECK(panel.wizardEntry().getY() >= panel.addTrackButton().getBottom());
     // Under the tracks, however many there are.
     MixerPanel::State state;
     for (int i = 0; i < 5; ++i)
@@ -778,8 +778,8 @@ void theDoorOnTheLeftPanel()
     }
     panel.setState(state);
     panel.setSize(210, panel.getPreferredHeight());
-    CHECK(panel.wizardEntry().getY() >= panel.addReferenceButton().getBottom());
-    CHECK(panel.addReferenceButton().getY() >= panel.rowBounds("t4").getBottom());
+    CHECK(panel.wizardEntry().getY() >= panel.addTrackButton().getBottom());
+    CHECK(panel.addTrackButton().getY() >= panel.rowBounds("t4").getBottom());
     CHECK(panel.wizardEntry().getBottom() <= panel.getPreferredHeight());
     panel.wizardEntry().triggerClick();
     pump();

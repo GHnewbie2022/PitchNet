@@ -595,7 +595,11 @@ private:
   bool leadLoadIsSession = false; // opening a session (else leads added): saved once all are in
   // Leads added for files (on "+ Lead"): each analysed or opened in turn.
   void addLeadsFor(const juce::Array<juce::File> &files);
-  void addLead();
+  /** "+ Add track": files chosen, then each made the track it is
+   *  (TrackKind.h): addReferencesFor, addLeadsFor. */
+  void chooseFilesForNewTracks();
+  void addTracksFor(const juce::Array<juce::File> &files);
+  void addReferencesFor(const juce::Array<juce::File> &files);
   // The memory the leads hold, warned of once past half the machine's.
   void warnOfMemory();
   bool memoryWarned = false;
@@ -654,7 +658,6 @@ private:
   void applyNoteColouring();  // the View menu's choice, with the edited lead's colour
   void connectMixerPanel();
   void selectTrack(const juce::String &id);
-  void addEmptyTrack();
   void removeTrackAsked(const juce::String &id);
   void chooseFileForTrack(const juce::String &id, bool locating);
   void askForMissingReferences(const std::vector<juce::String> &ids);
@@ -663,7 +666,7 @@ private:
   void handleDroppedFiles(const juce::StringArray &files, trackdrop::Place place, const juce::String &rowId,
                           juce::Point<int> windowPoint);
   void performTrackDrop(const trackdrop::Action &action);
-  bool runTestDrop(bool onAddLead); // UI tests only (PITCHNET_DROP_SCRIPT)
+  bool runTestDrop(); // UI tests only (PITCHNET_DROP_SCRIPT)
   void putFileOnReference(const juce::String &id, const juce::File &file);
   // The editable track takes another recording or track file; the reference
   // tracks stay as they are.

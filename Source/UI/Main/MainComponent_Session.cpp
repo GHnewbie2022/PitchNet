@@ -20,6 +20,7 @@
 #include "../../Undo/SongActions.h"
 #include "../../Audio/AccompanimentPick.h"
 #include "../Wizard/DropSort.h"
+#include "TrackKind.h"
 #include "../../Utils/Constants.h"
 #include "../../Utils/AudioFileTypes.h"
 #include "../../Utils/Localization.h"
@@ -822,13 +823,9 @@ void MainComponent::refreshMixerPanel() {
 
 void MainComponent::connectMixerPanel() {
   mixerPanel.onSelect = [this](const juce::String &id) { selectTrack(id); };
-  mixerPanel.onAddLead = [this] {
-    if (!runTestDrop(true))
-      addLead();
-  };
-  mixerPanel.onAddReference = [this] {
-    if (!runTestDrop(false))
-      addEmptyTrack();
+  mixerPanel.onAddTrack = [this] {
+    if (!runTestDrop())
+      chooseFilesForNewTracks();
   };
   mixerPanel.onShowNotesChanged = [this](const juce::String &id, bool shown) {
     if (auto *track = session.find(id); track != nullptr && track->isEditable()) {
@@ -898,9 +895,7 @@ void MainComponent::connectMixerPanel() {
   };
   mixerPanel.onFilesDropped = [this](const juce::StringArray &files, const MixerPanel::DropPlace &place) {
     handleDroppedFiles(files,
-                       place.onRow       ? trackdrop::Place::row
-                       : place.onAddLead ? trackdrop::Place::addLeadRow
-                                         : trackdrop::Place::addRow,
+                       place.onRow ? trackdrop::Place::row : trackdrop::Place::addRow,
                        place.rowId, {});
   };
   mixerPanel.onOpenWizard = [this] { showWizard(); };
@@ -924,36 +919,69 @@ void MainComponent::selectTrack(const juce::String &id) {
   refreshMixerPanel();
 }
 
-void MainComponent::addEmptyTrack() {
-  if (isPluginMode())
+void MainComponent::chooseFilesForNewTracks() {
+  if (isPluginMode() || isLoadingAudio.load() || fileChooser != nullptr)
     return;
-  const auto id = sessionMixer.addEmptyReference();
-  // A step of the song's history: undone, the track goes; done again, it is back.
-  auto kept = std::make_shared<std::pair<SessionTrack, int>>(*session.find(id), session.indexOf(id));
-  leadTracks.songHistory().addAction(std::make_unique<SongStepAction>(
-      [this, id, kept] {
-        if (const auto *track = session.find(id)) {
-          *kept = {*track, session.indexOf(id)};
-          sessionMixer.removeTrack(id);
-          refreshMixerPanel();
-        }
-      },
-      [this, kept] {
-        if (session.insertTrack(kept->first, kept->second)) {
-          sessionMixer.sync();
-          refreshMixerPanel();
-        }
-      },
-      TR("mixer.add_reference")));
-  selectTrack(id);
+  // UI tests only: PITCHNET_TRACK_FILE names the file, so the choice runs
+  // without the system's Open panel. Everything after the choice is the same.
+  if (const char *named = std::getenv("PITCHNET_TRACK_FILE")) {
+    addTracksFor({juce::File(juce::String::fromUTF8(named))});
+    return;
+  }
+  juce::File start;
+  if (getProject() != nullptr && getProject()->getFilePath() != juce::File{})
+    start = getProject()->getFilePath().getParentDirectory();
+  juce::Component::SafePointer<MainComponent> safeThis(this);
+  fileChooser = std::make_unique<juce::FileChooser>(TR("dialog.select_track_files"), start,
+                                                    audiofiles::patterns() + ";*.pitchnet");
+  fileChooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles |
+                               juce::FileBrowserComponent::canSelectMultipleItems,
+                           [safeThis](const juce::FileChooser &chooser) {
+                             if (safeThis == nullptr)
+                               return;
+                             const auto chosen = chooser.getResults();
+                             safeThis->fileChooser.reset();
+                             safeThis->addTracksFor(chosen);
+                           });
 }
 
-void MainComponent::addLead() {
-  if (isPluginMode() || isLoadingAudio.load())
+void MainComponent::addTracksFor(const juce::Array<juce::File> &files) {
+  if (isPluginMode() || isLoadingAudio.load() || files.isEmpty())
     return;
-  // A new empty lead, onto the canvas: its row says where a recording goes.
-  const auto id = leadTracks.addLeadAsStep(TR("mixer.add_lead"));
-  selectTrack(id);
+  // Each recording read in the background, then told apart (TrackKind.h):
+  // an instrumental a reference track, a voice or a track file a vocal track.
+  const auto songBlocks = static_cast<size_t>(
+      std::max(0.0, std::ceil(leadTracks.timelineFrames() * static_cast<double>(HOP_SIZE) / SAMPLE_RATE * 2.0)));
+  juce::Component::SafePointer<MainComponent> safeThis(this);
+  juce::Thread::launch([safeThis, files, songBlocks]() {
+    std::vector<wizard::DroppedFile> read;
+    for (const auto &file : files)
+      read.push_back(file.hasFileExtension("pitchnet") ? wizard::DroppedFile{file, 0.0, false, {}, {}}
+                                                       : wizard::measure(file));
+    const auto sorted = trackkind::sort(read, songBlocks);
+    juce::MessageManager::callAsync([safeThis, sorted]() {
+      if (safeThis == nullptr)
+        return;
+      LOG("add tracks: " + juce::String(sorted.vocals.size()) + " vocal, " +
+          juce::String(sorted.accompaniments.size()) + " reference");
+      safeThis->addReferencesFor(sorted.accompaniments);
+      safeThis->addLeadsFor(sorted.vocals);
+    });
+  });
+}
+
+void MainComponent::addReferencesFor(const juce::Array<juce::File> &files) {
+  if (files.isEmpty())
+    return;
+  // With no accompaniment yet, the longest and fullest of these becomes it.
+  const bool pick = session.instrumental() == nullptr;
+  juce::String last;
+  for (const auto &audio : files) {
+    last = sessionMixer.addReference(audio);
+    if (pick)
+      pickAccompanimentFrom.push_back(last);
+  }
+  selectTrack(last);
 }
 
 void MainComponent::addLeadsFor(const juce::Array<juce::File> &files) {
@@ -1189,7 +1217,7 @@ void MainComponent::handleDroppedFiles(const juce::StringArray &files, trackdrop
 // line after it a file. Everything after the drop is the same
 // (handleDroppedFiles is what a real drop calls). Without the variable the
 // row adds a track, as ever.
-bool MainComponent::runTestDrop(bool onAddLead) {
+bool MainComponent::runTestDrop() {
   const char *named = std::getenv("PITCHNET_DROP_SCRIPT");
   if (named == nullptr)
     return false;
@@ -1202,13 +1230,8 @@ bool MainComponent::runTestDrop(bool onAddLead) {
   lines.remove(0);
   auto place = trackdrop::Place::elsewhere;
   juce::String rowId;
-  // Only on the button its first line names ("addlead" on "+ Lead").
-  if ((where == "addlead") != onAddLead)
-    return false;
   if (where == "add")
     place = trackdrop::Place::addRow;
-  else if (where == "addlead")
-    place = trackdrop::Place::addLeadRow;
   else if (where.startsWith("row ")) {
     const int index = where.fromFirstOccurrenceOf(" ", false, false).getIntValue() - 1;
     const auto &tracks = session.getTracks();
@@ -1237,21 +1260,8 @@ void MainComponent::performTrackDrop(const trackdrop::Action &action) {
     openFileFromPath(file);
     return;
 
-  case Kind::addReferences: {
-    // With no accompaniment yet, the longest and fullest of these becomes it.
-    const bool pick = session.instrumental() == nullptr;
-    juce::String last;
-    for (const auto &audio : action.files) {
-      last = sessionMixer.addReference(audio);
-      if (pick)
-        pickAccompanimentFrom.push_back(last);
-    }
-    selectTrack(last);
-    return;
-  }
-
-  case Kind::addLeads:
-    addLeadsFor(action.files);
+  case Kind::addTracks:
+    addTracksFor(action.files);
     return;
 
   case Kind::refuse:

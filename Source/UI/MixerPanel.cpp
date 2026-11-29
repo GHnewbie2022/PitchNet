@@ -684,20 +684,15 @@ private:
 MixerPanel::MixerPanel()
 {
     setOpaque(false);
-    addLeadRow = std::make_unique<AddRow>(*this, "mixer.add_lead", "+lead");
-    addLeadRow->onClick = [this]
+    // One "+ Add track": what is added is told by the files (the user,
+    // 2026-11-29: a voice and an instrumental are easy to tell apart).
+    addTrackRow = std::make_unique<AddRow>(*this, "mixer.add_track", "+");
+    addTrackRow->onClick = [this]
     {
-        if (onAddLead)
-            onAddLead();
+        if (onAddTrack)
+            onAddTrack();
     };
-    addAndMakeVisible(*addLeadRow);
-    addReferenceRow = std::make_unique<AddRow>(*this, "mixer.add_reference", "+");
-    addReferenceRow->onClick = [this]
-    {
-        if (onAddReference)
-            onAddReference();
-    };
-    addAndMakeVisible(*addReferenceRow);
+    addAndMakeVisible(*addTrackRow);
     wizardButton.onClick = [this]
     {
         if (onOpenWizard)
@@ -753,8 +748,7 @@ juce::String MixerPanel::shownName(const Row& row, int place)
 void MixerPanel::refreshLocalisedText()
 {
     wizardButton.setButtonText(TR("mixer.wizard"));
-    addLeadRow->setTitle(TR("mixer.add_lead"));
-    addReferenceRow->setTitle(TR("mixer.add_reference"));
+    addTrackRow->setTitle(TR("mixer.add_track"));
     for (size_t i = 0; i < rows.size() && i < state.rows.size(); ++i)
         rows[i]->set(state.rows[i], shownPlace(i), state.rows[i].id == state.selectedId);
     repaint();
@@ -786,7 +780,7 @@ void MixerPanel::applyState(bool rebuilt)
     }
     for (size_t i = 0; i < rows.size(); ++i)
         rows[i]->set(state.rows[i], shownPlace(i), state.rows[i].id == state.selectedId);
-    if (dropTarget.isNotEmpty() && dropTarget != "+" && dropTarget != "+lead" && find(dropTarget) == nullptr)
+    if (dropTarget.isNotEmpty() && dropTarget != "+" && find(dropTarget) == nullptr)
         dropTarget.clear();
     resized();
     repaint();
@@ -828,10 +822,7 @@ void MixerPanel::resized()
         row->setBounds(0, y, getWidth(), kRowHeight);
         y += kRowHeight + kRowGap;
     }
-    // "+ Lead" and "+ Reference" side by side.
-    const int half = (getWidth() - kRowGap) / 2;
-    addLeadRow->setBounds(0, y, half, kAddHeight);
-    addReferenceRow->setBounds(getWidth() - half, y, half, kAddHeight);
+    addTrackRow->setBounds(0, y, getWidth(), kAddHeight);
     wizardButton.setBounds(0, y + kAddHeight + kCardGap, getWidth(), kButtonHeight);
 }
 
@@ -952,8 +943,7 @@ juce::TextEditor* MixerPanel::renameEditor(const juce::String& id)
     return row != nullptr ? row->editorIfShown() : nullptr;
 }
 
-juce::Button& MixerPanel::addLeadButton() { return *addLeadRow; }
-juce::Button& MixerPanel::addReferenceButton() { return *addReferenceRow; }
+juce::Button& MixerPanel::addTrackButton() { return *addTrackRow; }
 
 juce::Button* MixerPanel::notesButton(const juce::String& id)
 {
@@ -1010,9 +1000,7 @@ MixerPanel::DropPlace MixerPanel::placeAt(juce::Point<int> point) const
 {
     for (const auto& row : rows)
         if (row->getBounds().contains(point))
-            return {true, row->get().id, false};
-    if (addLeadRow->getBounds().contains(point))
-        return {false, {}, true};
+            return {true, row->get().id};
     return {};
 }
 
@@ -1023,8 +1011,7 @@ void MixerPanel::setDropTarget(const juce::String& target)
     dropTarget = target;
     for (auto& row : rows)
         row->repaint();
-    addLeadRow->repaint();
-    addReferenceRow->repaint();
+    addTrackRow->repaint();
 }
 
 bool MixerPanel::isInterestedInFileDrag(const juce::StringArray& files)
@@ -1044,7 +1031,7 @@ void MixerPanel::fileDragEnter(const juce::StringArray& files, int x, int y) { f
 void MixerPanel::fileDragMove(const juce::StringArray&, int x, int y)
 {
     const auto place = placeAt({x, y});
-    setDropTarget(place.onRow ? place.rowId : place.onAddLead ? juce::String("+lead") : juce::String("+"));
+    setDropTarget(place.onRow ? place.rowId : juce::String("+"));
 }
 
 void MixerPanel::fileDragExit(const juce::StringArray&) { setDropTarget({}); }
