@@ -1,6 +1,7 @@
 // Spec Q11: a project links its recording; when the recording is edited
 // outside (RX), the changed blocks are found, analysed again, and the edited
 // notes there are queued for rendering (RecordingChange.h).
+#include <algorithm>
 #include "TestAssert.h"
 
 #include "../Source/Audio/RecordingChange.h"
@@ -437,8 +438,22 @@ void aRecordingOverwrittenAndThenSavedIsStillFound()
   reopened.getAudioData().waveform.makeCopyOf(warp::reference(reopened.getAudioData()));
   Project third;
   CHECK(ProjectSerializer::fromJson(third, ProjectSerializer::toSavedJson(reopened)));
+  // Said as it goes (the App's loading bar): never back, several steps, to
+  // the end; and what it opens is the same as unasked.
+  std::vector<double> said;
+  Project fourth;
+  CHECK(ProjectSerializer::fromJson(fourth, ProjectSerializer::toSavedJson(reopened)));
   const auto again = recordingchange::openLinked(third, file, samePitch);
   CHECK(again.result == recordingchange::Opened::Result::opened && !again.changed);
+  const auto told = recordingchange::openLinked(fourth, file, samePitch, [&](double p) { said.push_back(p); });
+  CHECK(told.result == again.result && told.changed == again.changed);
+  CHECK(said.size() >= 5 && said.back() == 1.0 && said.front() > 0.0);
+  for (size_t i = 1; i < said.size(); ++i)
+    CHECK(said[i] >= said[i - 1]);
+  CHECK(std::adjacent_find(said.begin(), said.end(), [](double a, double b) { return b - a > 0.35; }) == said.end());
+  CHECK(fourth.getAudioData().waveform.getNumSamples() == third.getAudioData().waveform.getNumSamples());
+  for (int i = 0; i < third.getAudioData().waveform.getNumSamples(); i += 97)
+    CHECK(fourth.getAudioData().waveform.getSample(0, i) == third.getAudioData().waveform.getSample(0, i));
   file.deleteFile();
   std::printf("  overwritten, saved, opened: the change is found by its blocks\n");
 }

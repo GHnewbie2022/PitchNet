@@ -179,6 +179,7 @@ void MainComponent::openSessionFile(const juce::File &file) {
   refreshMixerPanel();
   leadLoadQueue = session.editableIds();
   leadLoadTotal = static_cast<int>(leadLoadQueue.size());
+  shownLoadingProgress = 0.0;
   leadLoadMissing.clear();
   leadLoading.clear();
   leadLoadFiles.clear();
@@ -589,6 +590,14 @@ juce::String MainComponent::loadingProjectTitle() const {
   return TR("progress.loading_project_title");
 }
 
+double MainComponent::leadLoadBar(double done) const {
+  // The one being opened has left the queue; between two, none is.
+  const int left = static_cast<int>(leadLoadQueue.size()) + (leadLoading.isNotEmpty() ? 1 : 0);
+  const int finished = leadLoadTotal - left;
+  return leadload::bar(finished, leadLoadTotal, leadLoading.isNotEmpty() ? leadLoadPhase : leadload::kWhole,
+                       leadLoading.isNotEmpty() ? done : 0.0);
+}
+
 void MainComponent::continueLeadLoad() {
   if (leadLoading.isNotEmpty()) {
     // Its track file is still being opened: read, linked, or a question or
@@ -631,6 +640,8 @@ void MainComponent::continueLeadLoad() {
     leadLoadShownBefore = shownProjects;
     sessionAdoption = SessionAdoption::keep;
     LOG("leads: open " + file.getFullPathName());
+    leadLoadPhase = file.hasFileExtension("pitchnet") ? leadload::kReadTrackFile : leadload::kWhole;
+    loadingProgress = 0.0;
     if (file.hasFileExtension("pitchnet"))
       openProjectFile(file, false);
     else
@@ -959,6 +970,7 @@ void MainComponent::addLeadsFor(const juce::Array<juce::File> &files) {
   }
   leadLoadQueue = ids;
   leadLoadTotal = static_cast<int>(ids.size());
+  shownLoadingProgress = 0.0;
   leadLoadMissing.clear();
   leadLoading.clear();
   leadLoadIsSession = false;

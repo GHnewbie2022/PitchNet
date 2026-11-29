@@ -2119,9 +2119,13 @@ void MainComponent::timerCallback()
     }
   }
 
-  if (isLoadingAudio.load())
+  // A session's leads: the bar stays up between two of them (it flashed
+  // for each), unless a window asks something.
+  const bool betweenLeads = !isLoadingAudio.load() && showingLeadLoad() && fileChooser == nullptr &&
+                            juce::ModalComponentManager::getInstance()->getNumModalComponents() == 0;
+  if (isLoadingAudio.load() || betweenLeads)
   {
-    const double target = loadingProgress.load();
+    const double target = showingLeadLoad() ? leadLoadBar(loadingProgress.load()) : loadingProgress.load();
     if (target < shownLoadingProgress)
       shownLoadingProgress = target;
     else
@@ -2135,8 +2139,10 @@ void MainComponent::timerCallback()
     }
 
     toolbar.hideProgress();
+    if (showingLeadLoad())
+      analysisProgressPopup.setTitle(loadingProjectTitle()); // between two as well
     showAnalysisProgress(progress);
-    lastLoadingMessage = msg;
+    lastLoadingMessage = msg.isNotEmpty() ? msg : juce::String("…");
 
     return;
   }
@@ -3781,6 +3787,11 @@ void MainComponent::showAnalysisProgress(double progress)
 
 void MainComponent::hideAnalysisProgress()
 {
+  // A session's leads: one bar until the last, unless a window asks
+  // something (the timer takes it down then).
+  if (showingLeadLoad() && fileChooser == nullptr &&
+      juce::ModalComponentManager::getInstance()->getNumModalComponents() == 0)
+    return;
   if (analysisProgressPopup.isVisible())
     analysisProgressPopup.setVisible(false);
   if (analysisBackdrop.isVisible())

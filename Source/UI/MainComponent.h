@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Main/LeadLoadProgress.h"
 #include "../Audio/EditorController.h"
 #include "../Audio/ReferenceAudio.h"
 #include "../Models/Session.h"
@@ -585,6 +586,11 @@ private:
   int leadLoadShownBefore = 0;
   juce::String leadLoadFinallyActive;
   int leadLoadTotal = 0;
+  /** A session's leads: the step of the one being opened, and the one bar
+   *  for all of them (LeadLoadProgress.h). */
+  leadload::Phase leadLoadPhase = leadload::kWhole;
+  double leadLoadBar(double done) const;
+  bool showingLeadLoad() const { return leadLoadTotal > 1; }
   std::map<juce::String, juce::File> leadLoadFiles; // a file to put into a lead (else its track file)
   bool leadLoadIsSession = false; // opening a session (else leads added): saved once all are in
   // Leads added for files (on "+ Lead"): each analysed or opened in turn.

@@ -4,6 +4,7 @@
 // the leads put aside play as layers; what counts as unsaved. A real
 // Session, SessionMixer and engine; the canvas is a stand-in holding one
 // Project, as the window's editor does.
+#include "../Source/UI/Main/LeadLoadProgress.h"
 #include "../Source/UI/Main/LeadTracks.h"
 #include "../Source/Models/SessionSave.h"
 #include "../Source/Undo/SongKeyEdits.h"
@@ -526,8 +527,35 @@ void heardThroughout()
 }
 } // namespace
 
+// A session's leads in one bar (the user, 2026-11-29: back to 0 % for each
+// track, it flashed): each track an equal share, read then linked, never
+// back from one step or track to the next, 100 % at the last's end.
+static void oneBarForAllLeads()
+{
+  constexpr int total = 5;
+  double last = 0.0;
+  CHECK(leadload::bar(0, total, leadload::kWhole, 0.0) == 0.0);
+  for (int finished = 0; finished < total; ++finished)
+  {
+    for (const auto phase : {leadload::kReadTrackFile, leadload::kLinkRecording})
+      for (double done = 0.0; done <= 1.0; done += 0.125)
+      {
+        const double now = leadload::bar(finished, total, phase, done);
+        CHECK(now >= last - 1e-12 && now - last <= 0.2 / total + 1e-9);
+        last = now;
+      }
+    // Between two: where the last one ended.
+    CHECK(std::abs(leadload::bar(finished + 1, total, leadload::kWhole, 0.0) - last) < 1e-12);
+  }
+  CHECK(std::abs(last - 1.0) < 1e-12);
+  CHECK(std::abs(leadload::bar(2, total, leadload::kLinkRecording, 0.5) - (2.0 + 0.525) / 5.0) < 1e-12);
+  // One alone: its own progress.
+  CHECK(leadload::bar(0, 0, leadload::kWhole, 0.4) == 0.4);
+}
+
 int main()
 {
+    oneBarForAllLeads();
     juce::ScopedJuceInitialiser_GUI juce;
     switching();
     ownHistories();

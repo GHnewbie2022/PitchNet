@@ -29,7 +29,8 @@ void MainComponent::openProjectFile(const juce::File &file, bool remember) {
   // window froze with no sign of life before.
   isLoadingAudio = true;
   loadingProgress = 0.0;
-  shownLoadingProgress = 0.0;
+  if (!showingLeadLoad())
+    shownLoadingProgress = 0.0; // a session's leads: one bar for all
   {
     const juce::ScopedLock sl(loadingMessageLock);
     loadingMessage = loadingProjectTitle();
@@ -490,6 +491,7 @@ void MainComponent::openLinkedProject(const juce::File &file,
 
   isLoadingAudio = true;
   loadingProgress = 0.0;
+  leadLoadPhase = leadload::kLinkRecording;
   {
     const juce::ScopedLock sl(loadingMessageLock);
     loadingMessage = TR("progress.reading_recording");
@@ -512,7 +514,12 @@ void MainComponent::openLinkedProject(const juce::File &file,
             juce::Thread::sleep(100);
           return controller->detectPitch(samples, numSamples, frames, f0, voiced);
         };
-    const auto opened = recordingchange::openLinked(*loadedProject, audioFile, detect);
+    const auto opened = recordingchange::openLinked(*loadedProject, audioFile, detect, [safeThis](double p) {
+      juce::MessageManager::callAsync([safeThis, p]() {
+        if (safeThis != nullptr)
+          safeThis->loadingProgress = p;
+      });
+    });
     juce::MessageManager::callAsync([safeThis, file, loadedProject, opened, relinked]() {
       if (safeThis == nullptr)
         return;

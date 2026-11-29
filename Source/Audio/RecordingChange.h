@@ -60,7 +60,12 @@ std::vector<recording::Piece> editPieces(const AudioData &audioData);
  * the composite (the reference with the saved pieces laid over it), note
  * amplitudes and breath labels, and untouched curves fitted to the pitch.
  */
-bool hydrate(Project &project);
+/** How far an open has come, 0 to 1 (the App's loading window; the
+ *  user, 2026-11-29: a session's leads in one bar that fills smoothly).
+ *  Only said; nothing done differs with or without it. */
+using Progress = std::function<void(double)>;
+
+bool hydrate(Project &project, const Progress &progress = {});
 
 /**
  * What a project is given once its recording is attached and its frames are
@@ -145,5 +150,6 @@ struct Opened
  * Recording: a copy cleaned in RX). The App's open and the offline tools go
  * through this alike.
  */
-Opened openLinked(Project &project, const juce::File &file, const Detect &detect);
+Opened openLinked(Project &project, const juce::File &file, const Detect &detect,
+                  const Progress &progress = {});
 } // namespace recordingchange

@@ -304,8 +304,12 @@ bool adoptRecording(Project &project)
   return true;
 }
 
-bool hydrate(Project &project)
+bool hydrate(Project &project, const Progress &progress)
 {
+  const auto said = [&](double done) {
+    if (progress)
+      progress(done);
+  };
   auto &audioData = project.getAudioData();
   if (audioData.sourceAudio.getNumSamples() <= 0 || audioData.sourceSampleRate <= 0)
     return false;
@@ -314,7 +318,9 @@ bool hydrate(Project &project)
   audioData.originalWaveform = analysisCopy(audioData.sourceAudio, audioData.sourceSampleRate);
   if (audioData.originalWaveform.getNumSamples() <= 0)
     return false;
+  said(0.3);
   computeMel(audioData);
+  said(0.5);
   // A lead saved longer than its recording (TailPad.h): silence after its
   // end up to the length its map was saved with, before the map is fitted
   // to the mel and the edits laid back - or the anchors and pieces past
@@ -324,6 +330,7 @@ bool hydrate(Project &project)
   warp::rebuildReference(audioData);
   const auto &reference = warp::reference(audioData);
   audioData.waveform.makeCopyOf(reference);
+  said(0.7);
   auto &pieces = project.getLinkedEditPieces();
   for (const auto &piece : pieces)
   {
@@ -344,6 +351,7 @@ bool hydrate(Project &project)
   audioData.warpLayoutPending = stretchedTheOldWay;
 
   settle(project, true);
+  said(1.0);
   return true;
 }
 
@@ -657,8 +665,16 @@ recording::Fingerprint shapeOf(const juce::File &file)
   return shape;
 }
 
-Opened openLinked(Project &project, const juce::File &file, const Detect &detect)
+Opened openLinked(Project &project, const juce::File &file, const Detect &detect,
+                  const Progress &progress)
 {
+  // The share of each step, as long as it took on a 4-minute lead
+  // (2026-11-29): read and fingerprinted 10 %, hydrated 70 %, the rest
+  // (changes and the file's hash) 20 %.
+  const auto said = [&](double done) {
+    if (progress)
+      progress(done);
+  };
   Opened opened;
   const auto saved = project.getRecordingFingerprint();
   opened.found = shapeOf(file);
@@ -674,7 +690,8 @@ Opened openLinked(Project &project, const juce::File &file, const Detect &detect
     return opened;
   // The recording's fingerprint as read, before hydrate may pad it (TailPad.h).
   const auto now = fingerprint(audioData.sourceAudio, audioData.sourceSampleRate);
-  if (!hydrate(project))
+  said(0.1);
+  if (!hydrate(project, [&](double done) { said(0.1 + 0.7 * done); }))
     return opened;
   project.setFilePath(file);
   opened.result = Opened::Result::opened;
@@ -691,6 +708,7 @@ Opened openLinked(Project &project, const juce::File &file, const Detect &detect
   // not in apply(): the plug-in applies a changed recording to a project
   // its piano roll may be showing.
   frycut::apply(project);
+  said(0.85);
   opened.changed = !opened.update.audioFrames.empty();
   const auto sha = SHA256Utils::fileSHA256(file);
   if (opened.changed || !sha.equalsIgnoreCase(project.getAudioSha256()))
@@ -698,6 +716,7 @@ Opened openLinked(Project &project, const juce::File &file, const Detect &detect
     project.setAudioSha256(sha);
     project.setModified(true);
   }
+  said(1.0);
   return opened;
 }
 } // namespace recordingchange
