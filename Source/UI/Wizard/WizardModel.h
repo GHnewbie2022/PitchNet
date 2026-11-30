@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <array>
+#include <optional>
 #include <cmath>
 #include <tuple>
 #include <utility>
@@ -95,6 +96,28 @@ public:
     /** The tonic of the key a stretch is in. */
     static int tonicOf(const Stretch& stretch) { return tonicOf(stretch.chosen, stretch.mode); }
 
+    /** The locators of a project the wizard made, once its accompaniment
+     *  of `samples` at `rate` is read: that, end to end (the user,
+     *  2026-11-30: no selecting it and pressing P). None for a project
+     *  that was open - its locators are the user's - or no accompaniment. */
+    static std::optional<std::pair<double, double>> locatorsFor(bool madeNew, juce::int64 samples, double rate)
+    {
+        if (!madeNew || samples <= 0 || !(rate > 0.0))
+            return std::nullopt;
+        return std::make_pair(0.0, static_cast<double>(samples) / rate);
+    }
+
+    /** The two keys a stretch's buttons offer: its likeliest, and the second
+     *  likeliest - the key chosen in the first's place when it is neither
+     *  (from the lists: the user, 2026-11-30, saw A# chosen under two
+     *  buttons of C and F; 2026-12-01: the left one, not the right). */
+    static std::pair<int, int> shownKeys(const Stretch& stretch)
+    {
+        if (stretch.chosen == stretch.first || stretch.chosen == stretch.second)
+            return {stretch.first, stretch.second};
+        return {stretch.chosen, stretch.second};
+    }
+
     /** No change of key nearer than this to another, or to either end. */
     static constexpr double kMinStretchSeconds = 1.0;
 
@@ -103,7 +126,7 @@ public:
      *  singer (the rows of the files page), their leads, then their
      *  harmonies; those of no one known last. */
     std::vector<juce::File> voices{juce::File{}};
-    /** Each one's role: lead or harmony (only how its row is named). */
+    /** Each one's role: lead, harmony or dubbing (how its row and its track are named). */
     std::vector<VoiceRole> roles{VoiceRole::lead};
     /** Each one's singer, an index into singerNames; -1: not known. */
     std::vector<int> singers{0};
@@ -213,7 +236,7 @@ public:
     /** What a row's menu offers (its name, pressed: the user, 2026-11-27). */
     struct RowChoice
     {
-        enum class Kind { lead, harmony, singer, newSinger, addLead, addHarmony, remove };
+        enum class Kind { lead, harmony, dubbing, singer, newSinger, addLead, addHarmony, addDubbing, remove };
         Kind kind = Kind::lead;
         int singer = -1; // Kind::singer: the one it goes to
     };
@@ -228,9 +251,10 @@ public:
         case RowChoice::Kind::lead:
             return roleOf(index) != VoiceRole::lead;
         case RowChoice::Kind::harmony:
+        case RowChoice::Kind::dubbing:
             // A singer's only lead stays one.
-            return roleOf(index) != VoiceRole::harmony &&
-                   (singer < 0 || countInRole(index) > 1);
+            return roleOf(index) != (choice.kind == RowChoice::Kind::harmony ? VoiceRole::harmony : VoiceRole::dubbing) &&
+                   (roleOf(index) != VoiceRole::lead || singer < 0 || countInRole(index) > 1);
         case RowChoice::Kind::singer:
             return choice.singer >= 0 && choice.singer < singerCount() && choice.singer != singer;
         case RowChoice::Kind::newSinger:
@@ -238,6 +262,7 @@ public:
             return singer < 0 || rowsOfSinger(singer) > 1;
         case RowChoice::Kind::addLead:
         case RowChoice::Kind::addHarmony:
+        case RowChoice::Kind::addDubbing:
             return singer >= 0;
         case RowChoice::Kind::remove:
             return voiceCount() > 1; // the page keeps a row
@@ -256,6 +281,7 @@ public:
         {
         case RowChoice::Kind::lead: roles[i] = VoiceRole::lead; break;
         case RowChoice::Kind::harmony: roles[i] = VoiceRole::harmony; break;
+        case RowChoice::Kind::dubbing: roles[i] = VoiceRole::dubbing; break;
         case RowChoice::Kind::singer: singers[i] = choice.singer; break;
         case RowChoice::Kind::newSinger:
             singerNames.push_back({});
@@ -263,8 +289,11 @@ public:
             break;
         case RowChoice::Kind::addLead:
         case RowChoice::Kind::addHarmony:
+        case RowChoice::Kind::addDubbing:
             voices.push_back({});
-            roles.push_back(choice.kind == RowChoice::Kind::addLead ? VoiceRole::lead : VoiceRole::harmony);
+            roles.push_back(choice.kind == RowChoice::Kind::addLead      ? VoiceRole::lead
+                            : choice.kind == RowChoice::Kind::addHarmony ? VoiceRole::harmony
+                                                                         : VoiceRole::dubbing);
             singers.push_back(singers[i]);
             break;
         case RowChoice::Kind::remove: eraseRow(i); break;
@@ -418,15 +447,15 @@ public:
     }
 
     /** The files page may go on. A new project needs every row's recording
-     *  - none twice, none the accompaniment - and the accompaniment; an open
-     *  one needs the tick only if it has an accompaniment. */
+     *  - none twice, none the accompaniment - the accompaniment and the
+     *  tick; an open one needs the tick only if it has an accompaniment. */
     bool canAnalyse() const
     {
         if (existingProject)
             return !voicesClash() && (!hasBacking() || aligned);
-        // A new project's files are said to start together before they are
-        // dropped, and heard together on the page (the user, 2026-11-28).
-        return firstVoiceMissing() < 0 && !voicesClash() && hasBacking();
+        // A new project's files: heard together on the page, and ticked as
+        // starting together (the user, 2026-12-01: the tick back).
+        return firstVoiceMissing() < 0 && !voicesClash() && hasBacking() && aligned;
     }
 
     /** An open project whose accompaniment was confirmed before: there is
@@ -507,13 +536,19 @@ public:
             stretches[static_cast<size_t>(index)].chosen = (root % 12 + 12) % 12;
     }
 
-    /** Stretch `index` read in `mode`: its seven notes stay, its tonic is
-     *  the mode's. The other stretches are not touched. */
+    /** Stretch `index` in `mode` on the tonic it has: A# major made minor
+     *  is A# minor (the user, 2026-12-01: the tonic and the mode chosen
+     *  apart, neither changing the other). The other stretches are not
+     *  touched. */
     void setMode(int index, ScaleMode mode)
     {
-        if (index >= 0 && index < static_cast<int>(stretches.size()) && mode != ScaleMode::None &&
-            mode != ScaleMode::Chromatic)
-            stretches[static_cast<size_t>(index)].mode = mode;
+        if (index < 0 || index >= static_cast<int>(stretches.size()) || mode == ScaleMode::None ||
+            mode == ScaleMode::Chromatic)
+            return;
+        auto& stretch = stretches[static_cast<size_t>(index)];
+        const int tonic = tonicOf(stretch);
+        stretch.mode = mode;
+        stretch.chosen = majorRootOf(tonic, mode);
     }
 
     /** Stretch `index` in the key on `tonic`, in the mode it has. */
@@ -687,7 +722,8 @@ private:
         const auto rank = [this](size_t i)
         {
             const int singer = singers[i] < 0 ? singerCount() : singers[i];
-            return singer * 2 + (roles[i] == VoiceRole::lead ? 0 : 1);
+            // Its leads, its dubbings, its harmonies.
+            return singer * 3 + (roles[i] == VoiceRole::lead ? 0 : roles[i] == VoiceRole::dubbing ? 1 : 2);
         };
         std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return rank(a) < rank(b); });
         std::vector<juce::File> v;
@@ -711,20 +747,43 @@ private:
 /**
  * The names a new project's tracks take with the files page's "tidy track
  * names" ticked (the user, 2026-11-28: no song name in them, it is the
- * project's): [part]_[number]_[singer] - Lead or Harmo; a number only when
- * the singer has two or more of that part; the singer as the files name
- * them, left out when nobody is named: Lead_rei, Lead_1_rei, Lead_2_rei,
+ * project's): [part]_[number]_[singer] - Lead, Harmo, or a dubbing's word
+ * in its file's name (the user, 2026-11-30: 8vb_Itsuki, Double_Itsuki;
+ * Dub when it has none); a number only when the singer has two or more of
+ * that part (a dubbing: of that word); the singer as the files name them,
+ * left out when nobody is named: Lead_rei, Lead_1_rei, Lead_2_rei,
  * Harmo_Itsuki, Lead. Two alike: the later ones _2, _3. One a voice, in
  * the rows' order.
  */
 inline std::vector<juce::String> tidyNames(const Model& model)
 {
+    const auto partOf = [&model](int i) -> juce::String
+    {
+        switch (model.roleOf(i))
+        {
+        case VoiceRole::harmony: return "Harmo";
+        case VoiceRole::dubbing:
+        {
+            const auto word = dubbingWord(model.voices[static_cast<size_t>(i)].getFileNameWithoutExtension());
+            return word.isNotEmpty() ? word : juce::String("Dub");
+        }
+        case VoiceRole::lead: break;
+        }
+        return "Lead";
+    };
     std::vector<juce::String> names;
     for (int i = 0; i < model.voiceCount(); ++i)
     {
-        juce::StringArray parts{model.roleOf(i) == VoiceRole::harmony ? "Harmo" : "Lead"};
-        if (model.countInRole(i) > 1)
-            parts.add(juce::String(model.numberInRole(i)));
+        juce::StringArray parts{partOf(i)};
+        int count = 0, number = 0;
+        for (int j = 0; j < model.voiceCount(); ++j)
+            if (model.singerOf(j) == model.singerOf(i) && model.roleOf(j) == model.roleOf(i) && partOf(j) == parts[0])
+            {
+                ++count;
+                number += j <= i ? 1 : 0;
+            }
+        if (count > 1)
+            parts.add(juce::String(number));
         const int singer = model.singerOf(i);
         if (singer >= 0 && singer < model.singerCount())
             if (const auto name = model.singerNames[static_cast<size_t>(singer)].trim(); name.isNotEmpty())

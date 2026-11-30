@@ -56,7 +56,6 @@ public:
     std::function<void(int stretch)> onRemoveChange;
     std::function<void(bool)> onVoiceToo;
     std::function<void(float dB)> onScaleLevel;
-    std::function<void()> onBack;
     std::function<void()> onConfirm;
 
     // For tests and screenshots.
@@ -67,7 +66,6 @@ public:
     juce::ComboBox* modeList(int stretch);
     juce::Button& addChangeButton() { return addButton; }
     juce::Button& confirmButton() { return confirm; }
-    juce::Button& backButton() { return back; }
     juce::Button& playButton();
     juce::Component& strip();
 
@@ -91,7 +89,7 @@ private:
     juce::Viewport viewport;
     juce::Component rowHolder;
     std::vector<std::unique_ptr<Row>> rows;
-    wizardui::PillButton addButton, back, confirm{true};
+    wizardui::PillButton addButton, confirm{true};
 
     LocalisationWatcher languageWatcher{[this] { refreshLocalisedText(); }};
 

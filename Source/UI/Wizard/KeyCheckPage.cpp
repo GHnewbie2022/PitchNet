@@ -14,6 +14,8 @@ constexpr int kLabelWidth = 150;  // "Stretch 1  0:00-2:44"
 constexpr int kBigKeyWidth = 150, kBigKeyHeight = 40;
 constexpr int kSmallKeyWidth = 34, kSmallKeyHeight = 26, kSmallKeyGap = 3;
 constexpr int kOtherLabelWidth = 150;
+// A stretch's key in the strip at no less than this of its width, else not shown.
+constexpr float kMinLabelSqueeze = 0.6f;
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -80,7 +82,9 @@ public:
         if (model == nullptr || duration() <= 0.0)
             return;
         const auto& stretches = model->getStretches();
-        g.setFont(AppFont::getFont(11.0f));
+        const auto font = AppFont::getFont(11.0f);
+        g.setFont(font);
+        float lastTimeRight = -1.0e9f;
         for (size_t i = 0; i < stretches.size(); ++i)
         {
             const float x0 = xOf(stretches[i].startSeconds), x1 = xOf(stretches[i].endSeconds);
@@ -89,17 +93,25 @@ public:
             g.fillRoundedRectangle(juce::Rectangle<float>(x0, b.getY(), x1 - x0, b.getHeight()).reduced(1.0f), 3.0f);
             g.setColour(wizardui::kText);
             // By its tonic and, but for major, its mode: "C", "C Mixo", "Am".
-            g.drawText(keyflags::shortKeyName(wizard::Model::tonicOf(stretches[i]), stretches[i].mode),
-                       juce::Rectangle<float>(x0, b.getY(), x1 - x0, b.getHeight()),
-                       juce::Justification::centred, false);
+            // Too narrow a stretch has it squeezed, or none: cut short, "A#"
+            // read "A", another key (the user, 2026-11-30).
+            const auto name = keyflags::shortKeyName(wizard::Model::tonicOf(stretches[i]), stretches[i].mode);
+            const auto box = juce::Rectangle<float>(x0, b.getY(), x1 - x0, b.getHeight()).reduced(2.0f, 0.0f);
+            if (juce::GlyphArrangement::getStringWidth(font, name) * kMinLabelSqueeze <= box.getWidth())
+                g.drawFittedText(name, box.toNearestInt(), juce::Justification::centred, 1, kMinLabelSqueeze);
             if (i > 0)
             {
                 g.setColour(wizardui::kChosen);
                 g.fillRect(x0 - 0.75f, 12.0f, 1.5f, static_cast<float>(getHeight()) - 12.0f);
                 g.setColour(APP_COLOR_TEXT_MUTED);
-                g.drawText(wizardui::clock(stretches[i].startSeconds),
-                           juce::Rectangle<float>(x0 - 30.0f, 0.0f, 60.0f, 12.0f), juce::Justification::centred,
+                // Two changes close together: the later's time moved along,
+                // not over the earlier's.
+                const auto time = wizardui::clock(stretches[i].startSeconds);
+                const float width = juce::GlyphArrangement::getStringWidth(font, time) + 4.0f;
+                const float left = std::max(x0 - width / 2.0f, lastTimeRight + 2.0f);
+                g.drawText(time, juce::Rectangle<float>(left, 0.0f, width, 12.0f), juce::Justification::centred,
                            false);
+                lastTimeRight = left + width;
             }
         }
         g.setColour(juce::Colours::white);
@@ -157,20 +169,21 @@ public:
         name = TR("wizard.stretch").replace("{n}", juce::String(index + 1));
         times = wizardui::clock(stretch.startSeconds) + juce::String::fromUTF8("\xe2\x80\x93") +
                 wizardui::clock(stretch.endSeconds);
-        first.setRoot(stretch.first);
-        second.setRoot(stretch.second);
-        first.setChosen(stretch.chosen == stretch.first);
-        second.setChosen(stretch.chosen == stretch.second);
-        first.setSounding(soundingRoot == stretch.first);
-        second.setSounding(soundingRoot == stretch.second);
+        const auto [one, two] = wizard::Model::shownKeys(stretch);
+        first.setRoot(one);
+        second.setRoot(two);
+        first.setChosen(stretch.chosen == one);
+        second.setChosen(stretch.chosen == two);
+        first.setSounding(soundingRoot == one);
+        second.setSounding(soundingRoot == two);
         // The two likeliest by name: this stretch's mode's tonic on those seven notes.
         const auto named = [&](int majorRoot)
         {
             return juce::String(wizardui::noteName(wizard::Model::tonicOf(majorRoot, stretch.mode))) + " " +
                    wizardui::modeName(stretch.mode);
         };
-        first.setText(named(stretch.first));
-        second.setText(named(stretch.second));
+        first.setText(named(one));
+        second.setText(named(two));
         roots.setSelectedId(wizard::Model::tonicOf(stretch) + 1, juce::dontSendNotification);
         int id = 1;
         for (const auto& item : wizardui::modes())
@@ -251,11 +264,6 @@ KeyCheckPage::KeyCheckPage()
         if (onAddChange)
             onAddChange();
     };
-    back.onClick = [this]
-    {
-        if (onBack)
-            onBack();
-    };
     confirm.onClick = [this]
     {
         if (onConfirm)
@@ -269,7 +277,6 @@ KeyCheckPage::KeyCheckPage()
     addAndMakeVisible(voiceToggle);
     addAndMakeVisible(viewport);
     addAndMakeVisible(addButton);
-    addAndMakeVisible(back);
     addAndMakeVisible(confirm);
     refreshLocalisedText();
 }
@@ -300,7 +307,6 @@ juce::Button* KeyCheckPage::removeButton(int stretch)
 void KeyCheckPage::refreshLocalisedText()
 {
     addButton.setButtonText(TR("wizard.add_change"));
-    back.setButtonText(TR("wizard.back"));
     confirm.setButtonText(TR("wizard.confirm_key"));
     voiceToggle.setTitle(TR("wizard.voice_too"));
     refresh();
@@ -441,9 +447,9 @@ void KeyCheckPage::resized()
     for (size_t i = 0; i < rows.size(); ++i)
         rows[i]->setBounds(0, static_cast<int>(i) * kRowHeight, rowWidth, kRowHeight - 12);
     addButton.setBounds(footer.removeFromLeft(juce::jmin(240, footer.getWidth() / 2)));
+    // No "Back": the project is made by now, its files changed in its own
+    // window (the user, 2026-12-01).
     confirm.setBounds(footer.removeFromRight(120));
-    footer.removeFromRight(10);
-    back.setBounds(footer.removeFromRight(96));
 }
 
 void KeyCheckPage::paint(juce::Graphics& g)

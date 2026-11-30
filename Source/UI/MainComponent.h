@@ -12,6 +12,7 @@
 #include "../Audio/IO/AudioFileManager.h"
 #include "../JuceHeader.h"
 #include "../Models/Project.h"
+#include "../Utils/AppLogger.h"
 #include "../Undo/UndoActions.h"
 #include "CustomMenuBarLookAndFeel.h"
 #include "CustomTitleBar.h"
@@ -64,6 +65,13 @@ public:
   }
 
   void paint(juce::Graphics &g) override {
+    // Seen at all? (K9: opened from Finder at launch, none was seen.)
+    if (!paintedSinceShown) {
+      paintedSinceShown = true;
+      LOG("progress: first painted at " + juce::String(juce::roundToInt(progress * 100.0)) + "%, bounds " +
+          getBounds().toString() + ", window on screen " +
+          juce::String(getPeer() != nullptr && getTopLevelComponent()->isOnDesktop() ? "yes" : "no"));
+    }
     auto bounds = getLocalBounds().toFloat();
     g.setColour(juce::Colour(0xFF333333u));
     g.fillRoundedRectangle(bounds, 7.0f);
@@ -92,9 +100,16 @@ public:
                bar.toNearestInt(), juce::Justification::centred, false);
   }
 
+  void visibilityChanged() override {
+    paintedSinceShown = false;
+    LOG(juce::String("progress: ") + (isVisible() ? "shown" : "hidden") + ", window showing " +
+        (isShowing() ? "yes" : "no") + ", bounds " + getBounds().toString());
+  }
+
 private:
   double progress = 0.0;
   juce::String title;
+  bool paintedSinceShown = false;
 };
 
 class MainComponent : public juce::Component,
@@ -617,7 +632,8 @@ private:
   // by name, a line at a time, through the callbacks the buttons call - a
   // covered window's overlay (drawn 1.3 times its size) cannot be clicked.
   // Lines: "count N", "choose N" (lead N's Choose…), "backing", "aligned",
-  // "start", "confirm", "manual", "cancel", "drop" (every file of
+  // "start", "confirm" (it waits for the key check), "wait S"
+  // (S seconds), "manual", "cancel", "drop <path>" (that file), "drop" (every file of
   // PITCHNET_WIZARD_VOICE_FILE dropped at once). A line waits while the wizard
   // is not showing or something loads; the file keeps what is left.
   void runWizardScript();
@@ -637,6 +653,7 @@ private:
   void writeDocument(const sessionsave::Target &target, std::function<void(bool)> onComplete);
   // The leads a save is about: for now the one on the canvas.
   sessionsave::Tracks tracksToSave();
+  juce::File suggestedSaveFile();
   // The left panel: the session's tracks, one row each (MixerPanel), and
   // what the user does there. Which track is selected is the window's alone:
   // it is where files dropped on the canvas go, and is not saved.
@@ -645,9 +662,12 @@ private:
   // As high as a row of the list, the accompaniment's beside it (the user,
   // 2026-11-28).
   static constexpr int kAccompanimentLaneHeight = MixerPanel::kRowHeight;
+  // The track list's edge dragged: no narrower than it began, wide enough
+  // for a long name beside "Editing".
+  static constexpr int kTrackListMinWidth = 250, kTrackListMaxWidth = 560;
 
 public:
-  static constexpr int kWizardCardWidth = 660, kWizardCardHeight = 584; // the wizard's files page at its highest
+  static constexpr int kWizardCardWidth = 660, kWizardCardHeight = 612; // the wizard's files page at its highest (two ticks over Start)
 
 private:
   void alignTrackListToLane(); // the list's first row beside the lane
@@ -728,6 +748,11 @@ private:
   // whether its accompaniment is named "Inst" (wizard::tidyNames).
   std::map<juce::String, juce::String> wizardTrackNames;
   bool wizardTidyBacking = false;
+  // A project this wizard made: its locators are its accompaniment's once
+  // that is read (wizard::Model::locatorsFor), pending till then.
+  bool wizardNewProject = false;
+  bool wizardLocatorsPending = false;
+  void wizardApplyLocators();
   int wizardLoadsDoneBefore = 0; // read before wizardLoads (a new project's first)
   int wizardVoiceCheck = 0;      // the accompaniment chosen last, its check in the background
   void wizardCheckFile(const juce::File &file, int voiceIndex); // -1: the accompaniment

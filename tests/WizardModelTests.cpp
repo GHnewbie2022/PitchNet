@@ -69,9 +69,9 @@ void fill(Project& project, int frames)
     audio.warpMap.setLength(static_cast<double>(frames));
 }
 
-// 29. A new project: a row's recording and the accompaniment, before it
-// may go on - no tick: its files are said to start together before they are
-// dropped, and heard together on the page (the user, 2026-11-28).
+// 29. A new project: a row's recording, the accompaniment and the tick
+// before it may go on (the user, 2026-12-01: the tick back); another
+// accompaniment asks it again.
 void aNewProjectNeedsBothFilesAndTheTick()
 {
     auto model = wizard::Model::fresh();
@@ -80,9 +80,15 @@ void aNewProjectNeedsBothFilesAndTheTick()
     model.setVoice(0, voiceFile);
     CHECK(!model.canAnalyse() && model.hasFiles());
     model.setBacking(backingFile);
-    CHECK(!model.aligned && model.canAnalyse());
+    CHECK(!model.aligned && !model.canAnalyse());
+    model.aligned = true;
+    CHECK(model.canAnalyse());
     CHECK(model.previewFiles() == juce::Array<juce::File>({voiceFile, backingFile}));
     CHECK(!model.nothingToAsk());
+    model.setBacking(juce::File("/tmp/another backing.wav"));
+    CHECK(!model.aligned && !model.canAnalyse());
+    model.setBacking(backingFile);
+    model.aligned = true;
     model.setVoice(0, juce::File{});
     CHECK(!model.canAnalyse() && model.hasFiles() && model.previewFiles() == juce::Array<juce::File>({backingFile}));
     // Each file's peaks, kept for the page's waveform (none: nothing kept).
@@ -108,6 +114,7 @@ void severalLeads()
     model.setVoice(1, b);
     model.setVoice(5, c); // no such row
     model.setBacking(backingFile);
+    model.aligned = true;
     CHECK(!model.canAnalyse()); // the harmony's row has none
     model.setVoice(2, b);
     CHECK(model.voicesClash() && !model.canAnalyse()); // b twice
@@ -123,6 +130,16 @@ void severalLeads()
     CHECK(model.voices[2] == b && model.singerOf(2) == 1); // after the first singer's rows
     CHECK(!model.canChoose(2, {Kind::newSinger})); // its singer's only row
     CHECK(!model.canChoose(2, {Kind::harmony}));   // its singer's only lead
+    CHECK(!model.canChoose(2, {Kind::dubbing}));   // ... nor a dubbing
+    // A dubbing (the user, 2026-11-30): from a harmony, and back; added as a row.
+    CHECK(model.canChoose(1, {Kind::dubbing}) && model.applyRowChoice(1, {Kind::dubbing}));
+    CHECK(model.roleOf(1) == wizard::VoiceRole::dubbing && model.voices[1] == c);
+    CHECK(!model.canChoose(1, {Kind::dubbing}) && model.canChoose(1, {Kind::harmony})); // its only dubbing may be a harmony
+    CHECK(model.applyRowChoice(1, {Kind::harmony}) && model.roleOf(1) == wizard::VoiceRole::harmony);
+    CHECK(model.applyRowChoice(0, {Kind::addDubbing}) && model.voiceCount() == 4);
+    CHECK(model.roleOf(1) == wizard::VoiceRole::dubbing && model.voices[1] == juce::File{} && model.singerOf(1) == 0);
+    CHECK(model.roleOf(2) == wizard::VoiceRole::harmony); // a singer's lead, dubbing, harmony
+    CHECK(model.applyRowChoice(1, {Kind::remove}) && model.voiceCount() == 3);
     CHECK(model.applyRowChoice(1, {Kind::singer, 1})); // the harmony to the second singer
     CHECK(model.voices[2] == c && model.singerOf(2) == 1 && model.roleOf(2) == wizard::VoiceRole::harmony);
     CHECK(model.applyRowChoice(0, {Kind::singer, 1})); // the first singer's last row: no first singer left
@@ -177,6 +194,32 @@ void severalLeads()
         nobody.singerNames = {"Mizuki Itsuki"};
         nobody.roles = {wizard::VoiceRole::lead, wizard::VoiceRole::lead, wizard::VoiceRole::lead};
         CHECK(wizard::tidyNames(nobody) == std::vector<juce::String>({"Lead_Mizuki Itsuki", "Lead_1", "Lead_2"}));
+        // A project the wizard made: its locators its accompaniment's, end to
+        // end (the user, 2026-11-30); an open one's are left as they are.
+        {
+            const auto span = wizard::Model::locatorsFor(true, 48000 * 289 + 24000, 48000.0);
+            CHECK(span.has_value() && span->first == 0.0 && std::abs(span->second - 289.5) < 1.0e-9);
+            CHECK(!wizard::Model::locatorsFor(false, 48000 * 289, 48000.0).has_value());
+            CHECK(!wizard::Model::locatorsFor(true, 0, 48000.0).has_value() &&
+                  !wizard::Model::locatorsFor(true, 48000, 0.0).has_value());
+        }
+        // A dubbing: named by its file's word (the user, 2026-11-30:
+        // 8vb_Itsuki, Double_Itsuki), Dub with none; numbered among those
+        // of the same word.
+        {
+            auto dubs = wizard::Model::fresh();
+            dubs.voices = {juce::File("/s/error - Lead vocal - Itsuki.wav"), juce::File("/s/error - 8vb Itsuki.wav"),
+                           juce::File("/s/Itsuki double.wav"), juce::File("/s/b.wav"), juce::File("/s/c.wav"),
+                           juce::File("/s/d double.wav"), juce::File("/s/e double.wav")};
+            dubs.roles = {wizard::VoiceRole::lead,    wizard::VoiceRole::dubbing, wizard::VoiceRole::dubbing,
+                          wizard::VoiceRole::harmony, wizard::VoiceRole::dubbing, wizard::VoiceRole::dubbing,
+                          wizard::VoiceRole::dubbing};
+            dubs.singers = {0, 0, 0, 0, 0, 1, 1};
+            dubs.singerNames = {"Itsuki", "Rei"};
+            CHECK(wizard::tidyNames(dubs) == std::vector<juce::String>({"Lead_Itsuki", "8vb_Itsuki", "Double_Itsuki",
+                                                                        "Harmo_Itsuki", "Dub_Itsuki", "Double_1_Rei",
+                                                                        "Double_2_Rei"}));
+        }
         // A singer the names give without a lead of theirs gets an empty
         // lead row to fill.
         wizard::DropSorted noLead;
@@ -475,12 +518,13 @@ void theModeNamesTheTonic()
     CHECK(state.projectRoot == 9 && state.projectMode == ScaleMode::Minor); // A minor
     CHECK(state.changes.size() == 1 && state.changes[0].root == 11);        // then B minor
     CHECK(state.changes[0].mode == ScaleMode::Minor);
-    // Another mode is one stretch's: the first in dorian, the second still minor.
+    // Another mode is one stretch's, on the tonic it has (the user,
+    // 2026-12-01): A minor made dorian is A dorian; the second still B minor.
     model.setMode(0, ScaleMode::Dorian);
     state = model.confirmed(project);
-    CHECK(state.projectRoot == 2 && state.projectMode == ScaleMode::Dorian);
+    CHECK(state.projectRoot == 9 && state.projectMode == ScaleMode::Dorian);
     CHECK(state.changes.size() == 1 && state.changes[0].root == 11 && state.changes[0].mode == ScaleMode::Minor);
-    CHECK(model.getStretches()[0].chosen == 0 && model.getStretches()[1].chosen == 2); // the notes stayed
+    CHECK(model.getStretches()[0].chosen == 7 && model.getStretches()[1].chosen == 2); // A dorian is G major's notes
     model.setMode(1, ScaleMode::None); // no scale is no mode: nothing happens
     model.setMode(7, ScaleMode::Lydian);
     CHECK(model.getStretches()[1].mode == ScaleMode::Minor);
@@ -516,8 +560,11 @@ void oneStretchInAnotherMode()
     const juce::String major(static_cast<int>(ScaleMode::Major)), mixolydian(static_cast<int>(ScaleMode::Mixolydian));
     CHECK(names() == "0:" + major + " 5:" + major + " 0:" + major); // C major, F major, C major
     model.setMode(1, ScaleMode::Mixolydian);
+    CHECK(names() == "0:" + major + " 5:" + mixolydian + " 0:" + major); // F mixolydian: the tonic stays
+    CHECK(model.getStretches()[1].chosen == 10 && model.getStretches()[1].first == 5);
+    model.chooseTonic(1, 0);
     CHECK(names() == "0:" + major + " 0:" + mixolydian + " 0:" + major); // C major, C mixolydian, C major
-    CHECK(model.getStretches()[1].chosen == 5 && model.getStretches()[1].first == 5); // its seven notes did not change
+    CHECK(model.getStretches()[1].chosen == 5);
 
     // Confirmed: the project in C major, a change to C mixolydian, a change back to C major -
     // though the tonic is C throughout, each is a change of key.
@@ -561,10 +608,13 @@ void oneStretchInAnotherMode()
     model.setMode(1, ScaleMode::Major);
     model.choose(1, 0);
     model.setMode(1, ScaleMode::Minor);
+    CHECK(wizard::Model::tonicOf(model.getStretches()[1]) == 0); // C minor: the tonic stays
+    model.chooseTonic(1, 9);
     const auto relative = model.confirmed(project);
     CHECK(relative.changes.size() == 2 && relative.changes[0].root == 9 && relative.changes[0].mode == ScaleMode::Minor);
     // ...and the same key twice running is none.
     model.setMode(1, ScaleMode::Major);
+    model.chooseTonic(1, 0);
     CHECK(model.confirmed(project).changes.empty());
 }
 

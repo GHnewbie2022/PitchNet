@@ -280,6 +280,16 @@ public:
             MacroSlider::mouseDoubleClick(e);
     }
 
+    /** The dot follows the mouse: the whole range is the bar's length, not
+     *  JUCE's 250 px (the user, 2026-11-30: dragged to the left end, the
+     *  dot stopped just past the middle). */
+    void resized() override
+    {
+        MacroSlider::resized();
+        const int length = getLookAndFeel().getSliderLayout(*this).sliderBounds.getWidth();
+        setMouseDragSensitivity(juce::jmax(1, length));
+    }
+
 private:
     bool ignoring = false;
 };

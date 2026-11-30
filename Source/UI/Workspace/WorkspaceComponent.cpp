@@ -85,6 +85,15 @@ void WorkspaceComponent::resized()
     {
         leftPanelContainer.setBounds({});
     }
+    // Its edge, over the seam with the main view, once it is all out.
+    const bool edgeShown = leftMaxWidth > 0 && leftProgress >= 0.999f;
+    leftEdge.setVisible(edgeShown);
+    if (edgeShown)
+    {
+        leftEdge.setBounds(leftPanelContainer.getRight() - 3, leftPanelContainer.getY(), 6,
+                           leftPanelContainer.getHeight());
+        leftEdge.toFront(false);
+    }
 
     const float progress = juce::jlimit(0.0f, 1.0f, rightPanelSlide.progress);
     if (progress > 0.001f)
@@ -214,7 +223,20 @@ void WorkspaceComponent::setLeftPanelContent(const juce::String& id,
 void WorkspaceComponent::setLeftPanelWidth(int width)
 {
     leftPanelWidth = juce::jmax(120, width);
+    if (leftMaxWidth > 0)
+        leftPanelWidth = juce::jlimit(leftMinWidth, leftMaxWidth, leftPanelWidth);
     resized();
+    if (onLayoutAnimationUpdated)
+        onLayoutAnimationUpdated(); // what is laid out beside it follows
+}
+
+void WorkspaceComponent::setLeftPanelResizable(int minWidth, int maxWidth)
+{
+    leftMinWidth = juce::jmax(120, minWidth);
+    leftMaxWidth = juce::jmax(leftMinWidth, maxWidth);
+    if (leftEdge.getParentComponent() == nullptr)
+        addChildComponent(leftEdge);
+    setLeftPanelWidth(leftPanelWidth);
 }
 
 void WorkspaceComponent::refreshLeftPanelContentHeight()

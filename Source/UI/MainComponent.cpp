@@ -852,6 +852,14 @@ MainComponent::MainComponent(bool enableAudioDevice)
     // As wide as the right panel: a track's name, its marks and its level
     // need the room.
     workspace.setLeftPanelWidth(250);
+    // Wider by its edge, as last left (the user, 2026-11-30).
+    workspace.setLeftPanelResizable(kTrackListMinWidth, kTrackListMaxWidth);
+    workspace.onLeftPanelWidthChosen = [this](int width) {
+      if (settingsManager != nullptr) {
+        settingsManager->setTrackListWidth(width);
+        settingsManager->saveConfig();
+      }
+    };
     workspace.setLeftPanelContent("mixer", TR("panel.tracks"), &mixerPanel);
     toolbar.setLeftPanelAvailable(true);
     // The panel's rows are the session's tracks; it begins with the one that
@@ -1432,17 +1440,15 @@ MainComponent::MainComponent(bool enableAudioDevice)
   // Load config
   if (enableAudioDeviceFlag)
     settingsManager->loadConfig();
+  if (!isPluginMode())
+    workspace.setLeftPanelWidth(settingsManager->getTrackListWidth());
 
   LOG("MainComponent: starting timer...");
   // Start timer for UI updates
   startTimerHz(60);
 
-  if (!isPluginMode())
-    juce::Timer::callAfterDelay(800, [safeThis = juce::Component::SafePointer<MainComponent>(this)]
-    {
-      if (safeThis != nullptr)
-        safeThis->checkForUpdatesOnLaunch();
-    });
+  // No update check at launch: this fork has gone its own way, and the original
+  // PitchNet's releases (sessionloops.com) are a different app.
 
   applyNoteColouring(); // as chosen last (the plug-in: before any track is known)
   LOG("MainComponent: constructor complete");
@@ -2759,7 +2765,10 @@ void MainComponent::exportFile()
             // and filename consistently across native platform backends.
             // A reference track and the whole go under their own names, not
             // offered over the voice's export.
-            defaultFile = ExportHelper::exportFileFor(defaultFile, *exportSettings, exportReferences(), exportLeads());
+            defaultFile = ExportHelper::exportFileFor(defaultFile, *exportSettings, exportReferences(), exportLeads(),
+                                                      safeThis->session.getFile().existsAsFile()
+                                                          ? safeThis->session.getFile()
+                                                          : safeThis->suggestedSaveFile());
             // Another lead with a track file of its own: under its own name.
             if (exportSettings->track == ExportHelper::ExportTrack::voice && exportSettings->trackId.isNotEmpty())
               if (const auto *lead = safeThis->leadTracks.projectOf(exportSettings->trackId);

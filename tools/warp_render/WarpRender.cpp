@@ -4898,7 +4898,8 @@ int main(int argc, char **argv)
   // analysing, keys, next. `keys` with notes (and an accompaniment) is the
   // song's own answer, found by the calls the App makes; with "-" it is one
   // stretch, C before G. --at: the playhead; --add: a change of key added
-  // there by hand; --mode <stretch> <mode number>: that stretch read in the
+  // there by hand (again: another); --choose <stretch> <root>: that stretch's
+  // key chosen (a major root, 0 = C), as from its lists; --mode <stretch> <mode number>: that stretch read in the
   // mode (11: mixolydian). --voices <n>: n rows of leads (files-ready: n
   // files chosen; files: none chosen; files-project: n leads named);
   // --drop <file>...: on `files`, those files read and sorted as a drop is
@@ -4914,7 +4915,9 @@ int main(int argc, char **argv)
     juce::File backingFile;
     juce::StringArray recent;
     int width = 1280, height = 800;
-    double at = 0.0, add = -1.0;
+    double at = 0.0;
+    std::vector<double> adds;
+    std::vector<std::pair<int, int>> chosen;
     int voices = 1, scroll = 0;
     juce::Array<juce::File> drop;
     bool drag = false;
@@ -4931,7 +4934,12 @@ int main(int argc, char **argv)
       else if (arg == "--at")
         at = next().getDoubleValue();
       else if (arg == "--add")
-        add = next().getDoubleValue();
+        adds.push_back(next().getDoubleValue());
+      else if (arg == "--choose")
+      {
+        const int stretch = next().getIntValue();
+        chosen.push_back({stretch, next().getIntValue()});
+      }
       else if (arg == "--voices")
         voices = std::max(1, next().getIntValue());
       else if (arg == "--scroll")
@@ -4987,11 +4995,17 @@ int main(int argc, char **argv)
           measured.push_back(wizard::measure(file));
         const auto sorted = wizard::sortDropped(measured);
         model.takeSorted(measured, sorted);
-        overlay.setMessage(WizardOverlay::sortedMessage(measured, sorted));
+        juce::Array<juce::File> leftOut;
+        for (const int i : sorted.leftOut)
+          leftOut.add(measured[static_cast<size_t>(i)].file);
+        overlay.setDropped(leftOut);
         for (size_t n = 0; n < sorted.voices.size(); ++n)
           std::printf("  %s: singer %d %s, alone %.1f%%, quiet %.1f%%\n",
                       measured[static_cast<size_t>(sorted.voices[n])].file.getFileName().toRawUTF8(),
-                      sorted.singers[n], sorted.roles[n] == wizard::VoiceRole::lead ? "lead" : "harmony",
+                      sorted.singers[n],
+                      sorted.roles[n] == wizard::VoiceRole::lead      ? "lead"
+                      : sorted.roles[n] == wizard::VoiceRole::dubbing ? "dubbing"
+                                                                      : "harmony",
                       100.0 * wizard::soloShare(measured, sorted.voices, sorted.voices[n]),
                       100.0 * measured[static_cast<size_t>(sorted.voices[n])].quiet);
         if (sorted.accompaniment >= 0)
@@ -5085,8 +5099,10 @@ int main(int argc, char **argv)
       model.setResult(found);
       std::printf("mode: %s (fit major %.3f, minor %.3f)\n", found.minor ? "minor" : "major",
                   found.majorFit, found.minorFit);
-      if (add >= 0.0)
+      for (const double add : adds)
         std::printf("change added at %.1f s: %s\n", add, model.addChangeAt(add) ? "yes" : "no");
+      for (const auto &[stretch, root] : chosen)
+        model.choose(stretch - 1, root);
       // A stretch read in a mode of its own (the others keep theirs).
       for (const auto &mode : modes)
         model.setMode(mode.first - 1, static_cast<ScaleMode>(mode.second));
@@ -5118,6 +5134,26 @@ int main(int argc, char **argv)
       overlay.previewIsPlaying = [] { return true; };
       overlay.previewSeconds = [previewAt] { return previewAt; };
       overlay.refresh();
+    }
+    // PITCHNET_TIME_PAINT=<n>: n paints and n scroll steps timed (the
+    // overlay as the window draws it, at 2x).
+    if (const char *timed = std::getenv("PITCHNET_TIME_PAINT"))
+    {
+      const int n = std::max(1, juce::String(timed).getIntValue());
+      juce::Image image(juce::Image::ARGB, width * 2, height * 2, true, juce::NativeImageType());
+      double paintMs = 0.0, scrollMs = 0.0;
+      for (int i = 0; i < n; ++i)
+      {
+        juce::Graphics g(image);
+        g.addTransform(juce::AffineTransform::scale(2.0f));
+        const auto t0 = juce::Time::getMillisecondCounterHiRes();
+        overlay.paintEntireComponent(g, true);
+        paintMs += juce::Time::getMillisecondCounterHiRes() - t0;
+        const auto t1 = juce::Time::getMillisecondCounterHiRes();
+        overlay.scrollLinesTo(i % 2 == 0 ? scroll + 1 : scroll);
+        scrollMs += juce::Time::getMillisecondCounterHiRes() - t1;
+      }
+      std::printf("paint %.2f ms, scroll step %.2f ms (mean of %d)\n", paintMs / n, scrollMs / n, n);
     }
     std::printf("wizard %s (%s): card %s, shot %s\n", page.toRawUTF8(),
                 Localization::getInstance().getLanguage().toRawUTF8(),

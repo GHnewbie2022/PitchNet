@@ -1,4 +1,5 @@
 #include "WizardOverlay.h"
+#include "../../Utils/AppLogger.h"
 
 #include <algorithm>
 #include <cmath>
@@ -12,6 +13,7 @@ constexpr int kHintHeight = 22;
 constexpr int kRowHeight = 38;
 constexpr int kTickHeight = 28;
 constexpr int kMessageHeight = 36; // two lines
+constexpr int kMessageLineHeight = 18;
 constexpr int kFooterHeight = 34;
 constexpr int kGap = 12;
 constexpr int kRowLabelWidth = 124; // "Accompaniment"
@@ -28,9 +30,11 @@ constexpr int kNameLineY = 18;       // ... its line, from the top (the name's m
 constexpr int kBackingGap = kSingerHeight; // the accompaniment's line above it, as spaced
 constexpr int kIndent = 14;          // a singer's rows, under their name
 constexpr int kTidyGap = 6;          // "tidy track names" over the buttons
+constexpr int kCancelWidth = 96, kStartWidth = 130, kButtonGap = 10; // with no tick over them, and their shares
+constexpr int kMinButtonsWidth = 170; // the two, under ticks narrower than that
 // The items of a row's menu.
 constexpr int kMenuLead = 1, kMenuHarmony = 2, kMenuAddLead = 3, kMenuAddHarmony = 4, kMenuRemove = 5,
-              kMenuNewSinger = 6;
+              kMenuNewSinger = 6, kMenuDubbing = 7, kMenuAddDubbing = 8;
 constexpr int kMenuSinger = 100; // + the singer's index
 } // namespace
 
@@ -90,13 +94,14 @@ WizardOverlay::WizardOverlay(wizard::Model& modelToShow) : model(modelToShow)
         else if (chosen == count + 1)
             onChooseReference({});
     };
-    alignedToggle.setClickingTogglesState(true);
     alignedToggle.onClick = [this]
     {
+        // Said of the accompaniment there is: Start follows at once.
+        model.aligned = alignedToggle.getToggleState() && model.hasBacking();
+        refresh();
         if (onAligned)
-            onAligned(alignedToggle.getToggleState());
+            onAligned(model.aligned);
     };
-    tidyToggle.setClickingTogglesState(true);
     tidyToggle.onClick = [this] { setTidy(tidyToggle.getToggleState()); };
     manual.onClick = [this]
     {
@@ -123,7 +128,7 @@ void WizardOverlay::refreshLocalisedText()
     cancel.setButtonText(TR("dialog.cancel"));
     start.setButtonText(TR("wizard.start"));
     alignedToggle.setTitle(TR("wizard.aligned"));
-    tidyToggle.setTitle(TR("wizard.tidy_names"));
+    tidyToggle.setTitle(tidyTitle(model));
     manual.setTexts(TR("wizard.manual"), TR("wizard.manual_detail"));
     automatic.setTexts(TR("wizard.auto"), TR("wizard.auto_detail"));
     refresh();
@@ -138,8 +143,8 @@ int WizardOverlay::cardHeight() const
             // The box, the reminder, the buttons: nothing kept empty under
             // them (the user, 2026-11-28: it sat high, a gap below); a
             // message, when there is one, under the reminder.
-            return kPad + filesHeading() + kBigDropHeight + kNoteHeight + (message.isEmpty() ? 0 : kMessageHeight) +
-                   kGap + tidyHeight() + kFooterHeight + kPad;
+            return kPad + filesHeading() + kBigDropHeight + kNoteHeight +
+                   (shownMessage().isEmpty() ? 0 : messageHeight()) + kGap + ticksHeight() + kFooterHeight + kPad;
         return filesFixedHeight() + linesHeight();
     case wizard::Page::analysing:
         return kPad + kWaitHeight + kPad;
@@ -192,10 +197,75 @@ int WizardOverlay::filesHeading() const { return takesDrops() ? 0 : kTitleHeight
 int WizardOverlay::filesFixedHeight() const
 {
     return kPad + filesHeading() + (takesDrops() ? kDropHeight + kGap : 0) + kBackingGap +
-           kRowHeight + kGap + kMessageHeight + kGap + tidyHeight() + kFooterHeight + kPad;
+           kRowHeight + kGap + messageHeight() + kGap + ticksHeight() + kFooterHeight + kPad;
 }
 
-int WizardOverlay::tidyHeight() const { return takesDrops() ? kTickHeight + kTidyGap : 0; }
+// The ticks, one over the other right over "Start" - "tidy track names",
+// then "they start together" - as an "I agree" over a sign-up's button (the
+// user, 2026-12-01: up by the box, they were out of place; ticked, the
+// button beside them lights). An open project's page: its one tick, there too.
+int WizardOverlay::tickRows() const
+{
+    if (model.page != wizard::Page::files)
+        return 0;
+    return (takesDrops() ? 1 : 0) + (emptyStart() ? 0 : 1);
+}
+
+int WizardOverlay::ticksHeight() const { return tickRows() == 0 ? 0 : tickRows() * kTickHeight + kTidyGap; }
+
+// The buttons together, and the ticks over them: as wide as the widest tick
+// and its words, so the two are one block (the user, 2026-12-01: narrower
+// words over the buttons looked untidy) - never too narrow for the buttons.
+int WizardOverlay::buttonsWidth() const
+{
+    int widest = 0;
+    if (model.page == wizard::Page::files && takesDrops())
+        widest = tidyToggle.idealWidth();
+    if (model.page == wizard::Page::files && !emptyStart())
+        widest = std::max(widest, alignedToggle.idealWidth());
+    return widest > 0 ? std::max(kMinButtonsWidth, widest) : kCancelWidth + kButtonGap + kStartWidth;
+}
+
+juce::Rectangle<int> WizardOverlay::ticksArea() const
+{
+    auto area = card.reduced(kPad);
+    area.removeFromBottom(kFooterHeight + kTidyGap);
+    area = area.removeFromBottom(tickRows() * kTickHeight);
+    return area.removeFromRight(std::min(area.getWidth(), buttonsWidth()));
+}
+
+juce::String WizardOverlay::shownMessage() const
+{
+    auto shown = message;
+    const auto add = [&](const juce::String& note)
+    {
+        if (note.isNotEmpty() && !shown.contains(note))
+            shown = shown.isEmpty() ? note : shown + "\n" + note;
+    };
+    if (model.existingProject && leadUnsaved)
+        for (size_t i = 0; i < model.replacements.size(); ++i)
+            if (model.replacements[i] != juce::File{} && leadUnsaved(static_cast<int>(i)))
+                add(TR("wizard.voice_unsaved").replace("{n}", juce::String(static_cast<int>(i) + 1)));
+    add(liveNote);
+    return shown;
+}
+
+int WizardOverlay::messageHeight() const
+{
+    const auto shown = shownMessage();
+    const int width = std::max(100, std::min(kWidth, getWidth() - 40) - 2 * kPad);
+    if (width != heightWidth || shown != heightOf)
+    {
+        int count = 0;
+        for (const auto& line : juce::StringArray::fromLines(shown))
+            count += std::max(1, static_cast<int>(std::ceil(
+                                     juce::GlyphArrangement::getStringWidth(AppFont::getFont(12.5f), line) / width)));
+        heightOf = shown;
+        heightWidth = width;
+        heightLines = count;
+    }
+    return std::max(kMessageHeight, heightLines * kMessageLineHeight);
+}
 
 void WizardOverlay::setTidy(bool tidy)
 {
@@ -204,15 +274,6 @@ void WizardOverlay::setTidy(bool tidy)
     repaint();
     if (onTidyNames)
         onTidyNames(tidy);
-}
-
-void WizardOverlay::paintTidyText(juce::Graphics& g) const
-{
-    if (tidyText.isEmpty())
-        return;
-    g.setColour(wizardui::kText);
-    g.setFont(AppFont::getFont(13.5f));
-    g.drawFittedText(TR("wizard.tidy_names"), tidyText, juce::Justification::centredLeft, 1, 0.85f);
 }
 
 int WizardOverlay::linesHeight() const
@@ -227,11 +288,12 @@ int WizardOverlay::linesHeight() const
 int WizardOverlay::linesShown() const
 {
     const auto all = lines();
+    const int room = linesHeight();
     int shown = 0, used = 0;
     for (size_t line = static_cast<size_t>(std::max(0, firstLine)); line < all.size() && shown < kLinesShown; ++line)
     {
         used += lineHeight(all[line]);
-        if (used > linesHeight())
+        if (used > room)
             break;
         ++shown;
     }
@@ -241,8 +303,9 @@ int WizardOverlay::linesShown() const
 int WizardOverlay::maxFirstLine() const
 {
     const auto all = lines();
+    const int room = linesHeight();
     int first = static_cast<int>(all.size()), used = 0, count = 0;
-    while (first > 0 && count < kLinesShown && used + lineHeight(all[static_cast<size_t>(first - 1)]) <= linesHeight())
+    while (first > 0 && count < kLinesShown && used + lineHeight(all[static_cast<size_t>(first - 1)]) <= room)
     {
         used += lineHeight(all[static_cast<size_t>(--first)]);
         ++count;
@@ -426,9 +489,29 @@ juce::Rectangle<int> WizardOverlay::backingWell() const
     return bounds.reduced(0, 4);
 }
 
+void WizardOverlay::setDropped(const juce::Array<juce::File>& leftOut)
+{
+    sortedRows = rowsOf(model);
+    droppedLeftOut = leftOut;
+    refresh();
+}
+
+void WizardOverlay::clearDropped()
+{
+    sortedRows.reset();
+    droppedLeftOut.clear();
+    refresh();
+}
+
 void WizardOverlay::refresh()
 {
     const auto page = model.page;
+    const auto note = !model.existingProject && sortedRows
+                          ? filesNote(model, rowsOf(model) == *sortedRows, droppedLeftOut)
+                          : juce::String();
+    if (note != liveNote && note.isNotEmpty())
+        LOG("wizard: said under the files - " + note.replace("\n", " | "));
+    liveNote = note;
     const bool files = page == wizard::Page::files;
     // An open project's leads are the project's: nothing to choose.
     firstLine = juce::jlimit(0, maxFirstLine(), firstLine);
@@ -450,11 +533,12 @@ void WizardOverlay::refresh()
         voiceScroll.setCurrentRange(firstLine, linesShown(), juce::dontSendNotification);
     }
     chooseBacking.setVisible(files && !emptyStart());
-    // An open project's tick; a new project's files are heard instead (the
-    // user, 2026-11-28: said to start together before they are dropped).
-    alignedToggle.setVisible(files && !takesDrops());
+    // The tick: an open project's, and a new one's once files are in (the
+    // user, 2026-12-01: back, beside "tidy track names").
+    alignedToggle.setVisible(files && !emptyStart());
     // A new project's tracks are named here: tidied, or as their files.
     tidyToggle.setVisible(files && takesDrops());
+    tidyToggle.setTitle(tidyTitle(model));
     tidyToggle.setToggleState(model.tidyTrackNames, juce::dontSendNotification);
     preview.setVisible(files && previews());
     if (files && onPreviewSync)
@@ -552,21 +636,29 @@ void WizardOverlay::resized()
         chooseBacking.setBounds(backingRow().removeFromRight(kChooseWidth).reduced(0, 4));
         referenceBox.setBounds(backingWell());
         auto footer = card.reduced(kPad).removeFromBottom(kFooterHeight);
-        start.setBounds(footer.removeFromRight(130));
-        footer.removeFromRight(10);
-        cancel.setBounds(footer.removeFromRight(96));
+        {
+            // "Cancel" and "Start" as wide as the ticks over them, together
+            // (the user, 2026-12-01: ticks and buttons of one width).
+            const int buttons = buttonsWidth();
+            const int startWidth = juce::roundToInt((buttons - kButtonGap) * static_cast<double>(kStartWidth) /
+                                                    (kStartWidth + kCancelWidth));
+            start.setBounds(footer.removeFromRight(startWidth));
+            footer.removeFromRight(kButtonGap);
+            cancel.setBounds(footer.removeFromRight(buttons - kButtonGap - startWidth));
+        }
         footer.removeFromRight(18);
         previewBar = previewTime = {};
-        alignedText = tidyText = {};
+        {
+            auto ticks = ticksArea();
+            const auto tick = [&](wizardui::TickBox& box)
+            { box.setBounds(ticks.removeFromTop(kTickHeight).withWidth(std::min(ticks.getWidth(), box.idealWidth()))); };
+            if (takesDrops())
+                tick(tidyToggle);
+            if (!emptyStart())
+                tick(alignedToggle);
+        }
         if (takesDrops())
         {
-            // Over the buttons, at the left: "tidy track names".
-            auto tidy = card.reduced(kPad).removeFromBottom(kFooterHeight + kTidyGap + kTickHeight).removeFromTop(kTickHeight);
-            tidyToggle.setBounds(tidy.removeFromLeft(40).withSizeKeepingCentre(40, kTickHeight));
-            tidy.removeFromLeft(4);
-            tidyText = tidy.withWidth(juce::jmin(tidy.getWidth(),
-                                                 static_cast<int>(std::ceil(juce::GlyphArrangement::getStringWidth(
-                                                     AppFont::getFont(13.5f), TR("wizard.tidy_names")))) + 4));
             if (!previews())
                 break; // nothing to hear yet
             // The files heard together: ▶, the song's waveform, the time.
@@ -576,16 +668,7 @@ void WizardOverlay::resized()
             footer.removeFromRight(6);
             previewBar = footer.reduced(0, 2);
             rebuildWave();
-            break;
         }
-        // An open project's tick, beside the buttons it lets go (the user,
-        // 2026-11-27: where the eye already is when about to start).
-        const int textWidth = juce::jmin(footer.getWidth() - 44,
-                                         static_cast<int>(std::ceil(juce::GlyphArrangement::getStringWidth(
-                                             AppFont::getFont(13.5f), TR("wizard.aligned")))) + 4);
-        alignedText = footer.removeFromRight(std::max(0, textWidth));
-        footer.removeFromRight(4);
-        alignedToggle.setBounds(footer.removeFromRight(40).withSizeKeepingCentre(40, kTickHeight));
         break;
     }
     case wizard::Page::keyCheck:
@@ -686,8 +769,9 @@ void WizardOverlay::paint(juce::Graphics& g)
             area.setTop(alignNoteBounds().getBottom());
             g.setColour(APP_COLOR_ALERT_WARNING);
             g.setFont(AppFont::getFont(12.5f));
-            g.drawFittedText(message, area.removeFromTop(kMessageHeight), juce::Justification::centred, 2, 0.9f);
-            paintTidyText(g);
+            const int height = messageHeight();
+            g.drawFittedText(shownMessage(), area.removeFromTop(height), juce::Justification::centred,
+                             height / kMessageLineHeight, 0.9f);
             break;
         }
         const auto all = lines();
@@ -742,13 +826,13 @@ void WizardOverlay::paint(juce::Graphics& g)
             model.existingProject ? TR("wizard.no_backing") : TR("wizard.drop_here"), true,
             model.offersReferences);
         area.setTop(backingRow().getBottom() + kGap);
-        g.setColour(model.hasBacking() ? wizardui::kText : APP_COLOR_TEXT_MUTED);
-        g.setFont(AppFont::getFont(13.5f));
-        g.drawFittedText(TR("wizard.aligned"), alignedText, juce::Justification::centredLeft, 1, 0.85f);
-        paintTidyText(g);
         g.setColour(APP_COLOR_ALERT_WARNING);
         g.setFont(AppFont::getFont(12.5f));
-        g.drawFittedText(message, area.removeFromTop(kMessageHeight), juce::Justification::centredLeft, 2, 0.9f);
+        {
+            const int height = messageHeight();
+            g.drawFittedText(shownMessage(), area.removeFromTop(height), juce::Justification::centredLeft,
+                             height / kMessageLineHeight, 0.9f);
+        }
         if (!previewBar.isEmpty())
         {
             // The song's waveform: the accompaniment grey, the voices over
@@ -834,34 +918,69 @@ juce::String WizardOverlay::rowName(int index) const
 {
     if (model.existingProject)
         return static_cast<int>(model.existingVoiceNames.size()) <= 1 ? TR("wizard.voice") : TR("wizard.voice_n").replace("{n}", juce::String(index + 1));
-    auto name = TR(model.roleOf(index) == wizard::VoiceRole::harmony ? "wizard.harmony" : "wizard.lead");
+    const auto role = model.roleOf(index);
+    auto name = TR(role == wizard::VoiceRole::harmony   ? "wizard.harmony"
+                   : role == wizard::VoiceRole::dubbing ? "wizard.dubbing"
+                                                        : "wizard.lead");
     if (model.countInRole(index) > 1)
         name << " " << juce::String(model.numberInRole(index));
     return name;
 }
 
-juce::String WizardOverlay::sortedMessage(const std::vector<wizard::DroppedFile>& files,
-                                         const wizard::DropSorted& sorted)
+juce::String WizardOverlay::tidyTitle(const wizard::Model& model)
 {
-    const int singers = std::max(1, static_cast<int>(sorted.singerNames.size()));
+    juce::StringArray examples;
+    if (!model.existingProject)
+    {
+        const auto names = wizard::tidyNames(model);
+        for (int i = 0; i < model.voiceCount() && examples.size() < 2; ++i)
+            if (model.voices[static_cast<size_t>(i)] != juce::File{})
+                examples.add(names[static_cast<size_t>(i)]);
+    }
+    return TR("wizard.tidy_names")
+        .replace("{example}", examples.isEmpty() ? juce::String("Lead_rei") : examples.joinIntoString(TR("wizard.sep")));
+}
+
+juce::String WizardOverlay::filesNote(const wizard::Model& model, bool asSorted, const juce::Array<juce::File>& leftOut)
+{
+    const int singers = std::max(1, model.singerCount());
     const auto nameOf = [&](int singer)
     {
-        const auto& name = sorted.singerNames[static_cast<size_t>(singer)];
+        const auto& name = model.singerNames[static_cast<size_t>(singer)];
         return name.isNotEmpty() ? name : TR("wizard.singer_n").replace("{n}", juce::String(singer + 1));
     };
+    // The rows with a recording; those of another song, by their names.
+    juce::StringArray voiceNames;
+    std::vector<int> rowOf;
+    for (int i = 0; i < model.voiceCount(); ++i)
+        if (model.voices[static_cast<size_t>(i)] != juce::File{})
+        {
+            voiceNames.add(model.voices[static_cast<size_t>(i)].getFileNameWithoutExtension());
+            rowOf.push_back(i);
+        }
+    juce::String title;
+    std::vector<int> others;
+    for (const int n : wizard::otherSongVoices(voiceNames,
+                                               model.hasBacking() ? model.backing.getFileNameWithoutExtension()
+                                                                  : juce::String(),
+                                               &title))
+        others.push_back(rowOf[static_cast<size_t>(n)]);
+    const auto ofOtherSong = [&](int i) { return std::find(others.begin(), others.end(), i) != others.end(); };
+
     juce::StringArray summary, after;
-    int unknown = 0;
-    for (const int singer : sorted.singers)
-        unknown += singer < 0 ? 1 : 0;
     for (int singer = 0; singer < singers; ++singer)
     {
-        int leads = 0, harmonies = 0;
-        for (size_t n = 0; n < sorted.singers.size(); ++n)
-            if (sorted.singers[n] == singer)
-                (sorted.roles[n] == wizard::VoiceRole::lead ? leads : harmonies) += 1;
+        int leads = 0, harmonies = 0, dubbings = 0;
+        for (const int i : rowOf)
+            if (model.singerOf(i) == singer)
+                (model.roleOf(i) == wizard::VoiceRole::lead      ? leads
+                 : model.roleOf(i) == wizard::VoiceRole::dubbing ? dubbings
+                                                                 : harmonies) += 1;
         juce::StringArray parts;
         if (leads > 0)
             parts.add(TR("wizard.sorted_leads").replace("{n}", juce::String(leads)));
+        if (dubbings > 0)
+            parts.add(TR("wizard.sorted_dubbings").replace("{n}", juce::String(dubbings)));
         if (harmonies > 0)
             parts.add(TR("wizard.sorted_harmonies").replace("{n}", juce::String(harmonies)));
         const auto joined = parts.joinIntoString(TR("wizard.sep"));
@@ -869,22 +988,43 @@ juce::String WizardOverlay::sortedMessage(const std::vector<wizard::DroppedFile>
             summary.add(TR("wizard.sorted_singer").replace("{name}", nameOf(singer)).replace("{parts}", joined));
         else if (joined.isNotEmpty())
             summary.add(joined);
-        if (leads == 0 && (singers >= 2 || !sorted.voices.empty()))
+        if (leads == 0 && (singers >= 2 || !rowOf.empty()))
             after.add(TR("wizard.sorted_no_lead").replace("{name}", singers >= 2 ? nameOf(singer) : TR("wizard.lead")));
     }
-    summary.add(sorted.accompaniment >= 0 ? TR("wizard.sorted_band") : TR("wizard.sorted_no_band"));
-    auto said = TR("wizard.sorted").replace("{summary}", summary.joinIntoString(TR("wizard.sep_major")));
+    summary.add(model.hasBacking() ? TR("wizard.sorted_band") : TR("wizard.sorted_no_band"));
+    auto said = TR(asSorted ? "wizard.sorted" : "wizard.sorted_now")
+                    .replace("{summary}", summary.joinIntoString(TR("wizard.sep_major")));
+    // A file of another song: of no one known (where a drop puts it), or in
+    // a singer's row (chosen there).
+    juce::StringArray unplacedOthers, placedOthers;
+    int unknown = 0;
+    for (const int i : rowOf)
+    {
+        const auto name = model.voices[static_cast<size_t>(i)].getFileName();
+        if (ofOtherSong(i))
+            (model.singerOf(i) < 0 ? unplacedOthers : placedOthers).add(name);
+        else if (model.singerOf(i) < 0)
+            ++unknown;
+    }
+    if (!unplacedOthers.isEmpty())
+        after.add(TR("wizard.sorted_other_song")
+                      .replace("{files}", unplacedOthers.joinIntoString(", "))
+                      .replace("{title}", title));
+    if (!placedOthers.isEmpty())
+        after.add(TR("wizard.other_song_placed")
+                      .replace("{files}", placedOthers.joinIntoString(", "))
+                      .replace("{title}", title));
     if (unknown > 0)
         after.add(TR("wizard.sorted_unknown").replace("{n}", juce::String(unknown)));
-    if (!sorted.leftOut.empty())
-    {
-        juce::StringArray names;
-        for (const int i : sorted.leftOut)
-            names.add(files[static_cast<size_t>(i)].file.getFileName());
-        after.add(TR("wizard.sorted_left_out").replace("{files}", names.joinIntoString(", ")));
-    }
+    juce::StringArray stillOut;
+    for (const auto& file : leftOut)
+        if (file != model.backing && std::find(model.voices.begin(), model.voices.end(), file) == model.voices.end())
+            stillOut.add(file.getFileName());
+    if (!stillOut.isEmpty())
+        after.add(TR("wizard.sorted_left_out").replace("{files}", stillOut.joinIntoString(", ")));
+    // A line each (the user, 2026-11-30: one line was too long).
     for (const auto& line : after)
-        said << " " << line;
+        said << "\n" << line;
     return said;
 }
 
@@ -923,12 +1063,6 @@ void WizardOverlay::seekTo(int x)
 
 void WizardOverlay::mouseDown(const juce::MouseEvent& event)
 {
-    // Its words pressed: as the switch.
-    if (model.page == wizard::Page::files && tidyToggle.isVisible() && tidyText.contains(event.getPosition()))
-    {
-        setTidy(!model.tidyTrackNames);
-        return;
-    }
     seeking = model.page == wizard::Page::files && previewBar.contains(event.getPosition());
     if (seeking)
         seekTo(event.x);
@@ -952,7 +1086,8 @@ void WizardOverlay::mouseUp(const juce::MouseEvent& event)
     for (const auto& line : lines())
         if (line.voice >= 0 && voiceLabelBounds(line.voice).contains(event.getPosition()))
         {
-            showRowMenu(line.voice);
+            if (opensRowMenu(line.voice))
+                showRowMenu(line.voice);
             return;
         }
 }
@@ -962,9 +1097,12 @@ juce::PopupMenu WizardOverlay::rowMenu(int index) const
     juce::PopupMenu menu;
     using Kind = RowChoice::Kind;
     const auto offered = [&](Kind kind, int singer = -1) { return model.canChoose(index, {kind, singer}); };
-    const bool lead = model.roleOf(index) == wizard::VoiceRole::lead;
-    menu.addItem(kMenuLead, TR("wizard.lead"), lead || offered(Kind::lead), lead);
-    menu.addItem(kMenuHarmony, TR("wizard.harmony"), !lead || offered(Kind::harmony), !lead);
+    const auto role = model.roleOf(index);
+    const auto item = [&](int id, const char* key, wizard::VoiceRole itsRole, Kind kind)
+    { menu.addItem(id, TR(key), role == itsRole || offered(kind), role == itsRole); };
+    item(kMenuLead, "wizard.lead", wizard::VoiceRole::lead, Kind::lead);
+    item(kMenuHarmony, "wizard.harmony", wizard::VoiceRole::harmony, Kind::harmony);
+    item(kMenuDubbing, "wizard.dubbing", wizard::VoiceRole::dubbing, Kind::dubbing);
     // Whose: the singers, and a new one (a song nobody is named in, split).
     menu.addSeparator();
     menu.addSectionHeader(TR("wizard.menu_singer"));
@@ -979,6 +1117,7 @@ juce::PopupMenu WizardOverlay::rowMenu(int index) const
     menu.addSeparator();
     menu.addItem(kMenuAddLead, TR("wizard.add_lead"), offered(Kind::addLead));
     menu.addItem(kMenuAddHarmony, TR("wizard.add_harmony"), offered(Kind::addHarmony));
+    menu.addItem(kMenuAddDubbing, TR("wizard.add_dubbing"), offered(Kind::addDubbing));
     menu.addItem(kMenuRemove, TR("wizard.remove_row"), offered(Kind::remove));
     return menu;
 }
@@ -990,8 +1129,10 @@ std::optional<WizardOverlay::RowChoice> WizardOverlay::choiceForMenuItem(int ite
     {
     case kMenuLead: return RowChoice{Kind::lead, -1};
     case kMenuHarmony: return RowChoice{Kind::harmony, -1};
+    case kMenuDubbing: return RowChoice{Kind::dubbing, -1};
     case kMenuAddLead: return RowChoice{Kind::addLead, -1};
     case kMenuAddHarmony: return RowChoice{Kind::addHarmony, -1};
+    case kMenuAddDubbing: return RowChoice{Kind::addDubbing, -1};
     case kMenuRemove: return RowChoice{Kind::remove, -1};
     case kMenuNewSinger: return RowChoice{Kind::newSinger, -1};
     default: break;
@@ -1001,6 +1142,17 @@ std::optional<WizardOverlay::RowChoice> WizardOverlay::choiceForMenuItem(int ite
     return std::nullopt;
 }
 
+bool WizardOverlay::opensRowMenu(int index) const
+{
+    return !(index == closedMenuRow && juce::Time::getMillisecondCounter() - closedMenuAt < kReopenAfterMs);
+}
+
+void WizardOverlay::menuClosed(int index)
+{
+    closedMenuRow = index;
+    closedMenuAt = juce::Time::getMillisecondCounter();
+}
+
 void WizardOverlay::showRowMenu(int index)
 {
     const auto where = voiceLabelBounds(index);
@@ -1008,7 +1160,11 @@ void WizardOverlay::showRowMenu(int index)
     rowMenu(index).showMenuAsync(juce::PopupMenu::Options().withTargetScreenArea(localAreaToGlobal(where)),
                                  [safeThis, index](int itemId)
                                  {
-                                     if (safeThis == nullptr || !safeThis->onRowChoice)
+                                     if (safeThis == nullptr)
+                                         return;
+                                     if (itemId == 0)
+                                         safeThis->menuClosed(index);
+                                     if (!safeThis->onRowChoice)
                                          return;
                                      if (const auto choice = choiceForMenuItem(itemId))
                                          safeThis->onRowChoice(index, *choice);

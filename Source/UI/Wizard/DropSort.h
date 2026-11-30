@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <initializer_list>
+#include <limits>
 #include <map>
 #include <vector>
 
@@ -23,7 +24,9 @@
  *                  time, heard over half the song or more; of several, one
  *                  named so, then the fullest - the others are left out;
  *   whose          the words of the file names that are not the song's (in
- *                  every voice's name) and not a part's (lead, harmo, L, 2,
+ *                  every voice's name; with one voice, in the
+ *                  accompaniment's: 晚餐歌_LeadVocal 1 with 晚餐歌_伴奏 names
+ *                  nobody, the user, 2026-12-01) and not a part's (lead, harmo, L, 2,
  *                  8vb...) and name someone with a lead: in 2 files or more,
  *                  one a lead ("rei", "Itsuki"); in 1 named a lead
  *                  ("Yuzumi lead"); or one word a file, no file naming its
@@ -36,15 +39,20 @@
  *                  is no person: the user, 2026-11-28). Someone found: a file
  *                  naming nobody - or two people - is no one known's (the user
  *                  says, on the page);
- *   lead/harmony   by the name first (harmo, har, dub, ad lib, 合音 / lead,
- *                  main, 主唱; a harmony's word wins, as in "Lead Dub");
+ *   another song   a voice whose name has none of the song's title - the
+ *                  accompaniment's words in half the voices or more - nor
+ *                  any other voice's word is of another song, most likely:
+ *                  no one known's, said (the user, 2026-11-30);
+ *   part           by the name first (harmo, har, ad lib, 合音: a harmony;
+ *                  8vb, oct, double, dub, 疊唱: a dubbing - "Lead Dub",
+ *                  but "Harmo Double" a harmony; lead, main, 主唱: a lead);
  *                  else by the sound: a lead has stretches of its own, sung
  *                  while no other voice dropped is (kLeadSoloShare of its
  *                  singing or more), a harmony sings along with someone;
  *                  the one singer of a song nobody is named in has a lead -
- *                  the voice most on its own, unless the name says harmony;
- *   order          singer by singer (as the files come), their leads then
- *                  their harmonies; then those of no one known.
+ *                  the voice most on its own, unless named another part;
+ *   order          singer by singer (as the files come), their leads, then
+ *                  dubbings, then harmonies; then those of no one known.
  *
  * What the test songs gave (2026-11-27), in half seconds sung while no
  * other voice was: a lead 22.6-57.0 % of its singing (error's two, 少女レイ,
@@ -54,7 +62,10 @@
  */
 namespace wizard
 {
-enum class VoiceRole { lead, harmony };
+/** A voice's part: the melody, a harmony, or a dubbing - the melody (or a
+ *  part) doubled, at the octave or not (the user, 2026-11-30: 8vb is no
+ *  harmony). Shown in English: Lead Vocal, Harmonies, Dubbing. */
+enum class VoiceRole { lead, harmony, dubbing };
 
 struct DroppedFile
 {
@@ -85,6 +96,11 @@ struct DropSorted
     std::vector<int> singers;             // one a voice: its singer; -1: not known
     std::vector<juce::String> singerNames; // one a singer (1 or more); empty: nobody named
     std::vector<int> leftOut;             // more files that are accompaniments
+    /** Voices whose names lack the song's title the others and the
+     *  accompaniment share: of another song, most likely - of no one
+     *  known, and said (the user, 2026-11-30). */
+    std::vector<int> otherSong;
+    juce::String songTitle; // that title, as the accompaniment writes it
 };
 
 constexpr double kLeadSoloShare = 0.10;
@@ -255,17 +271,38 @@ inline juce::String songTitle(const juce::StringArray& names, const juce::String
     return kept(accompanimentName).joinIntoString(" ");
 }
 
+/**
+ * The word a dubbing's name says it with, as written but for a capital
+ * first letter - "8vb", "8va" (8, vb), "Oct", "Octave", "Double", "Dbl",
+ * "Dub", 疊唱, 八度 - for its tidy name (the user, 2026-11-30: 8vb_Itsuki,
+ * Double_Itsuki); empty: none.
+ */
+inline juce::String dubbingWord(const juce::String& fileName)
+{
+    const auto words = nameWords(fileName);
+    for (int i = 0; i < words.size(); ++i)
+    {
+        if (i + 1 < words.size() && words[i] == "8" && detail::wordIs(words[i + 1], {"vb", "va"}))
+            return words[i] + words[i + 1];
+        if (detail::wordStarts(words[i], {"octav", "double", "dubbing"}) ||
+            detail::wordIs(words[i], {"oct", "dbl", "dub", "dubs"}))
+            return words[i].substring(0, 1).toUpperCase() + words[i].substring(1);
+    }
+    for (const char* cjk : {"疊唱", "叠唱", "八度"})
+        if (accompaniment::nameHas(fileName, cjk))
+            return juce::String::fromUTF8(cjk);
+    return {};
+}
+
+/** A harmony's name: harmo, har, chorus, BGV, ad lib, 合音... - before a
+ *  dubbing's word ("Harmo Double": a harmony). */
 inline bool nameSaysHarmony(const juce::String& fileName)
 {
     const auto words = nameWords(fileName);
     for (int i = 0; i < words.size(); ++i)
     {
-        if (detail::wordStarts(words[i], {"harmo", "chorus", "double", "adlib"}) ||
-            detail::wordIs(words[i], {"har", "harm", "cho", "bgv", "bv", "dub", "dubs", "dbl"}))
-            return true;
-        // An octave double: "8vb", "8va" (8, vb), "Oct", "octave".
-        if (detail::wordStarts(words[i], {"octav"}) || detail::wordIs(words[i], {"oct"}) ||
-            (i + 1 < words.size() && words[i] == "8" && detail::wordIs(words[i + 1], {"vb", "va"})))
+        if (detail::wordStarts(words[i], {"harmo", "chorus", "adlib"}) ||
+            detail::wordIs(words[i], {"har", "harm", "cho", "bgv", "bv"}))
             return true;
         // "ad lib", "Ad-Libs"; "backing vocal".
         if (i + 1 < words.size() && detail::wordIs(words[i], {"ad"}) && detail::wordStarts(words[i + 1], {"lib"}))
@@ -273,15 +310,21 @@ inline bool nameSaysHarmony(const juce::String& fileName)
         if (i + 1 < words.size() && detail::wordIs(words[i], {"backing"}) && detail::wordStarts(words[i + 1], {"vocal", "vox"}))
             return true;
     }
-    for (const char* harmony : {"合音", "和聲", "和声", "和音", "疊唱", "叠唱", "八度", "ハモ", "コーラス"})
+    for (const char* harmony : {"合音", "和聲", "和声", "和音", "ハモ", "コーラス"})
         if (accompaniment::nameHas(fileName, harmony))
             return true;
     return false;
 }
 
+/** A dubbing's name, not a harmony's ("Lead Dub", "8vb Itsuki"). */
+inline bool nameSaysDubbing(const juce::String& fileName)
+{
+    return !nameSaysHarmony(fileName) && dubbingWord(fileName).isNotEmpty();
+}
+
 inline bool nameSaysLead(const juce::String& fileName)
 {
-    if (nameSaysHarmony(fileName))
+    if (nameSaysHarmony(fileName) || nameSaysDubbing(fileName))
         return false;
     for (const auto& word : nameWords(fileName))
         if (detail::wordStarts(word, {"lead"}) || detail::wordIs(word, {"main", "lv"}))
@@ -342,7 +385,70 @@ inline bool isAccompaniment(const DroppedFile& file, size_t longest)
     return heard * 2 >= longest;
 }
 
-inline DropSorted sortDropped(const std::vector<DroppedFile>& files)
+/**
+ * Of the voices named `voiceNames` (file names without the extension), those
+ * of another song, most likely (the user, 2026-11-30: 少女レイ lead
+ * vocal.wav among error's took 少女レイ for a singer): the song's title -
+ * the accompaniment's words that are no part's, in half the voices or more,
+ * two at least - is in none of their words, and none of their words is
+ * another voice's ("Harmo Rei" beside "error - Lead vocal - rei" is Rei's).
+ * The title, when there are any, in `title`. A drop is sorted by it, and the
+ * files page says it of the rows as they are (the user, 2026-12-01).
+ */
+inline std::vector<int> otherSongVoices(const juce::StringArray& voiceNames, const juce::String& accompanimentName,
+                                        juce::String* titleOut = nullptr)
+{
+    std::vector<int> others;
+    if (accompanimentName.isEmpty() || voiceNames.size() < 2)
+        return others;
+    std::vector<juce::StringArray> lowered;
+    for (const auto& name : voiceNames)
+    {
+        juce::StringArray words;
+        for (const auto& word : nameWords(name))
+            words.addIfNotAlreadyThere(word.toLowerCase());
+        lowered.push_back(words);
+    }
+    juce::StringArray title;
+    for (const auto& word : nameWords(accompanimentName))
+    {
+        if (detail::partWord(word) || accompaniment::nameSaysAccompaniment(word))
+            continue;
+        int in = 0;
+        for (const auto& own : lowered)
+            in += own.contains(word.toLowerCase()) ? 1 : 0;
+        if (in >= 2 && in * 2 >= voiceNames.size())
+            title.addIfNotAlreadyThere(word);
+    }
+    if (title.isEmpty())
+        return others;
+    for (int v = 0; v < voiceNames.size(); ++v)
+    {
+        const auto& own = lowered[static_cast<size_t>(v)];
+        if (std::any_of(title.begin(), title.end(),
+                        [&](const juce::String& word) { return own.contains(word.toLowerCase()); }))
+            continue;
+        bool shares = false;
+        for (const auto& word : nameWords(voiceNames[v]))
+            for (int other = 0; other < voiceNames.size(); ++other)
+                shares = shares || (other != v && !detail::partWord(word) &&
+                                    lowered[static_cast<size_t>(other)].contains(word.toLowerCase()));
+        if (!shares)
+            others.push_back(v);
+    }
+    if (!others.empty() && titleOut != nullptr)
+        *titleOut = title.joinIntoString(" ");
+    return others;
+}
+
+/**
+ * `fromThisDrop`: the first that many files are the ones just dropped, the
+ * rest were on the page before. An accompaniment just dropped is the one
+ * taken, the one before put aside unsaid (the user, 2026-12-01: 晚餐歌's
+ * dropped over 六等星's changed nothing); leftOut is of this drop only.
+ */
+inline DropSorted sortDropped(const std::vector<DroppedFile>& files,
+                              size_t fromThisDrop = std::numeric_limits<size_t>::max())
 {
     DropSorted sorted;
     const auto nameOf = [&](int i) { return files[static_cast<size_t>(i)].file.getFileNameWithoutExtension(); };
@@ -366,13 +472,35 @@ inline DropSorted sortDropped(const std::vector<DroppedFile>& files)
             return na;
         return files[static_cast<size_t>(a)].quiet < files[static_cast<size_t>(b)].quiet;
     });
+    const auto dropped = [&](int i) { return static_cast<size_t>(i) < fromThisDrop; };
+    std::stable_partition(bands.begin(), bands.end(), dropped);
     if (!bands.empty())
     {
         sorted.accompaniment = bands.front();
-        sorted.leftOut.assign(bands.begin() + 1, bands.end());
+        for (auto band = bands.begin() + 1; band != bands.end(); ++band)
+            if (dropped(*band))
+                sorted.leftOut.push_back(*band);
     }
 
-    // Lead or harmony: by the name, else by the sound.
+    // Files of another song, most likely: of no one known, and said
+    // (otherSongVoices).
+    if (sorted.accompaniment >= 0)
+    {
+        juce::StringArray voiceNames;
+        for (const int v : voices)
+            voiceNames.add(nameOf(v));
+        for (const int n : otherSongVoices(voiceNames, nameOf(sorted.accompaniment), &sorted.songTitle))
+            sorted.otherSong.push_back(voices[static_cast<size_t>(n)]);
+    }
+    const auto ofOtherSong = [&](int v)
+    { return std::find(sorted.otherSong.begin(), sorted.otherSong.end(), v) != sorted.otherSong.end(); };
+    // Those of this song, for whose they are.
+    std::vector<int> placed;
+    for (const int v : voices)
+        if (!ofOtherSong(v))
+            placed.push_back(v);
+
+    // Lead, harmony or dubbing: by the name, else (lead or harmony) by the sound.
     std::map<int, VoiceRole> roleOf;
     std::map<int, double> solo;
     for (const int v : voices)
@@ -380,6 +508,8 @@ inline DropSorted sortDropped(const std::vector<DroppedFile>& files)
         solo[v] = soloShare(files, voices, v);
         if (nameSaysHarmony(nameOf(v)))
             roleOf[v] = VoiceRole::harmony;
+        else if (nameSaysDubbing(nameOf(v)))
+            roleOf[v] = VoiceRole::dubbing;
         else if (nameSaysLead(nameOf(v)))
             roleOf[v] = VoiceRole::lead;
         else
@@ -392,7 +522,7 @@ inline DropSorted sortDropped(const std::vector<DroppedFile>& files)
     std::map<juce::String, std::vector<int>> filesOf;
     std::map<juce::String, juce::String> written; // lower case -> as first written
     std::vector<juce::String> firstSeen;
-    for (const int v : voices)
+    for (const int v : placed)
     {
         juce::StringArray own;
         for (const auto& word : nameWords(nameOf(v)))
@@ -401,15 +531,21 @@ inline DropSorted sortDropped(const std::vector<DroppedFile>& files)
         candidates[v] = own;
     }
     std::map<int, juce::StringArray> kept; // their words but the song's (every voice's own, not yet kept)
-    for (const int v : voices)
+    // One voice has no other to tell the song's words by: the
+    // accompaniment's name does.
+    juce::StringArray bandWords;
+    if (placed.size() == 1 && sorted.accompaniment >= 0)
+        for (const auto& word : nameWords(nameOf(sorted.accompaniment)))
+            bandWords.addIfNotAlreadyThere(word.toLowerCase());
+    for (const int v : placed)
     {
         auto& keep = kept[v];
         for (const auto& word : candidates[v])
         {
-            bool everywhere = voices.size() >= 2;
-            for (const int other : voices)
+            bool everywhere = placed.size() >= 2;
+            for (const int other : placed)
                 everywhere = everywhere && candidates[other].contains(word);
-            if (everywhere)
+            if (everywhere || bandWords.contains(word))
                 continue;
             keep.add(word);
             if (filesOf.find(word) == filesOf.end())
@@ -427,10 +563,10 @@ inline DropSorted sortDropped(const std::vector<DroppedFile>& files)
     }
     candidates = kept;
     // One word a file, each another, no file naming its part: each a person.
-    bool namesOnly = voices.size() >= 2;
-    for (const int v : voices)
+    bool namesOnly = placed.size() >= 2;
+    for (const int v : placed)
         namesOnly = namesOnly && candidates[v].size() == 1 && filesOf[candidates[v][0]].size() == 1 &&
-                    !nameSaysLead(nameOf(v)) && !nameSaysHarmony(nameOf(v));
+                    !nameSaysLead(nameOf(v)) && !nameSaysHarmony(nameOf(v)) && !nameSaysDubbing(nameOf(v));
     // Words always together - in the same files - are one name ("Mizuki
     // Itsuki"), written as in the first file.
     struct Person
@@ -477,15 +613,15 @@ inline DropSorted sortDropped(const std::vector<DroppedFile>& files)
     if (named.empty())
     {
         sorted.singerNames = {juce::String()};
-        for (const int v : voices)
+        for (const int v : placed)
             singerOf[v] = 0;
-        // The one singer has a lead: the voice most on its own, unless named a harmony.
+        // The one singer has a lead: the voice most on its own, unless named a harmony or a dubbing.
         int best = -1;
         bool hasLead = false;
-        for (const int v : voices)
+        for (const int v : placed)
         {
             hasLead = hasLead || roleOf[v] == VoiceRole::lead;
-            if (!nameSaysHarmony(nameOf(v)) && (best < 0 || solo[v] > solo[best]))
+            if (!nameSaysHarmony(nameOf(v)) && !nameSaysDubbing(nameOf(v)) && (best < 0 || solo[v] > solo[best]))
                 best = v;
         }
         if (!hasLead && best >= 0)
@@ -499,6 +635,8 @@ inline DropSorted sortDropped(const std::vector<DroppedFile>& files)
         std::vector<int> owned(named.size(), 0);
         for (size_t n = 0; n < voices.size(); ++n)
         {
+            if (ofOtherSong(voices[n]))
+                continue;
             int found = -1, count = 0;
             for (size_t k = 0; k < named.size(); ++k)
                 if (std::find(named[k].files.begin(), named[k].files.end(), voices[n]) != named[k].files.end())
@@ -526,10 +664,11 @@ inline DropSorted sortDropped(const std::vector<DroppedFile>& files)
                 singerOf[voices[n]] = index[static_cast<size_t>(owner[n])];
     }
 
-    // Singer by singer, leads then harmonies; then those of no one known.
+    // Singer by singer, leads, dubbings, then harmonies; then those of no
+    // one known.
     const int singers = static_cast<int>(sorted.singerNames.size());
     for (int k = 0; k <= singers; ++k)
-        for (const auto role : {VoiceRole::lead, VoiceRole::harmony})
+        for (const auto role : {VoiceRole::lead, VoiceRole::dubbing, VoiceRole::harmony})
             for (const int v : voices)
             {
                 const auto it = singerOf.find(v);

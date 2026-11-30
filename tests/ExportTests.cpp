@@ -5,6 +5,8 @@
 // the playback engine to say what "as they are heard" is.
 #include "../Source/UI/Main/ExportHelper.h"
 #include "../Source/UI/Main/SessionMixer.h"
+#include "../Source/Models/SessionSave.h"
+#include "../Source/UI/Wizard/DropSort.h"
 #include "TestAssert.h"
 
 #include <algorithm>
@@ -279,6 +281,44 @@ void theWholeIsWhatIsPlayed()
 }
 
 // 5. The name an export is offered under.
+// 5b. The whole before the project is saved (the user, 2026-12-01: it was
+// "error - Lead vocal - Itsuki_合併"): under the name the Save panel would
+// offer - the song's, from the files' names - beside the first lead's file.
+// The App passes MainComponent::suggestedSaveFile(): these same calls.
+void theUnsavedWholeNamedAsItWouldBeSaved()
+{
+    const auto folder = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("PitchNetExportUnsaved");
+    folder.createDirectory();
+    Session session;
+    std::vector<std::unique_ptr<Project>> projects;
+    sessionsave::Tracks tracks;
+    juce::StringArray names;
+    for (const char* name : {"error - Lead vocal - Itsuki", "error - Lead vocal - rei"})
+    {
+        const auto file = folder.getChildFile(juce::String(name) + ".wav");
+        file.replaceWithText("x");
+        projects.push_back(std::make_unique<Project>());
+        projects.back()->setFilePath(file);
+        tracks.push_back({session.addTrack(SessionTrack::Kind::editable, {}, name), projects.back().get(), true,
+                          tracks.empty()});
+        names.add(name);
+    }
+    names.add("error - Inst");
+    const auto suggested = sessionsave::suggestedName(session, tracks, wizard::songTitle(names, "error - Inst"));
+    CHECK(suggested.getParentDirectory() == folder && suggested.getFileNameWithoutExtension() == "error");
+    auto settings = asking(ExportTrack::mix);
+    settings.format = ExportHelper::ExportFormat::wav;
+    const juce::File voice = folder.getChildFile("error - Lead vocal - Itsuki.pitchnet");
+    CHECK(ExportHelper::exportFileFor(voice, settings, {}, {}, suggested) ==
+          folder.getChildFile("error_" + TR("export.mix_suffix") + ".wav"));
+    // No song's name in the files: the first lead's, as the Save panel's.
+    names = {"Alto", "Tenor"};
+    const auto plain = sessionsave::suggestedName(session, tracks, wizard::songTitle(names, {}));
+    CHECK(ExportHelper::exportFileFor(voice, settings, {}, {}, plain).getFileNameWithoutExtension() ==
+          plain.getFileNameWithoutExtension() + "_" + TR("export.mix_suffix"));
+    folder.deleteRecursively();
+}
+
 void theNameOffered()
 {
     Song song;
@@ -288,6 +328,19 @@ void theNameOffered()
     CHECK(ExportHelper::exportFileFor(voice, settings, song.references) == voice.getSiblingFile("Song v3.flac"));
     settings.track = ExportTrack::mix;
     CHECK(ExportHelper::exportFileFor(voice, settings, song.references) == voice.getSiblingFile("Song v3_mix.flac"));
+    // A saved project's whole: beside it, under its name (the user,
+    // 2026-11-30: not the lead's); a track's own export is not.
+    {
+        const juce::File project(juce::String::fromUTF8("/tmp/pitchnet export/專案/error二重唱.pitchnetproj"));
+        CHECK(ExportHelper::exportFileFor(voice, settings, song.references, {}, project) ==
+              project.getSiblingFile(juce::String::fromUTF8("error二重唱_") + TR("export.mix_suffix") + ".flac"));
+        CHECK(ExportHelper::exportFileFor({}, settings, song.references, {}, project) ==
+              project.getSiblingFile(juce::String::fromUTF8("error二重唱_") + TR("export.mix_suffix") + ".flac"));
+        auto voiceOnly = settings;
+        voiceOnly.track = ExportTrack::voice;
+        CHECK(ExportHelper::exportFileFor(voice, voiceOnly, song.references, {}, project) ==
+              voice.getSiblingFile("Song v3.flac"));
+    }
     settings.track = ExportTrack::reference;
     settings.trackId = "band";
     CHECK(ExportHelper::exportFileFor(voice, settings, song.references) == voice.getSiblingFile("Song v3_Band.flac"));
@@ -529,6 +582,7 @@ int main()
     theWhole();
     theWholeIsWhatIsPlayed();
     theNameOffered();
+    theUnsavedWholeNamedAsItWouldBeSaved();
     theDialogsList();
     severalLeads();
     scratch().deleteRecursively();

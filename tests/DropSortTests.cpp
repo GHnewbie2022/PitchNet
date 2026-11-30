@@ -43,8 +43,57 @@ std::vector<wizard::DroppedFile> errorSong(bool named)
 }
 } // namespace
 
+// Of another song by the names alone (wizard::otherSongVoices): the
+// title is the accompaniment's words in half the voices or more, two at
+// least; a voice without it and sharing no word with another is another
+// song's (the user, 2026-11-30 and 2026-12-01).
+void otherSongByTheNames()
+{
+    juce::String title;
+    const auto other = wizard::otherSongVoices({"error - Lead vocal - Itsuki", "error - 8vb Itsuki",
+                                                juce::String::fromUTF8("少女レイ lead vocal"), "error - Harmo Rei"},
+                                               "error - Inst", &title);
+    CHECK(other == std::vector<int>{2} && title == "error");
+    // "error" in one voice only: no title, none of another song.
+    title.clear();
+    CHECK(wizard::otherSongVoices({"error - Lead vocal - Itsuki", "Kirali", "Yuzumi"}, "error - Inst", &title).empty() &&
+          title.isEmpty());
+    // A word shared with another voice: that singer's ("Harmo Rei").
+    CHECK(wizard::otherSongVoices({"error - Lead vocal - rei", "error - Lead vocal - Itsuki", "Harmo Rei"},
+                                  "error - Inst")
+              .empty());
+    // No accompaniment, or one voice: nothing to go by.
+    CHECK(wizard::otherSongVoices({"error - Lead", "Kirali"}, {}).empty());
+    CHECK(wizard::otherSongVoices({"Kirali"}, "error - Inst").empty());
+}
+
+// One voice and its accompaniment: the song's words are the
+// accompaniment's, no singer (the user, 2026-12-01: 晚餐歌_LeadVocal 1 with
+// 晚餐歌_伴奏 was a singer 晚餐歌, its track Lead_晚餐歌, where 少女レイ's
+// two voices made Lead and Harmo). A word not in it still names someone.
+void oneVoiceAndItsAccompaniment()
+{
+    auto sorted = wizard::sortDropped({at("晚餐歌_LeadVocal 1", {{0, 30}}), at("晚餐歌_伴奏", {{0, kBlocks}})});
+    CHECK(sorted.accompaniment == 1 && sorted.voices == std::vector<int>{0});
+    CHECK(sorted.singerNames == std::vector<juce::String>{juce::String()} && sorted.singers == std::vector<int>{0});
+    sorted = wizard::sortDropped({at("Yuzumi lead", {{0, 30}}), at("song Inst", {{0, kBlocks}})});
+    CHECK(sorted.singerNames == std::vector<juce::String>{"Yuzumi"});
+    sorted = wizard::sortDropped({at("song - Yuzumi lead", {{0, 30}}), at("song - Inst", {{0, kBlocks}})});
+    CHECK(sorted.singerNames == std::vector<juce::String>{"Yuzumi"});
+    // Two voices or more tell the song's words by themselves: people named
+    // in the accompaniment's name too are still people.
+    sorted = wizard::sortDropped({at("Rei lead", {{0, 20}}), at("Itsuki lead", {{20, 40}}),
+                                  at("Rei Itsuki - Inst", {{0, kBlocks}})});
+    CHECK(sorted.singerNames.size() == 2);
+    // No accompaniment: nothing to tell by, as before.
+    sorted = wizard::sortDropped({at("晚餐歌_LeadVocal 1", {{0, 30}})});
+    CHECK(sorted.singerNames == std::vector<juce::String>{juce::String::fromUTF8("晚餐歌")});
+}
+
 int main()
 {
+    otherSongByTheNames();
+    oneVoiceAndItsAccompaniment();
     // 1. error: whose by the names (rei, Itsuki - each in 2 files, one a
     // lead), each a lead and a harmony. Nobody said how many sing (the
     // user, 2026-11-28).
@@ -67,12 +116,51 @@ int main()
     sorted = wizard::sortDropped(mixed);
     CHECK(sorted.singerNames == std::vector<juce::String>({"Itsuki", "Rei"}));
     CHECK(sorted.singers == std::vector<int>({0, 0, 1, 1, -1}) && nameOf(mixed, sorted, 4) == juce::String::fromUTF8("煙幕_乾音(NEW)"));
+    // ... said to be of another song: no "error" in its name, no word of the
+    // others' (the user, 2026-11-30).
+    CHECK(sorted.otherSong == std::vector<int>({5}) && sorted.songTitle == "error");
+    // A lead of another song, named "<title> lead vocal" as "Yuzumi lead"
+    // names a singer: no singer 少女レイ (the user, 2026-11-30), of no one
+    // known, said; Itsuki and Rei as they were.
+    {
+        auto withRei = error;
+        withRei.push_back(at("少女レイ lead vocal", {{0, 10}, {18, 32}}));
+        sorted = wizard::sortDropped(withRei);
+        CHECK(sorted.singerNames == std::vector<juce::String>({"Itsuki", "Rei"}));
+        CHECK(sorted.singers == std::vector<int>({0, 0, 1, 1, -1}) &&
+              nameOf(withRei, sorted, 4) == juce::String::fromUTF8("少女レイ lead vocal"));
+        CHECK(sorted.otherSong == std::vector<int>({5}) && sorted.songTitle == "error");
+        // With 煙幕 too: both.
+        withRei.push_back(at("煙幕_乾音(NEW)", {{0, 20}}));
+        sorted = wizard::sortDropped(withRei);
+        CHECK(sorted.singerNames == std::vector<juce::String>({"Itsuki", "Rei"}) && sorted.otherSong.size() == 2);
+        CHECK(sorted.singers == std::vector<int>({0, 0, 1, 1, -1, -1}));
+        // No accompaniment dropped: no title to go by, as before.
+        withRei.erase(withRei.begin() + 2);
+        sorted = wizard::sortDropped(withRei);
+        CHECK(sorted.otherSong.empty() && sorted.songTitle.isEmpty());
+    }
+    // The song's own files never: error's alone, 少女レイ's alone.
+    CHECK(wizard::sortDropped(error).otherSong.empty());
+    // A song nobody is named in: the other song's file is still no one's,
+    // not the one singer's.
+    {
+        const std::vector<wizard::DroppedFile> six{at("六等星_LeadVocal", {{0, 10}, {18, 32}}), at("六等星_合音", {{4, 8}}),
+                                                   at("六等星_伴奏", {{0, kBlocks}}), at("煙幕_乾音(NEW)", {{0, 20}})};
+        sorted = wizard::sortDropped(six);
+        CHECK(sorted.accompaniment == 2 && sorted.otherSong == std::vector<int>({3}));
+        CHECK(sorted.singerNames.size() == 1 && sorted.singerNames[0].isEmpty());
+        CHECK(sorted.singers == std::vector<int>({0, 0, -1}) &&
+              nameOf(six, sorted, 2) == juce::String::fromUTF8("煙幕_乾音(NEW)"));
+        CHECK(sorted.songTitle == juce::String::fromUTF8("六等星"));
+    }
     // ... the song's word missing from one name: the same.
     auto untitled = error;
     untitled[1] = at("Harmo Rei", {{31, 35}});
     sorted = wizard::sortDropped(untitled);
     CHECK(sorted.singerNames == std::vector<juce::String>({"Itsuki", "rei"}) && // as first written
           sorted.singers == std::vector<int>({0, 0, 1, 1}));
+    CHECK(sorted.otherSong.empty()); // "Rei" is another file's word: this song's
     // Words always together are one name.
     sorted = wizard::sortDropped({at("song - Lead - Mizuki Itsuki", {{0, 10}}), at("song - Harmo - Mizuki Itsuki", {{0, 10}}),
                                   at("song - Lead - Oboro", {{10, 20}})});
@@ -102,6 +190,7 @@ int main()
     CHECK(sorted.accompaniment == 1 && sorted.voices == std::vector<int>({2, 0}));
     CHECK(sorted.roles == std::vector<VoiceRole>({VoiceRole::lead, VoiceRole::harmony}));
     CHECK(sorted.singers == std::vector<int>({0, 0}) && sorted.singerNames.size() == 1 && sorted.singerNames[0].isEmpty());
+    CHECK(sorted.otherSong.empty());
 
     // 3. A singer's lead in two files (the user: lead_1 and lead_2 overlap,
     // still one person), named only by the singer (Neon Light: Rei.wav,
@@ -132,18 +221,30 @@ int main()
     sorted = wizard::sortDropped({at("Lead Main", {{0, 30}}), at("Harmo 1 L", {{0, 10}}), at("creepy laugh", {{36, 39}})});
     CHECK(sorted.singerNames.size() == 1 && sorted.singerNames[0].isEmpty() &&
           sorted.singers == std::vector<int>({0, 0, 0}));
-    // Octave doubles (the user, 2026-11-28: error's "Harmo Itsuki" is an
-    // 8vb dub): a harmony's part, nobody's name.
-    CHECK(wizard::nameSaysHarmony("Itsuki Dub 8vb") && wizard::nameSaysHarmony("Lead 8va") &&
-          wizard::nameSaysHarmony("Lead Oct") && wizard::nameSaysHarmony("Lead octave down") &&
-          wizard::nameSaysHarmony(juce::String::fromUTF8("主唱 低八度")) && !wizard::nameSaysLead("Lead 8vb"));
-    sorted = wizard::sortDropped({at("Itsuki lead", {{0, 10}}), at("Itsuki 8vb", {{0, 10}}), at("rei lead", {{10, 20}}),
-                                  at("rei harmo", {{10, 20}})});
+    // Octave doubles and doubles (the user, 2026-11-28: error's "Harmo
+    // Itsuki" is an 8vb dub; 2026-11-30: a part of its own, Dubbing, not a
+    // harmony): nobody's name. A harmony's word first ("Harmo Double").
+    CHECK(wizard::nameSaysDubbing("Itsuki Dub 8vb") && wizard::nameSaysDubbing("Lead 8va") &&
+          wizard::nameSaysDubbing("Lead Oct") && wizard::nameSaysDubbing("Lead octave down") &&
+          wizard::nameSaysDubbing(juce::String::fromUTF8("主唱 低八度")) && !wizard::nameSaysLead("Lead 8vb"));
+    CHECK(!wizard::nameSaysHarmony("Itsuki Dub 8vb") && !wizard::nameSaysHarmony("Lead 8va") &&
+          !wizard::nameSaysHarmony(juce::String::fromUTF8("主唱 低八度")));
+    CHECK(wizard::nameSaysHarmony("Harmo Double") && !wizard::nameSaysDubbing("Harmo Double"));
+    CHECK(wizard::dubbingWord("error - 8vb Itsuki") == "8vb" && wizard::dubbingWord("Lead 8VA") == "8VA" &&
+          wizard::dubbingWord("rei double 2") == "Double" && wizard::dubbingWord("Lead Dub 1") == "Dub" &&
+          wizard::dubbingWord(juce::String::fromUTF8("主唱 低八度")) == juce::String::fromUTF8("八度") &&
+          wizard::dubbingWord("rei lead").isEmpty() && wizard::dubbingWord("Dubai").isEmpty());
+    sorted = wizard::sortDropped({at("Itsuki lead", {{0, 10}}), at("Itsuki harmo", {{0, 10}}), at("Itsuki 8vb", {{0, 10}}),
+                                  at("rei lead", {{10, 20}}), at("rei harmo", {{10, 20}})});
     CHECK(sorted.singerNames == std::vector<juce::String>({"Itsuki", "rei"}) &&
-          sorted.singers == std::vector<int>({0, 0, 1, 1}) && sorted.roles[1] == VoiceRole::harmony);
+          sorted.singers == std::vector<int>({0, 0, 0, 1, 1}));
+    // Each singer's lead, dubbing, then harmonies.
+    CHECK(sorted.roles == std::vector<VoiceRole>({VoiceRole::lead, VoiceRole::dubbing, VoiceRole::harmony,
+                                                  VoiceRole::lead, VoiceRole::harmony}));
+    CHECK(sorted.voices == std::vector<int>({0, 2, 1, 3, 4}));
     CHECK(wizard::nameSaysLead("Lead Main") && wizard::nameSaysLead("kisu_LeadMain ") && wizard::nameSaysLead("Outro Main") &&
           wizard::nameSaysLead("Teeth_Kirali_Main Lead 2"));
-    CHECK(wizard::nameSaysHarmony("Lead Dub 1") && !wizard::nameSaysLead("Lead Dub 1")); // a double
+    CHECK(wizard::nameSaysDubbing("Lead Dub 1") && !wizard::nameSaysLead("Lead Dub 1")); // a double
     CHECK(wizard::nameSaysHarmony("Ad Lib 3") && wizard::nameSaysHarmony("kisu_ad-libs") &&
           wizard::nameSaysHarmony("Teeth_Kirali_Har High 2") && wizard::nameSaysHarmony("Outro Harmo L") &&
           wizard::nameSaysHarmony("Backing Vocals") && wizard::nameSaysHarmony(juce::String::fromUTF8("六等星_合音")));
@@ -161,6 +262,22 @@ int main()
     CHECK(sorted.accompaniment == 1); // named, and the fuller of the two named
     CHECK(sorted.leftOut.size() == 2);
     CHECK(sorted.voices == std::vector<int>({2}) && sorted.roles[0] == VoiceRole::lead);
+    // ... one just dropped on a page that had one: the one just dropped,
+    // the one before put aside unsaid (the user, 2026-12-01: 晚餐歌's
+    // accompaniment dropped over 六等星's changed nothing).
+    {
+        const std::vector<wizard::DroppedFile> again{
+            at("晚餐歌_伴奏", {{0, kBlocks}}), at("六等星_LeadVocal", {{0, 30}}), at("六等星_合音", {{10, 20}}),
+            at("六等星_伴奏", {{0, kBlocks}})};
+        CHECK(wizard::sortDropped(again).accompaniment == 3); // all at once: by name, 六 before 晚
+        const auto dropped = wizard::sortDropped(again, 1);
+        CHECK(dropped.accompaniment == 0 && dropped.leftOut.empty() && dropped.voices.size() == 2);
+        // Two just dropped: the one named so of them; the other said left out.
+        const std::vector<wizard::DroppedFile> two{at("mix v18", {{0, kBlocks}}), at("晚餐歌_伴奏", {{0, kBlocks}}),
+                                                   at("六等星_LeadVocal", {{0, 30}}), at("六等星_伴奏", {{0, kBlocks}})};
+        const auto both = wizard::sortDropped(two, 2);
+        CHECK(both.accompaniment == 1 && both.leftOut == std::vector<int>{0});
+    }
     // A take sung without a break, over a small part of the song, is no
     // accompaniment: heard over less than half of it.
     sorted = wizard::sortDropped({at("song", {{0, kBlocks}}), at("take 7", {{30, 36}}), at("lead", {{0, 30}})});

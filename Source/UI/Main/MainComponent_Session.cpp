@@ -194,6 +194,24 @@ void MainComponent::openSessionFile(const juce::File &file) {
 // ---------------------------------------------------------------------------
 // Saving
 
+// The session file when there is one to write, else the track file. A
+// session file: under the song's name, from the leads' and the
+// accompaniment's file names (wizard::songTitle). The Save panel offers it,
+// and the whole's export before a save is named after it (the user,
+// 2026-12-01: "error_合併", as once saved).
+juce::File MainComponent::suggestedSaveFile() {
+  juce::StringArray names;
+  for (const auto &id : session.editableIds())
+    if (const auto *lead = leadTracks.projectOf(id); lead != nullptr && lead->getFilePath() != juce::File{})
+      names.add(lead->getFilePath().getFileNameWithoutExtension());
+  juce::String band;
+  if (const auto *accompaniment = session.instrumental(); accompaniment != nullptr && accompaniment->hasFile()) {
+    band = accompaniment->file.getFileNameWithoutExtension();
+    names.add(band);
+  }
+  return sessionsave::suggestedName(session, tracksToSave(), wizard::songTitle(names, band));
+}
+
 void MainComponent::saveProject(bool saveAs, std::function<void(bool)> onComplete) {
   if (!juce::MessageManager::getInstance()->isThisTheMessageThread()) {
     juce::Component::SafePointer<MainComponent> safeThis(this);
@@ -240,19 +258,7 @@ void MainComponent::saveProject(bool saveAs, std::function<void(bool)> onComplet
     return;
   }
 
-  // The session file when there is one to write, else the track file. A
-  // session file: under the song's name, from the leads' and the
-  // accompaniment's file names (wizard::songTitle).
-  juce::StringArray names;
-  for (const auto &id : session.editableIds())
-    if (const auto *lead = leadTracks.projectOf(id); lead != nullptr && lead->getFilePath() != juce::File{})
-      names.add(lead->getFilePath().getFileNameWithoutExtension());
-  juce::String band;
-  if (const auto *accompaniment = session.instrumental(); accompaniment != nullptr && accompaniment->hasFile()) {
-    band = accompaniment->file.getFileNameWithoutExtension();
-    names.add(band);
-  }
-  const auto suggested = sessionsave::suggestedName(session, tracksToSave(), wizard::songTitle(names, band));
+  const auto suggested = suggestedSaveFile();
   const auto pattern = "*." + sessionsave::nameExtension(session);
 
 #if JUCE_WINDOWS && JUCE_MODAL_LOOPS_PERMITTED
@@ -663,8 +669,16 @@ void MainComponent::continueLeadLoad() {
   leadLoadFinallyActive.clear();
   leadTracks.setOpening(false); // as long as all of them make it
   sessionAdoption = SessionAdoption::fromProject;
-  if (std::exchange(leadLoadIsSession, false))
+  if (std::exchange(leadLoadIsSession, false)) {
     savedSessionSnapshot = sessionSnapshot();
+    // Where the lead edited last was left, as saved: each lead read in
+    // turn showed its own, and the last read was another's (the user,
+    // 2026-11-30: saved at 0:18, reopened at 0:00); bringing it back keeps
+    // the view as it is.
+    restoreViewFromProject();
+    LOG("leads: view from " + juce::String(pianoRoll.getScrollX() / std::max(1.0f, pianoRoll.getPixelsPerSecond()), 2) +
+        " s, playhead " + juce::String(pianoRoll.getPlayheadTime(), 2) + " s");
+  }
   refreshMixerPanel();
   warnOfMemory();
   if (!leadLoadMissing.empty()) {
@@ -759,6 +773,7 @@ void MainComponent::refreshMixerPanel() {
   if (isPluginMode())
     return;
   publishLaneClip();
+  wizardApplyLocators(); // a new project's accompaniment, read only now
   // An accompaniment come or gone changes the project's length.
   leadTracks.fitLengths();
   refreshProjectEnd();

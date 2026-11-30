@@ -185,10 +185,15 @@ ExportAudio buildExportAudio(const ExportSettings &settings,
 
 juce::File exportFileFor(const juce::File &voiceExport, const ExportSettings &settings,
                          const std::vector<ExportReference> &references,
-                         const std::vector<ExportLead> &leads) {
+                         const std::vector<ExportLead> &leads, const juce::File &session) {
+  const auto extension = getFormatExtension(settings.format);
+  // The whole of a saved project: under the project's name (the user,
+  // 2026-11-30: "error二重唱_合併.wav", not the lead's name and "_mix").
+  if (settings.track == ExportTrack::mix && session != juce::File{})
+    return session.getSiblingFile(session.getFileNameWithoutExtension() + "_" +
+                                  juce::File::createLegalFileName(TR("export.mix_suffix")) + "." + extension);
   if (voiceExport == juce::File{})
     return {};
-  const auto extension = getFormatExtension(settings.format);
   if (settings.track == ExportTrack::voice) {
     // The lead being edited under the project's name; another under its own beside it.
     for (const auto &lead : leads)
@@ -199,7 +204,7 @@ juce::File exportFileFor(const juce::File &voiceExport, const ExportSettings &se
                                           "." + extension);
     return voiceExport.withFileExtension(extension);
   }
-  juce::String suffix = "mix";
+  juce::String suffix = juce::File::createLegalFileName(TR("export.mix_suffix"));
   if (settings.track == ExportTrack::reference) {
     suffix = "track";
     for (const auto &reference : references)

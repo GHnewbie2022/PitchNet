@@ -110,6 +110,50 @@ public:
     juce::Justification justification = juce::Justification::centredLeft;
 };
 
+/** A tick and its words, both pressed alike (the user, 2026-11-30: a tick
+ *  in place of a switch, its words pressable too). Its title is its words. */
+class TickBox : public juce::ToggleButton
+{
+public:
+    TickBox()
+    {
+        setClickingTogglesState(true);
+        setMouseCursor(juce::MouseCursor::PointingHandCursor);
+    }
+    static constexpr float kBox = 18.0f, kTextGap = 10.0f;
+    static juce::Font font() { return AppFont::getFont(14.5f); }
+    /** As wide as the tick and its words. */
+    int idealWidth() const
+    {
+        return static_cast<int>(std::ceil(kBox + kTextGap + juce::GlyphArrangement::getStringWidth(font(), getTitle()))) + 4;
+    }
+    void paintButton(juce::Graphics& g, bool over, bool) override
+    {
+        const float alpha = isEnabled() ? 1.0f : 0.4f;
+        const auto box = juce::Rectangle<float>(1.0f, (getHeight() - kBox) * 0.5f, kBox, kBox);
+        if (getToggleState())
+        {
+            g.setColour(kChosen.withAlpha(alpha));
+            g.fillRoundedRectangle(box, 4.0f);
+            juce::Path tick;
+            tick.startNewSubPath(box.getX() + kBox * 0.24f, box.getCentreY() + kBox * 0.02f);
+            tick.lineTo(box.getX() + kBox * 0.43f, box.getY() + kBox * 0.72f);
+            tick.lineTo(box.getX() + kBox * 0.78f, box.getY() + kBox * 0.30f);
+            g.setColour(kCard.withAlpha(alpha));
+            g.strokePath(tick, juce::PathStrokeType(2.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        }
+        else
+        {
+            g.setColour((over ? kText : kOutline.brighter(0.5f)).withAlpha(alpha));
+            g.drawRoundedRectangle(box.reduced(0.75f), 4.0f, 1.5f);
+        }
+        g.setColour(kText.withAlpha(alpha));
+        g.setFont(font());
+        g.drawFittedText(getTitle(), getLocalBounds().withTrimmedLeft(static_cast<int>(kBox + kTextGap)),
+                         juce::Justification::centredLeft, 1, 0.85f);
+    }
+};
+
 /** A way to choose: its name, and a line or two of what it does (or its
  *  name alone, in the middle). One not
  *  on offer yet is drawn with a dashed edge and cannot be pressed. */

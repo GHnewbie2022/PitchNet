@@ -39,6 +39,13 @@ public:
      *  right panel's, plus 15px). Before its content is set. */
     void setLeftPanelWidth(int width);
     int getLeftPanelWidth() const { return leftPanelWidth; }
+    /** Its right edge dragged: as wide as `minWidth`..`maxWidth` (the
+     *  standalone's track list: the user, 2026-11-30, a name with
+     *  "Editing" beside it was cut short). Said when let go. */
+    void setLeftPanelResizable(int minWidth, int maxWidth);
+    std::function<void(int width)> onLeftPanelWidthChosen;
+    /** The edge to drag (for tests): shown with the panel, when resizable. */
+    juce::Component& leftPanelEdge() { return leftEdge; }
     void showLeftPanel(bool show);
     /** Re-measure the left panel's content after its natural height changed. */
     void refreshLeftPanelContentHeight();
@@ -54,6 +61,34 @@ public:
     std::function<void()> onLayoutAnimationUpdated;
 
 private:
+    /** The left panel's right edge, a few pixels wide: dragged, its width. */
+    class Edge : public juce::Component
+    {
+    public:
+        explicit Edge(WorkspaceComponent& ownerToResize) : owner(ownerToResize)
+        {
+            setMouseCursor(juce::MouseCursor::LeftRightResizeCursor);
+        }
+        void mouseDown(const juce::MouseEvent&) override { widthAtPress = owner.leftPanelWidth; }
+        void mouseDrag(const juce::MouseEvent& e) override
+        {
+            owner.setLeftPanelWidth(juce::jlimit(owner.leftMinWidth, owner.leftMaxWidth,
+                                                 widthAtPress + e.getDistanceFromDragStartX()));
+        }
+        void mouseUp(const juce::MouseEvent&) override
+        {
+            if (owner.onLeftPanelWidthChosen && owner.leftPanelWidth != widthAtPress)
+                owner.onLeftPanelWidthChosen(owner.leftPanelWidth);
+        }
+        void mouseDoubleClick(const juce::MouseEvent&) override {}
+
+    private:
+        WorkspaceComponent& owner;
+        int widthAtPress = 0;
+    };
+    Edge leftEdge{*this};
+    int leftMinWidth = 0, leftMaxWidth = 0; // 0: not resizable
+
     // Eased 0..1 open/close progress for one side panel.
     struct SlideAnimation
     {

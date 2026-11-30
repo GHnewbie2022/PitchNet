@@ -45,6 +45,20 @@ public:
     void refresh();
     /** A line under the files, when something went wrong. */
     void setMessage(const juce::String& text) { message = text; resized(); repaint(); } // the empty page grows for it
+    /** Whether an open project's lead `index` has edits not saved: while a
+     *  recording is chosen for it, said under the files whatever else is
+     *  (the user, 2026-11-30: choosing the accompaniment took it away). */
+    std::function<bool(int index)> leadUnsaved;
+    /** A drop was sorted into the rows: from here to the next drop (or
+     *  clearDropped), what the rows are is said under them as they are now
+     *  (filesNote; the user, 2026-12-01: a file chosen for a row took it
+     *  away, then it stayed as it was, out of date). leftOut: the files the
+     *  drop left out. */
+    void setDropped(const juce::Array<juce::File>& leftOut);
+    void clearDropped();
+    /** The message, and what stays said with it (leadUnsaved, filesNote)
+     *  under it: as shown. */
+    juce::String shownMessage() const;
 
     KeyCheckPage& keyPage() { return keyCheck; }
 
@@ -90,12 +104,27 @@ public:
     /** A row's menu (its name pressed) and what an item of it chooses. */
     juce::PopupMenu rowMenu(int voiceIndex) const;
     static std::optional<RowChoice> choiceForMenuItem(int itemId);
+    /** A row's name pressed: its menu opens - unless that press is the one
+     *  that closed it (the user, 2026-12-01: pressed again, it opened again;
+     *  a press shuts it). menuClosed: a row's menu shut with nothing chosen. */
+    bool opensRowMenu(int voiceIndex) const;
+    void menuClosed(int voiceIndex);
     /** How a row is named: "Lead", "Lead 2", "Harmony" (a new project's),
      *  "Lead 2" (an open one's) - for messages about it. */
     juce::String rowName(int voiceIndex) const;
-    /** The line said under the rows after a drop was sorted: each singer's
-     *  leads and harmonies, the accompaniment, and what is left to do. */
-    static juce::String sortedMessage(const std::vector<wizard::DroppedFile>& files, const wizard::DropSorted& sorted);
+    /** What is said under a new project's rows once a drop was sorted, of
+     *  the rows as they are: each singer's leads, dubbings and harmonies and
+     *  the accompaniment - "Sorted: ..." and what to do while they are as
+     *  sorted (`asSorted`), "Now: ..." once changed - then a singer with no
+     *  lead, a file of another song (wizard::otherSongVoices) wherever it is,
+     *  the rows of no one known, the files the drop left out that are still
+     *  not in a row (the user, 2026-12-01: one chosen as the accompaniment
+     *  after was still said left out). A line each. */
+    static juce::String filesNote(const wizard::Model& model, bool asSorted, const juce::Array<juce::File>& leftOut);
+    /** "Tidy track names (e.g. …)": the names the first two rows with a
+     *  recording would take (the user, 2026-12-01: the example was always
+     *  Lead_rei); Lead_rei before there are any. */
+    static juce::String tidyTitle(const wizard::Model& model);
     /** The lead's index, or -1: the accompaniment. */
     std::function<void(const juce::File&, int voiceIndex)> onFileDropped;
 
@@ -139,9 +168,9 @@ public:
     std::vector<Line> lines() const;
     juce::Button& chooseBackingButton() { return chooseBacking; }
     juce::Button& alignedSwitch() { return alignedToggle; }
-    juce::Rectangle<int> alignedTextBounds() const { return alignedText; }
+    juce::Rectangle<int> alignedTextBounds() const { return wordsOf(alignedToggle); }
     juce::Button& tidyNamesSwitch() { return tidyToggle; }
-    juce::Rectangle<int> tidyNamesTextBounds() const { return tidyText; }
+    juce::Rectangle<int> tidyNamesTextBounds() const { return wordsOf(tidyToggle); }
     /** The list of the session's reference tracks, shown when the model offers them. */
     juce::ComboBox& referenceChoice() { return referenceBox; }
     juce::Button& startButton() { return start; }
@@ -187,15 +216,50 @@ private:
     juce::Rectangle<int> backingRow() const;
     int rowAt(juce::Point<int> position) const; // the voice whose row it is on; -1
     void showRowMenu(int voiceIndex);
+    int closedMenuRow = -1;
+    juce::uint32 closedMenuAt = 0;
+    static constexpr juce::uint32 kReopenAfterMs = 350; // the press that shut it, let go
 
     wizard::Model& model;
     juce::String message;
+    // The rows as a drop sorted them, while it is said (setDropped).
+    struct SortedRows
+    {
+        std::vector<juce::File> voices;
+        std::vector<wizard::VoiceRole> roles;
+        std::vector<int> singers;
+        std::vector<juce::String> singerNames;
+        juce::File backing;
+        bool operator==(const SortedRows& other) const
+        {
+            return voices == other.voices && roles == other.roles && singers == other.singers &&
+                   singerNames == other.singerNames && backing == other.backing;
+        }
+    };
+    static SortedRows rowsOf(const wizard::Model& model)
+    {
+        return {model.voices, model.roles, model.singers, model.singerNames, model.backing};
+    }
+    std::optional<SortedRows> sortedRows;
+    juce::Array<juce::File> droppedLeftOut;
+    juce::String liveNote; // filesNote, made again by refresh()
     juce::Rectangle<int> card;
-    juce::Rectangle<int> alignedText; // the tick's words, beside the buttons
-    juce::Rectangle<int> tidyText;    // "tidy track names", beside its switch
-    int tidyHeight() const;           // its line over the buttons: a new project's
+    int tickRows() const;             // the ticks over "Start": tidy names (a new project's), aligned
+    int ticksHeight() const;          // ... and the gap under them
+    juce::Rectangle<int> ticksArea() const;
+    int buttonsWidth() const;
     void setTidy(bool tidy);
-    void paintTidyText(juce::Graphics& g) const;
+    int messageHeight() const;        // as many lines as it has, two at least
+    // The words measured once for what is shown and how wide: the layout
+    // asks for the height many times a paint (the user, 2026-12-01: the
+    // page had become slow to scroll, its "Choose…" slow to answer).
+    mutable juce::String heightOf;
+    mutable int heightWidth = -1, heightLines = 0;
+    static juce::Rectangle<int> wordsOf(const juce::Button& tick)
+    {
+        return tick.isVisible() ? tick.getBounds().withTrimmedLeft(static_cast<int>(wizardui::TickBox::kBox + wizardui::TickBox::kTextGap))
+                                : juce::Rectangle<int>();
+    }
     juce::Rectangle<int> previewBar, previewTime;
     int firstLine = 0;
     bool dragOver = false;
@@ -208,7 +272,7 @@ private:
     wizardui::PillButton chooseFiles, preview;
     juce::ScrollBar voiceScroll{true};
     wizardui::PillButton chooseBacking, cancel, start{true};
-    StyledToggleButton alignedToggle, tidyToggle;
+    wizardui::TickBox alignedToggle, tidyToggle;
     StyledComboBox referenceBox;
     juce::Rectangle<int> backingWell() const;
     KeyCheckPage keyCheck;

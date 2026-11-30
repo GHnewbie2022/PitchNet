@@ -4,6 +4,7 @@
 // the App's window wires them.
 #include <algorithm>
 #include "../Source/UI/MixerPanel.h"
+#include "../Source/UI/Workspace/WorkspaceComponent.h"
 #include "TestAssert.h"
 
 #include <cmath>
@@ -691,6 +692,19 @@ void theLevelByHand()
     fader->mouseDrag(mouse(*fader, onDot.translated(-30, 0)));
     fader->mouseUp(mouse(*fader, onDot.translated(-30, 0)));
     CHECK(fader->getValue() < atSix && !levels.empty() && levels.back().first == "a");
+    // ... by as much as the mouse went: the dot under it (the user,
+    // 2026-11-30: dragged to the left end, it stopped past the middle).
+    CHECK(std::abs(fader->getPositionOfValue(fader->getValue()) - (fader->getPositionOfValue(atSix) - 30.0f)) <= 1.0f);
+    {
+        const double was = fader->getValue();
+        const int from = juce::roundToInt(fader->getPositionOfValue(was));
+        const juce::Point<int> press(from, fader->getHeight() / 2);
+        fader->mouseDown(mouse(*fader, press));
+        fader->mouseDrag(mouse(*fader, juce::Point<int>(-200, press.y)));
+        fader->mouseUp(mouse(*fader, juce::Point<int>(-200, press.y)));
+        CHECK(fader->getValue() == fader->getMinimum());
+        fader->setValue(was, juce::sendNotificationSync); // the row's level as before
+    }
     levels.clear();
 
     // No wheel (the user, 2026-11-28: it moved levels by chance).
@@ -749,9 +763,54 @@ void theLevelByHand()
 }
 } // namespace
 
+// The list's edge dragged (the user, 2026-11-30: a long name beside
+// "Editing" was cut short): as wide as dragged, held to its bounds, said
+// when let go - once, and not when it did not change.
+void theListWidened()
+{
+    WorkspaceComponent workspace;
+    workspace.setSize(1200, 700);
+    juce::Component list;
+    workspace.setLeftPanelWidth(250);
+    workspace.setLeftPanelResizable(250, 560);
+    workspace.setLeftPanelContent("mixer", "Tracks", &list);
+    std::vector<int> chosen;
+    workspace.onLeftPanelWidthChosen = [&](int width) { chosen.push_back(width); };
+    workspace.showLeftPanel(true);
+    for (int i = 0; i < 10 && !workspace.leftPanelEdge().isVisible(); ++i)
+        pump();
+    auto& edge = workspace.leftPanelEdge();
+    CHECK(edge.isVisible() && std::abs(edge.getBounds().getCentreX() - 250) <= 1);
+    const auto at = [&](juce::Point<int> point, juce::Point<int> down)
+    {
+        return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), point.toFloat(),
+                                juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier), 1.0f, 0, 0, 0, 0, &edge,
+                                &edge, juce::Time::getCurrentTime(), down.toFloat(), juce::Time::getCurrentTime(), 1,
+                                false);
+    };
+    const juce::Point<int> press(3, 100);
+    edge.mouseDown(at(press, press));
+    edge.mouseDrag(at(press.translated(90, 0), press));
+    CHECK(workspace.getLeftPanelWidth() == 340 && workspace.getMainViewX() == 340 && chosen.empty());
+    edge.mouseUp(at(press.translated(90, 0), press));
+    CHECK(chosen == std::vector<int>({340}) && std::abs(edge.getBounds().getCentreX() - 340) <= 1);
+    // Held to its bounds.
+    edge.mouseDown(at(press, press));
+    edge.mouseDrag(at(press.translated(900, 0), press));
+    CHECK(workspace.getLeftPanelWidth() == 560);
+    edge.mouseDrag(at(press.translated(-900, 0), press));
+    CHECK(workspace.getLeftPanelWidth() == 250);
+    edge.mouseDrag(at(press, press));
+    edge.mouseUp(at(press, press));
+    CHECK(workspace.getLeftPanelWidth() == 340 && chosen.size() == 1); // back where it was: nothing said
+    workspace.setLeftPanelWidth(1000); // as kept, held too
+    CHECK(workspace.getLeftPanelWidth() == 560);
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI juce;
+    theListWidened();
     whatItShows();
     whatItSays();
     aNameChanged();

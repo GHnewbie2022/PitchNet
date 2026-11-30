@@ -273,6 +273,8 @@ void SettingsManager::loadConfig()
           noteColouring = juce::jlimit(0, 2, static_cast<int>(configObj->getProperty("noteColouring")));
         if (configObj->hasProperty("tidyTrackNames"))
           tidyTrackNames = static_cast<bool>(configObj->getProperty("tidyTrackNames"));
+        if (configObj->hasProperty("trackListWidth"))
+          trackListWidth = static_cast<int>(configObj->getProperty("trackListWidth"));
         if (configObj->hasProperty("followPlayback"))
           followPlayback =
               static_cast<bool>(configObj->getProperty("followPlayback"));
@@ -342,6 +344,7 @@ void SettingsManager::saveConfig()
   config->setProperty("followPlayback", followPlayback);
   config->setProperty("noteColouring", noteColouring);
   config->setProperty("tidyTrackNames", tidyTrackNames);
+  config->setProperty("trackListWidth", trackListWidth);
 
   if (exportSettings)
   {

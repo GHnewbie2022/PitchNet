@@ -115,6 +115,10 @@ public:
   /** The wizard's "tidy track names" tick, as last left (the files page). */
   bool getTidyTrackNames() const { return tidyTrackNames; }
   void setTidyTrackNames(bool tidy) { tidyTrackNames = tidy; }
+  /** The standalone's track list, as wide as last dragged (the user,
+   *  2026-11-30). */
+  int getTrackListWidth() const { return trackListWidth; }
+  void setTrackListWidth(int width) { trackListWidth = width; }
   bool getFollowPlayback() const { return followPlayback; }
   void setFollowPlayback(bool follow) { followPlayback = follow; }
 
@@ -206,6 +210,7 @@ private:
   bool followPlayback = true;
   int noteColouring = 0;
   bool tidyTrackNames = true;
+  int trackListWidth = 250;
 
   JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(SettingsManager)
 };

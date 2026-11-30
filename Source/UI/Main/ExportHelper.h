@@ -117,11 +117,13 @@ ExportAudio buildExportAudio(const ExportSettings &settings,
                              const std::vector<ExportReference> &references);
 
 /** The name an export of `settings.track` is offered under, beside the
- *  voice's own (`voiceExport`, with or without an extension): "_mix" for
- *  the whole, "_<track name>" for a reference track. */
+ *  voice's own (`voiceExport`, with or without an extension): "_mix" (in
+ *  the language shown: 合併) for the whole - beside the saved project
+ *  `session` and under its name when there is one - "_<track name>" for a
+ *  reference track. */
 juce::File exportFileFor(const juce::File &voiceExport, const ExportSettings &settings,
                          const std::vector<ExportReference> &references,
-                         const std::vector<ExportLead> &leads = {});
+                         const std::vector<ExportLead> &leads = {}, const juce::File &session = {});
 
 /** What the dialog offers besides the format (the standalone; the plug-in
  *  gives none and its dialog is as it was). */

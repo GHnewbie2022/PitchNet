@@ -165,15 +165,23 @@ void theFilesOfANewProject()
     CHECK(big.getHeight() >= 200 && !overlay.alignNoteBounds().isEmpty() &&
           overlay.alignNoteBounds().getY() >= big.getBottom());
     // ... nothing empty under it: the buttons straight after (the user,
-    // 2026-11-28: it sat high), "tidy track names" between, at the left;
-    // a message makes room for itself.
+    // 2026-11-28: it sat high); "tidy track names", a tick, right over
+    // "Start", its right edge Start's (the user, 2026-12-01: the ticks over
+    // the button, as "I agree" over a sign-up's); a message makes room.
     const auto tidy = overlay.tidyNamesSwitch().getBounds();
-    CHECK(overlay.tidyNamesSwitch().isVisible() && tidy.getY() >= overlay.alignNoteBounds().getBottom() &&
-          tidy.getBottom() <= overlay.startButton().getY() && tidy.getX() == overlay.cardBounds().getX() + 24);
+    // ... the tick and its words as wide as the two buttons under it (the
+    // user, 2026-12-01): from "Cancel"'s left to "Start"'s right.
+    CHECK(overlay.tidyNamesSwitch().isVisible() && tidy.getBottom() + 6 == overlay.startButton().getY() &&
+          tidy.getX() == overlay.cancelButton().getX() && tidy.getRight() <= overlay.startButton().getRight() &&
+          tidy.getY() >= overlay.alignNoteBounds().getBottom());
+    CHECK(overlay.startButton().getRight() - overlay.cancelButton().getX() ==
+          std::max(170, dynamic_cast<wizardui::TickBox&>(overlay.tidyNamesSwitch()).idealWidth()));
+    CHECK(tidy.getRight() == overlay.startButton().getRight()); // one block, as wide
+
     CHECK(overlay.startButton().getY() - overlay.alignNoteBounds().getBottom() <= 12 + 28 + 6);
-    CHECK(overlay.tidyNamesTextBounds().getX() > tidy.getRight() &&
-          overlay.tidyNamesTextBounds().getRight() < overlay.cancelButton().getX());
-    // On, as last left (the model's); switched or its words pressed: said, kept.
+    CHECK(tidy.contains(overlay.tidyNamesTextBounds()) && !overlay.tidyNamesTextBounds().isEmpty());
+    CHECK(dynamic_cast<wizardui::TickBox*>(&overlay.tidyNamesSwitch()) != nullptr);
+    // On, as last left (the model's); ticked or its words pressed: said, kept.
     {
         std::vector<bool> said;
         overlay.onTidyNames = [&](bool tidyOn) { said.push_back(tidyOn); };
@@ -182,10 +190,9 @@ void theFilesOfANewProject()
         overlay.tidyNamesSwitch().onClick();
         CHECK(!model.tidyTrackNames && said == std::vector<bool>({false}));
         const auto words = overlay.tidyNamesTextBounds().getCentre();
-        overlay.mouseDown(juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), words.toFloat(),
-                                           juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier), 1.0f, 0, 0, 0,
-                                           0, &overlay, &overlay, juce::Time::getCurrentTime(), words.toFloat(),
-                                           juce::Time::getCurrentTime(), 1, false));
+        CHECK(overlay.getComponentAt(words) == &overlay.tidyNamesSwitch());
+        overlay.tidyNamesSwitch().triggerClick();
+        pump();
         CHECK(model.tidyTrackNames && overlay.tidyNamesSwitch().getToggleState() && said.size() == 2 && said[1]);
     }
     {
@@ -211,22 +218,45 @@ void theFilesOfANewProject()
     CHECK(overlay.dropBoxBounds().getHeight() < 100 && overlay.alignNoteBounds().isEmpty());
     CHECK(overlay.dropBoxBounds().getY() == overlay.cardBounds().getY() + 24);
     CHECK(overlay.chooseVoiceButton().isVisible() && overlay.chooseBackingButton().isVisible());
-    CHECK(overlay.previewButton().isVisible() && !overlay.previewBarBounds().isEmpty() &&
-          !overlay.alignedSwitch().isVisible());
+    CHECK(overlay.previewButton().isVisible() && !overlay.previewBarBounds().isEmpty());
+    // The tick back (the user, 2026-12-01): under "tidy track names", both
+    // right over "Start" and lined up at the left, one under the other;
+    // off until there is an accompaniment.
+    CHECK(overlay.alignedSwitch().isVisible() && !overlay.alignedSwitch().isEnabled() &&
+          !overlay.alignedSwitch().getToggleState());
+    {
+        const auto tidyTick = overlay.tidyNamesSwitch().getBounds(), alignTick = overlay.alignedSwitch().getBounds();
+        const auto startAt = overlay.startButton().getBounds();
+        CHECK(tidyTick.getBottom() == alignTick.getY() && alignTick.getBottom() + 6 == startAt.getY());
+        CHECK(tidyTick.getX() == alignTick.getX() && tidyTick.getX() == overlay.cancelButton().getX() &&
+              std::max(tidyTick.getRight(), alignTick.getRight()) == startAt.getRight());
+        CHECK(tidyTick.getY() > overlay.backingRowBounds().getBottom());
+        // The buttons as wide as the widest words over them (these are
+        // wider than the buttons were): not the words cut to the buttons.
+        const int wide = std::max(dynamic_cast<wizardui::TickBox&>(overlay.alignedSwitch()).idealWidth(),
+                                  dynamic_cast<wizardui::TickBox&>(overlay.tidyNamesSwitch()).idealWidth());
+        CHECK(wide > 96 + 10 + 130 && overlay.startButton().getRight() - overlay.cancelButton().getX() == wide);
+        CHECK(std::max(tidyTick.getWidth(), alignTick.getWidth()) == wide);
+    }
+    CHECK(overlay.getComponentAt(overlay.alignedTextBounds().getCentre()) == &overlay.alignedSwitch());
     CHECK(overlay.previewBarBounds().getCentreY() == overlay.startButton().getBounds().getCentreY() ||
           std::abs(overlay.previewBarBounds().getCentreY() - overlay.startButton().getBounds().getCentreY()) <= 2);
     CHECK(overlay.previewBarBounds().getRight() < overlay.cancelButton().getX());
     CHECK(!overlay.startButton().isEnabled()); // no accompaniment yet
-    // "Tidy track names" still there, over the waveform, clear of it.
+    // "Tidy track names" still there, under the rows, the message too.
     CHECK(overlay.tidyNamesSwitch().isVisible() &&
-          overlay.tidyNamesSwitch().getBounds().getBottom() <= overlay.previewBarBounds().getY());
+          overlay.tidyNamesSwitch().getBounds().getY() >= overlay.voicesBounds().getBottom() &&
+          overlay.tidyNamesSwitch().getBounds().getBottom() <= overlay.startButton().getY());
     overlay.chooseVoiceButton().triggerClick();
     overlay.chooseBackingButton().triggerClick();
     pump();
     CHECK(voiceAsked == 1 && backingAsked == 1);
-    // The accompaniment: on (no tick to give).
+    // The accompaniment: Start waits for the tick.
     CHECK(overlay.takeDroppedFile(backing, overlay.backingRowBounds().getCentre()));
-    CHECK(model.backing == backing && overlay.startButton().isEnabled());
+    CHECK(model.backing == backing && !overlay.startButton().isEnabled() && overlay.alignedSwitch().isEnabled());
+    overlay.alignedSwitch().triggerClick();
+    pump();
+    CHECK(model.aligned && overlay.startButton().isEnabled());
     overlay.startButton().triggerClick();
     pump();
     CHECK(started == 1);
@@ -268,9 +298,13 @@ void theFilesOfANewProject()
     press({bar.getX() + 5, bar.getY() - 30}, true); // a drag not begun on the bar
     CHECK(seeks.size() == 2);
 
-    // Another accompaniment: still on.
+    // Another accompaniment: the tick asked again, as an open project's.
     CHECK(overlay.takeDroppedFile(other, overlay.backingRowBounds().getCentre()));
-    CHECK(model.backing == other && overlay.startButton().isEnabled());
+    CHECK(model.backing == other && !model.aligned && !overlay.alignedSwitch().getToggleState() &&
+          !overlay.startButton().isEnabled());
+    overlay.alignedSwitch().triggerClick();
+    pump();
+    CHECK(overlay.startButton().isEnabled());
 
     // The keyboard: escape cancels; the menu's shortcuts are let through;
     // nothing else reaches what is under the overlay.
@@ -399,7 +433,7 @@ void severalLeadsOnTheFilesPage()
     // scroll bar, the last ones scrolled to.
     giveSingers(model, 9);
     overlay.refresh();
-    CHECK(overlay.cardBounds().getHeight() <= 584 && overlay.voiceScrollBar().isVisible());
+    CHECK(overlay.cardBounds().getHeight() <= 612 && overlay.voiceScrollBar().isVisible()); // MainComponent::kWizardCardHeight
     const int last = model.voiceCount() - 1;
     CHECK(overlay.voiceRowBounds(last).isEmpty() && !overlay.voiceRowBounds(0).isEmpty());
     overlay.scrollLinesTo(100); // held to the lines
@@ -442,17 +476,47 @@ void severalLeadsOnTheFilesPage()
         bool enabled, ticked;
     };
     std::map<int, Item> items;
+    // A press on the name that shut its menu does not open it again (the
+    // user, 2026-12-01); another row's does, and so does that one's later.
+    CHECK(overlay.opensRowMenu(lastRow) && overlay.opensRowMenu(0));
+    overlay.menuClosed(lastRow);
+    CHECK(!overlay.opensRowMenu(lastRow) && overlay.opensRowMenu(0));
+    juce::Thread::sleep(400);
+    CHECK(overlay.opensRowMenu(lastRow));
     const auto menu = overlay.rowMenu(lastRow); // the iterator keeps a pointer to it
     for (juce::PopupMenu::MenuItemIterator it(menu); it.next();)
         if (it.getItem().itemID != 0)
             items[it.getItem().itemID] = {it.getItem().isEnabled, it.getItem().isTicked};
-    CHECK(items.size() == 8);
+    CHECK(items.size() == 10);
     CHECK(items[1].enabled && items[1].ticked);   // lead, as it is
     CHECK(!items[2].enabled && !items[2].ticked); // harmony: its singer's only lead
+    CHECK(!items[7].enabled && !items[7].ticked); // dubbing (the user, 2026-11-30): the same
     CHECK(items[100].enabled && !items[100].ticked && items[101].ticked);
     CHECK(!items[6].enabled);                                        // a new singer: it is its singer's only row
     CHECK(items[3].enabled && items[4].enabled && items[5].enabled); // add a lead, a harmony; removed
+    CHECK(items[8].enabled);                                         // add a dubbing
     CHECK(WizardOverlay::choiceForMenuItem(2)->kind == Kind::harmony);
+    CHECK(WizardOverlay::choiceForMenuItem(7)->kind == Kind::dubbing &&
+          WizardOverlay::choiceForMenuItem(8)->kind == Kind::addDubbing);
+    // What a drop was sorted into, a line each (the user, 2026-11-30: one
+    // line was too long): the summary; a file of another song, by name.
+    {
+        wizard::Model sortedModel;
+        sortedModel.voices = {juce::File("/s/error - Lead vocal - rei.wav"), juce::File("/s/error - Harmo Rei.wav"),
+                              juce::File(juce::String::fromUTF8("/s/少女レイ lead vocal.wav"))};
+        sortedModel.roles = {wizard::VoiceRole::lead, wizard::VoiceRole::harmony, wizard::VoiceRole::lead};
+        sortedModel.singers = {0, 0, -1};
+        sortedModel.singerNames = {"Rei"};
+        sortedModel.backing = juce::File("/s/error - Inst.wav");
+        const auto said = juce::StringArray::fromLines(WizardOverlay::filesNote(sortedModel, true, {}));
+        CHECK(said.size() == 3);
+        CHECK(said[2] == TR("wizard.sorted_other_song")
+                             .replace("{files}", juce::String::fromUTF8("少女レイ lead vocal.wav"))
+                             .replace("{title}", "error"));
+        // (the summary, what to do, that file: not said again as no one known's)
+    }
+    // In English, whatever the language (the user, 2026-11-30).
+    CHECK(TR("wizard.lead") == "Lead Vocal" && TR("wizard.harmony") == "Harmonies" && TR("wizard.dubbing") == "Dubbing");
     CHECK(WizardOverlay::choiceForMenuItem(6)->kind == Kind::newSinger);
     CHECK(WizardOverlay::choiceForMenuItem(101)->kind == Kind::singer && WizardOverlay::choiceForMenuItem(101)->singer == 1);
     CHECK(!WizardOverlay::choiceForMenuItem(0).has_value());
@@ -487,14 +551,51 @@ void severalLeadsOnTheFilesPage()
     open.replaceVoice(1, tempFile("again.wav"));
     shown.refresh(); // the row names the file it will be (drawn)
 
-    // An open project's tick, beside the buttons it lets go (the user,
-    // 2026-11-27); no files to hear together.
+    // A lead chosen again with edits not saved: said under the files
+    // whatever else is said after (the user, 2026-11-30: choosing the
+    // accompaniment took it away), till it is no longer chosen again.
+    {
+        const auto unsaved = TR("wizard.voice_unsaved").replace("{n}", "2");
+        std::vector<int> dirty{1};
+        shown.leadUnsaved = [&](int index) { return std::find(dirty.begin(), dirty.end(), index) != dirty.end(); };
+        shown.setMessage({});
+        CHECK(shown.shownMessage() == unsaved);
+        const int withOne = shown.cardBounds().getHeight();
+        shown.setMessage("x");
+        CHECK(shown.shownMessage() == "x\n" + unsaved);
+        shown.setMessage(unsaved); // said once only
+        CHECK(shown.shownMessage() == unsaved);
+        // Three lines: the page grows for the third.
+        shown.setMessage("x\ny");
+        CHECK(shown.cardBounds().getHeight() == withOne + 18);
+        dirty.clear();
+        shown.setMessage({});
+        CHECK(shown.shownMessage().isEmpty());
+        dirty = {1};
+        open.replacements.clear();
+        CHECK(shown.shownMessage().isEmpty());
+        // A lead with edits not saved that keeps its recording: nothing to say.
+        dirty = {0};
+        open.replaceVoice(1, tempFile("again.wav"));
+        CHECK(shown.shownMessage().isEmpty());
+        dirty = {1};
+        open.replacements.clear();
+        open.replaceVoice(1, tempFile("again.wav"));
+        shown.leadUnsaved = nullptr;
+        shown.refresh();
+    }
+
+    // An open project's tick, right over the button it lets go, where a new
+    // project's is (the user, 2026-12-01: the two pages alike); no files to
+    // hear together. A tick, its words pressed as it (the user, 2026-11-30).
     const auto tick = shown.alignedSwitch().getBounds();
-    CHECK(shown.alignedSwitch().isVisible() && !shown.previewButton().isVisible());
-    CHECK(tick.getCentreY() == shown.startButton().getBounds().getCentreY() ||
-          std::abs(tick.getCentreY() - shown.startButton().getBounds().getCentreY()) <= 1);
-    CHECK(tick.getRight() < shown.alignedTextBounds().getX() + 1 &&
-          shown.alignedTextBounds().getRight() < shown.cancelButton().getX());
+    CHECK(shown.alignedSwitch().isVisible() && !shown.previewButton().isVisible() &&
+          !shown.tidyNamesSwitch().isVisible());
+    CHECK(tick.getBottom() + 6 == shown.startButton().getY() && tick.getRight() == shown.startButton().getRight() &&
+          tick.getX() == shown.cancelButton().getX());
+    CHECK(tick.contains(shown.alignedTextBounds()) && !shown.alignedTextBounds().isEmpty());
+    CHECK(dynamic_cast<wizardui::TickBox*>(&shown.alignedSwitch()) != nullptr);
+    CHECK(shown.getComponentAt(shown.alignedTextBounds().getCentre()) == &shown.alignedSwitch());
 }
 
 // An open project: its recording is the voice, an accompaniment is optional.
@@ -620,7 +721,7 @@ void theKeyCheck()
     auto& keys = overlay.keyPage();
     std::vector<std::pair<int, int>> pressed;
     std::vector<int> removed;
-    int confirmed = 0, back = 0, playStop = 0, added = 0, cancelled = 0;
+    int confirmed = 0, playStop = 0, added = 0, cancelled = 0;
     // As the window does.
     keys.onKey = [&](int stretch, int root)
     {
@@ -642,7 +743,6 @@ void theKeyCheck()
             overlay.refresh();
     };
     keys.onConfirm = [&] { ++confirmed; };
-    keys.onBack = [&] { ++back; };
     keys.onPlayStop = [&] { ++playStop; };
     keys.onAddChange = [&] { ++added; };
     overlay.onCancel = [&] { ++cancelled; };
@@ -672,22 +772,47 @@ void theKeyCheck()
     pump();
     CHECK(pressed.size() == 2 && pressed[1] == std::make_pair(0, 5));
     CHECK(model.getStretches()[0].chosen == 5 && keys.tonicList(0)->getSelectedId() == 5 + 1);
+    // It takes the first button's place, lit, so the key chosen is one to
+    // hear (the user, 2026-11-30: A# chosen under C and F; 2026-12-01: on
+    // the left); the second likeliest stays on the right.
+    CHECK(chosen(keys.keyButton(0, 5, false)) && keys.keyButton(0, 8, false) == nullptr);
+    CHECK(keys.keyButton(0, 5, false)->getTitle() == juce::String("F ") + wizardui::modeName(ScaleMode::Major));
+    CHECK(keys.keyButton(0, 1, false) != nullptr && !chosen(keys.keyButton(0, 1, false)));
+    CHECK(wizard::Model::shownKeys(model.getStretches()[0]) == std::make_pair(5, 1));
+    CHECK(keys.keyButton(0, 5, false)->getX() < keys.keyButton(0, 1, false)->getX());
+    // The likeliest chosen again (from the list): it is back on the left.
+    keys.tonicList(0)->setSelectedId(8 + 1, juce::sendNotificationSync);
+    pump();
+    CHECK(chosen(keys.keyButton(0, 8, false)) && keys.keyButton(0, 1, false) != nullptr && keys.keyButton(0, 5, false) == nullptr);
+    CHECK(!chosen(keys.keyButton(0, 1, false)));
+    CHECK(keys.keyButton(0, 8, false)->getX() < keys.keyButton(0, 1, false)->getX());
+    // The second likeliest pressed: both stay where they are.
+    keys.keyButton(0, 1, false)->triggerClick();
+    pump();
+    CHECK(chosen(keys.keyButton(0, 1, false)) && keys.keyButton(0, 8, false) != nullptr);
+    CHECK(wizard::Model::shownKeys(model.getStretches()[0]) == std::make_pair(8, 1));
+    keys.tonicList(0)->setSelectedId(5 + 1, juce::sendNotificationSync);
+    pump();
+    CHECK(pressed.size() == 5 && model.getStretches()[0].chosen == 5);
 
-    // The mode from the list is that stretch's alone: the same seven notes
-    // from another tonic. The second stretch's D major's are B minor's; the
-    // first stays F major.
+    // The mode from the list is that stretch's alone, on the tonic it has
+    // (the user, 2026-12-01: choosing the mode changed the tonic). The
+    // second stretch's D major made minor is D minor; the first stays F major.
     modes.clear();
     keys.modeList(1)->setSelectedId(2, juce::sendNotificationSync); // Minor
     pump();
     CHECK(modes.size() == 1 && modes[0] == std::make_pair(1, ScaleMode::Minor));
     CHECK(model.getStretches()[1].mode == ScaleMode::Minor && model.getStretches()[0].mode == ScaleMode::Major);
-    CHECK(model.getStretches()[1].chosen == 2 && keys.tonicList(1)->getSelectedId() == 11 + 1);
-    CHECK(keys.keyButton(1, 2, false)->getTitle() == juce::String("B ") + wizardui::modeName(ScaleMode::Minor));
+    CHECK(wizard::Model::tonicOf(model.getStretches()[1]) == 2 && keys.tonicList(1)->getSelectedId() == 2 + 1);
+    CHECK(keys.keyButton(1, model.getStretches()[1].chosen, false)->getTitle() ==
+          juce::String("D ") + wizardui::modeName(ScaleMode::Minor));
     CHECK(keys.modeList(1)->getText() == wizardui::modeName(ScaleMode::Minor));
     CHECK(model.getStretches()[0].chosen == 5 && keys.tonicList(0)->getSelectedId() == 5 + 1);
     CHECK(keys.modeList(0)->getText() == wizardui::modeName(ScaleMode::Major));
-    CHECK(keys.keyButton(0, 8, false)->getTitle() == juce::String("G# ") + wizardui::modeName(ScaleMode::Major));
-    // The first in mixolydian: F major's notes are C mixolydian. The second is still B minor.
+    // F chosen from the list is on the left; the second likeliest on the right.
+    CHECK(keys.keyButton(0, 8, false) == nullptr);
+    CHECK(keys.keyButton(0, 1, false)->getTitle() == juce::String("C# ") + wizardui::modeName(ScaleMode::Major));
+    // The first in mixolydian: F mixolydian. The second is still D minor.
     int mixolydian = 0;
     for (size_t i = 0; i < wizardui::modes().size(); ++i)
         if (wizardui::modes()[i].first == ScaleMode::Mixolydian)
@@ -695,10 +820,10 @@ void theKeyCheck()
     keys.modeList(0)->setSelectedId(mixolydian, juce::sendNotificationSync);
     pump();
     CHECK(modes.size() == 2 && modes[1] == std::make_pair(0, ScaleMode::Mixolydian));
-    CHECK(model.getStretches()[0].mode == ScaleMode::Mixolydian && model.getStretches()[0].chosen == 5);
-    CHECK(keys.tonicList(0)->getSelectedId() == 0 + 1);
+    CHECK(model.getStretches()[0].mode == ScaleMode::Mixolydian && wizard::Model::tonicOf(model.getStretches()[0]) == 5);
+    CHECK(keys.tonicList(0)->getSelectedId() == 5 + 1);
     CHECK(keys.modeList(0)->getText() == wizardui::modeName(ScaleMode::Mixolydian));
-    CHECK(model.getStretches()[1].mode == ScaleMode::Minor && keys.tonicList(1)->getSelectedId() == 11 + 1);
+    CHECK(model.getStretches()[1].mode == ScaleMode::Minor && keys.tonicList(1)->getSelectedId() == 2 + 1);
     CHECK(keys.modeList(1)->getText() == wizardui::modeName(ScaleMode::Minor));
     // A tonic chosen in a stretch is in that stretch's mode: A in the minor
     // one is C major's notes, and so is G in the mixolydian one.
@@ -713,7 +838,7 @@ void theKeyCheck()
     pump();
     CHECK(model.getStretches()[0].mode == ScaleMode::Major && model.getStretches()[1].mode == ScaleMode::Major);
     CHECK(model.getStretches()[0].chosen == 5);
-    CHECK(!chosen(keys.keyButton(0, 8, false)) && !chosen(keys.keyButton(0, 1, false)));
+    CHECK(!chosen(keys.keyButton(0, 8, false)) && chosen(keys.keyButton(0, 5, false)));
 
     // The transport, the footer, the keyboard.
     keys.playButton().triggerClick();
@@ -731,10 +856,16 @@ void theKeyCheck()
     CHECK(keys.rowCount() == 1 && model.getStretches().size() == 1);
     CHECK(model.getStretches()[0].endSeconds == 200.0 && model.getStretches()[0].chosen == 5);
 
-    keys.backButton().triggerClick();
+    // No "Back" (the user, 2026-12-01): the project is made by now.
     keys.confirmButton().triggerClick();
     pump();
-    CHECK(back == 1 && confirmed == 1);
+    CHECK(confirmed == 1);
+    // The footer: "Add a change of key" and "Confirm", nothing else.
+    for (auto* child : keys.getChildren())
+        if (auto* button = dynamic_cast<juce::Button*>(child);
+            button != nullptr && button->isVisible() &&
+            button->getBounds().getCentreY() == keys.confirmButton().getBounds().getCentreY())
+            CHECK(button == &keys.confirmButton() || button == &keys.addChangeButton());
 }
 
 // After the key: by hand, or - not on offer yet - by the wizard.
@@ -787,10 +918,86 @@ void theDoorOnTheLeftPanel()
 }
 } // namespace
 
+// What the rows are is said under them from a drop on, as they are now (the
+// user, 2026-12-01: a file chosen for a row took it away; kept, it was out
+// of date): "Sorted" while as sorted, "Now" once changed, a file of
+// another song wherever it is. What else is said goes over it. Until the
+// next drop; an open project's page has none.
+void theFilesNoteFollowsTheRows()
+{
+    auto model = wizard::Model::fresh();
+    WizardOverlay overlay(model);
+    overlay.setSize(1280, 800);
+    overlay.setVisible(true);
+    model.voices = {juce::File("/s/error - Lead vocal - Itsuki.wav"), juce::File("/s/error - 8vb Itsuki.wav"),
+                    juce::File("/s/error - Lead vocal - rei.wav"), juce::File("/s/error - Harmo Rei.wav")};
+    model.roles = {wizard::VoiceRole::lead, wizard::VoiceRole::dubbing, wizard::VoiceRole::lead,
+                   wizard::VoiceRole::harmony};
+    model.singers = {0, 0, 1, 1};
+    model.singerNames = {"Itsuki", "Rei"};
+    model.backing = juce::File("/s/error - Inst.wav");
+    overlay.refresh();
+    CHECK(overlay.shownMessage().isEmpty()); // nothing dropped yet
+    // "Tidy track names (e.g. …)": the names the first two rows would take.
+    CHECK(WizardOverlay::tidyTitle(model) ==
+          TR("wizard.tidy_names").replace("{example}", "Lead_Itsuki" + TR("wizard.sep") + "8vb_Itsuki"));
+    CHECK(overlay.tidyNamesSwitch().getTitle() == WizardOverlay::tidyTitle(model));
+    CHECK(WizardOverlay::tidyTitle(wizard::Model::fresh()) == TR("wizard.tidy_names").replace("{example}", "Lead_rei"));
+    overlay.setDropped({});
+    const auto sortedNote = WizardOverlay::filesNote(model, true, {});
+    CHECK(overlay.shownMessage() == sortedNote);
+    CHECK(sortedNote.startsWith(TR("wizard.sorted").upToFirstOccurrenceOf("{", false, false)));
+    CHECK(juce::StringArray::fromLines(sortedNote).size() == 2); // the summary, what to do
+    // Another song's file chosen for Itsuki's lead: said so, and "Now".
+    const auto other = juce::File(juce::String::fromUTF8("/s/少女レイ lead vocal.wav"));
+    model.setVoice(0, other);
+    overlay.refresh();
+    const auto now = juce::StringArray::fromLines(overlay.shownMessage());
+    CHECK(now.size() == 2 && now[0].startsWith(TR("wizard.sorted_now").upToFirstOccurrenceOf("{", false, false)));
+    CHECK(now[1] == TR("wizard.other_song_placed")
+                        .replace("{files}", other.getFileName())
+                        .replace("{title}", "error"));
+    // A row's role changed: the counts follow.
+    model.setVoice(0, juce::File("/s/error - Lead vocal - Itsuki.wav"));
+    CHECK(model.applyRowChoice(1, {wizard::Model::RowChoice::Kind::harmony}));
+    overlay.refresh();
+    const auto said = overlay.shownMessage();
+    CHECK(said.contains(TR("wizard.sorted_harmonies").replace("{n}", "1")) &&
+          !said.contains(TR("wizard.sorted_dubbings").replace("{n}", "1")));
+    CHECK(!said.contains(TR("wizard.other_song_placed").upToFirstOccurrenceOf("{", false, false).trim() + "error"));
+    // Back as sorted: "Sorted" again.
+    CHECK(model.applyRowChoice(1, {wizard::Model::RowChoice::Kind::dubbing}));
+    overlay.refresh();
+    CHECK(overlay.shownMessage() == sortedNote);
+    // Something else said goes over it.
+    overlay.setMessage("same file");
+    CHECK(overlay.shownMessage() == "same file\n" + sortedNote);
+    overlay.setMessage({});
+    // The files a drop left out, said while it is.
+    const juce::File inst2("/s/error - Inst 2.wav");
+    overlay.setDropped({inst2});
+    CHECK(overlay.shownMessage().contains(TR("wizard.sorted_left_out").replace("{files}", "error - Inst 2.wav")));
+    // ... chosen as the accompaniment after: not said left out (the user, 2026-12-01).
+    const auto band = model.backing;
+    model.chooseBacking(inst2);
+    overlay.refresh();
+    CHECK(!overlay.shownMessage().contains(TR("wizard.sorted_left_out").upToFirstOccurrenceOf("{", false, false)));
+    model.chooseBacking(band);
+    overlay.refresh();
+    // Another drop on its way: nothing said of the rows.
+    overlay.clearDropped();
+    CHECK(overlay.shownMessage().isEmpty());
+    overlay.setDropped({});
+    model.existingProject = true;
+    overlay.refresh();
+    CHECK(overlay.shownMessage().isEmpty());
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI juce;
     theWelcomeScreen();
+    theFilesNoteFollowsTheRows();
     theFilesOfANewProject();
     severalLeadsOnTheFilesPage();
     theFilesOfAnOpenProject();
