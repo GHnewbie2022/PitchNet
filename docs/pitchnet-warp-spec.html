@@ -652,8 +652,9 @@ ol.timeline p b { color: var(--fg); font-weight: 600; }
         <li>修改音高曲線工具的欄位：tiltLeft、tiltRight、tiltPivot、pitchDrift、vibrato、<br>smoothLeftFrames、smoothRightFrames、bakedDeltaPitch（Shaper 工具，熱鍵 3）。<br>已知 --apply 會抓到並合成（第 4 項），還沒比對結果是否跟 App 操作相同。</li>
       </ol>
       <p>暫不驗證：volumeDb（音量）、formantShift（共振峰）。<br>理由（使用者）：只給導引旋律 MIDI 時，agent 沒有可量化、能跟伴奏對照的依據，這兩項幫不上忙；MIDI 主要對音準有用。</p>
-      <h3 id="agent-white-rule">白線判斷規則（Q10，2026-11-20，待試聽）</h3>
+      <h3 id="agent-white-rule">白線判斷規則（Q10，2026-11-20，待試聽；2026-12-01 起保留作參考）</h3>
       <p>WarpRender <code>--guide-fix &lt;guide.mid&gt;</code>，只讀寫音符欄位，存檔不合成，再用 <code>--apply</code> 合成。白線 = 合成用的最終音高（pitchData f0，有聲格子）。</p>
+      <p><b>導引從哪來</b>：只吃 MIDI，但不一定要有人寫好的 MIDI，原唱人聲也行。煙幕就是這樣做的（素材在 <code>素材/Sing/Vicky 陳忻玥 煙幕 [-bzjYKfqKkk]/</code>，2026-11-20）：① 原曲分離出原唱人聲（<code>01_…_vocals.wav</code>）與伴奏（<code>02_…_other.wav</code>）；② 原唱人聲用 PitchNet 分析（<code>01_…_vocals.pitchnet</code>），用「匯出 MIDI」存成 <code>01_…_vocals.mid</code>（解析度 480，音高四捨五入到半音）；③ 那個 MIDI 當導引執行 <code>--guide-fix</code>。要修的錄音跟原曲不是同一個版本、時間對不上時，用環境變數 <code>GUIDE_FIX_OFFSET</code>（秒）把導引整體挪到錄音的時間上（專案裡存的參考也一起挪，App 裡看到的位置就是規則讀到的位置）。原唱自己唱偏、或一顆音被分析切成幾段的地方，會原樣變成導引。</p>
       <ol class="steps">
         <li>穩定段：取有聲格子中間一半的中位數，頭尾修到第一個／最後一個落在 ±40 cents 內的格子。平均 = 擺動中心，直線擬合 = 趨勢。</li>
         <li>目標音：穩定段前後 0.25 秒內的 MIDI 音裡最接近中心的那個（含節奏差異）。MIDI 蓋到穩定段不到 30%、最近的差超過 100 cents、兩個候選差不到 10 cents：不改，回報。</li>
@@ -782,11 +783,11 @@ ol.timeline p b { color: var(--fg); font-weight: 600; }
     <section id="open">
       <h2><span class="num">10</span>尚未決定</h2>
       <div class="open">
-        <div class="item"><span class="q">Q10</span><p>agent 修音的判斷規則：給導引旋律 MIDI，agent 怎麼決定每個音符要改成多少<small>使用者認為這是 agent 修音成敗的關鍵。進度（2026-11-20）：整音符吸附（App 的 MIDI 雙擊）試聽後作廢，會把滑音起頭拉平；改用白線規則（第 9 節「白線判斷規則」），整首已合成待試聽。第 9 節的規則只寫了怎麼改、怎麼合成、怎麼檢查，還沒寫要改成多少。判斷規則只讀寫音符資料，跟用官方版還是 fork 無關；SLEEP FREAKS 的影片用的是官方版。官方版裡，檔案沒有 waveform 時開檔會讀原錄音、照音符重新合成整首（<code>MainComponent_ProjectIO.cpp</code>，master），這是不改程式也能讓修改出聲的路徑，代價是整首變成聲碼器聲音（第 9 節「不採用」）。影片實際用哪條路徑未知。</small></p></div>
+        <div class="item"><span class="q">Q10</span><p>agent 修音的判斷規則：給導引旋律 MIDI，agent 怎麼決定每個音符要改成多少（保留作參考）<small><b>2026-12-01 使用者：主要方向改成只給伴奏、甚至只給一條錄音就能修（Q14、第 14 節）；Q10 保留作參考</b>，手上有導引 MIDI 或原唱人聲（先轉成 MIDI，見第 9 節「導引從哪來」）時可以直接用，判斷「怎麼修」的那半套規則以後也能沿用。使用者認為這是 agent 修音成敗的關鍵。進度（2026-11-20）：整音符吸附（App 的 MIDI 雙擊）試聽後作廢，會把滑音起頭拉平；改用白線規則（第 9 節「白線判斷規則」），整首已合成待試聽。判斷規則只讀寫音符資料，跟用官方版還是 fork 無關；SLEEP FREAKS 的影片用的是官方版。官方版裡，檔案沒有 waveform 時開檔會讀原錄音、照音符重新合成整首（<code>MainComponent_ProjectIO.cpp</code>，master），這是不改程式也能讓修改出聲的路徑，代價是整首變成聲碼器聲音（第 9 節「不採用」）。影片實際用哪條路徑未知。</small></p></div>
         <div class="item"><span class="q">Q12</span><p>合成架構的下一步與整體合成設定<small>「聲碼器＋10 kHz 以上原聲」的架構尚未實作，還有幾個條件沒驗證；整體合成設定要不要改成每個專案各自設定也還沒定。內容見第 5 節最後三項。</small></p></div>
         <div class="item"><span class="q">Q4</span><p>音符層的其他問題，等伸縮層做完再規劃<small>無音高的即興段落（例如「嗚呼」）被切成很多段：GAME 的 4 個切割參數寫死在程式裡，介面上調不到；後處理也只有齒音合併這一條規則。</small></p></div>
         <div class="item"><span class="q">Q13</span><p>修拍：只提供伴奏就能自主修拍<small>2026-11-25 開始討論，還沒有規則，也沒有實作。待定項目照架構順序與討論順序整理在第 13 節。</small></p></div>
-        <div class="item"><span class="q">Q14</span><p>對照伴奏修音：自動修音不靠 guide，只給伴奏<small>2026-11-25 開始討論，已有第一輪實測，還沒有規則定案，也沒有實作。實測結論與待定項目在第 14 節。</small></p></div>
+        <div class="item"><span class="q">Q14</span><p>對照伴奏修音：自動修音不靠 guide，只給伴奏，甚至只給一條錄音<small>2026-12-01 使用者：這是自動修音的主要方向，連伴奏都沒有、只有一條錄音也要能修。2026-11-25 開始討論，已有第一輪實測，還沒有規則定案，也沒有實作。實測結論與待定項目在第 14 節。</small></p></div>
         <div class="item"><span class="q">Q15</span><p>小精靈：自動修音的確認流程做進獨立版<small>2026-11-26 使用者定了 7 項；確認流程（小精靈第 0～7 階段）已實作並提交，還沒做的是自動修音的規則（15-6，等第 14 節）與自動對齊（15-4）。決定與待定項目在第 15 節。</small></p></div>
       </div>
     </section>
@@ -1022,7 +1023,7 @@ ol.timeline p b { color: var(--fg); font-weight: 600; }
 
     <section id="accomp">
       <h2><span class="num">14</span>對照伴奏修音（Q14，討論中）</h2>
-      <p>2026-11-25 開始討論。目的：現在的規則修音（第 9 節）靠導引 MIDI 給目標音，改成只給伴奏也能修。這一節是實測結論與待定項目，規則還沒有定案，程式沒有改動（只在試聽工具加了 1 個輸出資料的開關 <code>GUIDE_FIX_TARGETS</code>，<code>5953069</code>）。</p>
+      <p>2026-11-25 開始討論。目的：現在的規則修音（第 9 節）靠導引 MIDI 給目標音，改成只給伴奏也能修。2026-12-01 使用者：甚至只給一條錄音、沒有伴奏也要能修，這是自動修音的主要方向；給 MIDI 的第 9 節（Q10）保留作參考。這一節是實測結論與待定項目，規則還沒有定案，程式沒有改動（只在試聽工具加了 1 個輸出資料的開關 <code>GUIDE_FIX_TARGETS</code>，<code>5953069</code>）。</p>
       <h3>現在的規則用 guide 做什麼</h3>
       <dl class="decisions">
         <div><dt>4 個用途</dt><dd>① 算調性：從 guide 的音找出 7 個調內音。② 給目標音：同時響、離唱的音 1 個半音以內的 guide 音。③ 判斷這顆音有沒有 guide、是不是歌手自己的旋律，沒有或差太遠就不修。④ 分辨裝飾音（經過音、轉音、倚音），以及兩個候選一樣近時的決勝。拿到目標音之後怎麼修（平移、拉平、移動量的上限）跟 guide 無關。</dd></div>
