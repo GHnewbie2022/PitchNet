@@ -153,6 +153,8 @@ public:
 
   void initialise(const juce::String &commandLine) override {
     juce::ignoreUnused(commandLine);
+    // Before the run loop starts, where AppKit restores windows (K9).
+    PlatformUtils::ignoreSavedWindowState();
     AppLogger::init();
     LOG("========== APP STARTING ==========");
     LOG("Initializing fonts...");

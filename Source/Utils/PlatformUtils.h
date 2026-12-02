@@ -27,4 +27,13 @@ namespace PlatformUtils
     // AppKit offers `offered` - x, y, width, height in screen points - as
     // the window itself answers AppKit (tests; macOS only, else `offered`).
     std::array<double, 4> zoomedFrame(void* nativeHandle, std::array<double, 4> offered);
+
+    // Tells AppKit not to restore the windows of the last run at launch
+    // (standalone; call before the run loop starts). AppKit saves the App's
+    // window state each time it goes to the background; PitchNet's own quit
+    // (Cmd+Q) ends without -[NSApp terminate:], which would discard it, and
+    // with that state left over macOS 26 kept the main window hidden 5 s at
+    // the next launch while the project loaded unseen (K9, 2026-12-02).
+    // PitchNet's windows are not restorable, so nothing is lost.
+    void ignoreSavedWindowState();
 }

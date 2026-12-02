@@ -182,6 +182,13 @@ namespace PlatformUtils
                                 NSMakeRect(offered[0], offered[1], offered[2], offered[3]));
         return {r.origin.x, r.origin.y, r.size.width, r.size.height};
     }
+
+    void ignoreSavedWindowState()
+    {
+        // Registered, not written: a value the user sets with `defaults`
+        // still wins, and nothing is left in the App's preferences.
+        [[NSUserDefaults standardUserDefaults] registerDefaults:@{ @"ApplePersistenceIgnoreState" : @YES }];
+    }
 }
 
 #else
@@ -194,6 +201,7 @@ namespace PlatformUtils
     std::string titleOf(void*) { return {}; }
     std::array<double, 3> titlePlace(void*) { return {0.0, 0.0, 0.0}; }
     std::array<double, 4> zoomedFrame(void*, std::array<double, 4> offered) { return offered; }
+    void ignoreSavedWindowState() {}
 }
 
 #endif
