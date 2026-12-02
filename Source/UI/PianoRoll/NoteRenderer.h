@@ -14,7 +14,6 @@
 class SelectHandler;
 class SplitHandler;
 class PitchEditor;
-class BoxSelector;
 class PitchToolController;
 
 /**
@@ -68,7 +67,6 @@ public:
   void setSplitHandler(SplitHandler *h) { splitHandler = h; }
   void setPitchEditor(PitchEditor *e) { pitchEditor = e; }
   void setPitchToolController(PitchToolController *c) { pitchToolController = c; }
-  void setBoxSelector(BoxSelector *b) { boxSelector = b; }
   void setHoveredNote(Note *note) { hoveredNote = note; }
   void setShowNoteFramesDebug(bool show) { showNoteFramesDebug = show; }
   void setNoiseVisibility(bool show) { showBreathsAndSibilance = show; }
@@ -104,7 +102,6 @@ private:
   SplitHandler *splitHandler = nullptr;
   PitchEditor *pitchEditor = nullptr;
   PitchToolController *pitchToolController = nullptr;
-  BoxSelector *boxSelector = nullptr;
   Note *hoveredNote = nullptr;
   bool showNoteFramesDebug = false;
   bool showBreathsAndSibilance = true;

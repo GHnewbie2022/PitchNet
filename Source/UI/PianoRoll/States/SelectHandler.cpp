@@ -190,7 +190,6 @@ bool SelectHandler::mouseDown(const juce::MouseEvent &e, float worldX,
       // A click selects the note alone, as in Cubase (the user, 2026-12-02:
       // a click only played it, one note could only be selected with a
       // box); a drag moves its pitch as before.
-      owner_.boxSelector->setLastSelectionFromBox(false);
       project->deselectAllNotes();
       note->setSelected(true);
       if (owner_.onNoteSelected)
@@ -838,7 +837,6 @@ bool SelectHandler::mouseUp(const juce::MouseEvent &e, float worldX,
     {
       note->setSelected(true);
     }
-    owner_.boxSelector->setLastSelectionFromBox(!notesInRect.empty());
     owner_.boxSelector->endSelection();
     boxBaseSelection.clear();
     owner_.updatePitchToolHandlesFromSelection();

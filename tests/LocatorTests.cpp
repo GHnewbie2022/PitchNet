@@ -13,6 +13,7 @@
 #include "../Source/Models/ProjectSerializer.h"
 #include "TestAssert.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 
@@ -296,6 +297,22 @@ void pTakesTheSelectedNotes(PianoRollComponent &roll)
   roll.setProject(nullptr);
 }
 
+juce::Image picture(PianoRollComponent &roll);
+
+// How many pixels are near white (the selection box, the pitch line) in `a`
+// and not in `b`.
+int whiteOnlyIn(const juce::Image &a, const juce::Image &b)
+{
+  const auto white = [](juce::Colour c)
+  { return std::min({c.getRed(), c.getGreen(), c.getBlue()}) >= 150; };
+  int count = 0;
+  for (int y = 0; y < a.getHeight() && y < b.getHeight(); ++y)
+    for (int x = 0; x < a.getWidth() && x < b.getWidth(); ++x)
+      if (white(a.getPixelAt(x, y)) && !white(b.getPixelAt(x, y)))
+        ++count;
+  return count;
+}
+
 // 2026-12-02 (O5): a click on a note selects it alone and is not heard; a
 // press held 250 ms, or dragged, is heard (the toolbar's live audition);
 // Cmd-click still adds to the selection.
@@ -330,6 +347,16 @@ void aClickSelectsAHoldIsHeard(PianoRollComponent &roll)
   roll.mouseUp(mouse(roll, on(second), 0));
   CHECK(second.isSelected() && !first.isSelected() && told == &second);
   CHECK(heard == 0);
+  // It has the box a box-selected note has (Q2, the user, 2026-12-02:
+  // "單擊應該也要有框框才對").
+  {
+    const auto boxed = picture(roll);
+    second.setSelected(false);
+    const auto bare = picture(roll);
+    second.setSelected(true);
+    CHECK(whiteOnlyIn(boxed, bare) > 20);
+    CHECK(whiteOnlyIn(bare, boxed) == 0);
+  }
   juce::MessageManager::getInstance()->runDispatchLoopUntil(400); // nothing after it either
   CHECK(heard == 0);
   // A press with a tremble under 3 px, let go at once: not heard either.

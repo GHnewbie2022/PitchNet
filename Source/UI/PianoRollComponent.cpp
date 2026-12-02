@@ -501,7 +501,6 @@ PianoRollComponent::PianoRollComponent()
   noteRenderer->setSplitHandler(splitHandler_.get());
   noteRenderer->setPitchEditor(pitchEditor.get());
   noteRenderer->setPitchToolController(pitchToolController.get());
-  noteRenderer->setBoxSelector(boxSelector.get());
   pitchCurveRenderer->setCoordinateMapper(coordMapper.get());
   previewNoteRenderer->setCoordinateMapper(coordMapper.get());
   previewCurveRenderer->setCoordinateMapper(coordMapper.get());

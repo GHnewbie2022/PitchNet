@@ -227,6 +227,33 @@ void theHeadphonesWhilePlaying()
     roll.setProject(nullptr);
 }
 
+// 2026-12-03 (Q3): the Snap tip had a sentence too long for the label, which
+// broke it in the middle (「…位置都對齊 / 右側「格線」的間隔」). Now one thing a
+// line, as the warp tool's tip, none wider than the label in any language,
+// and it names the panel's own words: its header (橫軸), Grid and Beats.
+void theSnapTipKeepsItsLines()
+{
+    auto& lnf = LnF::getInstance();
+    // The check can see a broken line: one too long for the label breaks.
+    CHECK(lnf.tooltipLayout(juce::String::repeatedString(juce::String::fromUTF8("格線"), 40),
+                            juce::Colours::black).getNumLines() > 1);
+    for (const auto& code : Localization::getKnownLanguageCodes())
+    {
+        Localization::getInstance().setLanguage(code);
+        const auto tip = TR("tooltip.snap");
+        const int lines = juce::StringArray::fromLines(tip).size();
+        const int laidOut = lnf.tooltipLayout(tip, juce::Colours::black).getNumLines();
+        if (laidOut != lines)
+            std::printf("  %s: %d lines laid out as %d\n", code.toRawUTF8(), lines, laidOut);
+        CHECK(lines >= 5 && laidOut == lines);
+        CHECK(tip.contains(TR("param.grid").substring(0, 4)) && tip.contains(TR("param.beats")));
+    }
+    Localization::getInstance().setLanguage("zh-TW");
+    CHECK(TR("panel.time") == juce::String::fromUTF8("橫軸"));
+    CHECK(TR("tooltip.snap").contains(juce::String::fromUTF8("「橫軸」選「節拍」")));
+    CHECK(TR("tooltip.snap").contains(juce::String::fromUTF8("「格線」")));
+}
+
 void theLabel()
 {
     auto& lnf = LnF::getInstance();
@@ -263,6 +290,7 @@ int main()
     theReportedSpot();
     everyCornerControlHasATip();
     theHeadphonesWhilePlaying();
+    theSnapTipKeepsItsLines();
     theLabel();
     std::printf("TooltipTests: all passed\n");
     return 0;

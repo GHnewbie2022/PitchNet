@@ -5,7 +5,6 @@
 #include "BreathSibilanceRenderer.h"
 #include "PitchToolController.h"
 #include "PitchToolHandles.h"
-#include "BoxSelector.h"
 #include "PitchEditor.h"
 #include "States/SelectHandler.h"
 #include "States/SplitHandler.h"
@@ -292,17 +291,6 @@ void NoteRenderer::draw(juce::Graphics &g, Pass pass, bool splitModeActive,
       isMultiDragging ? &pitchEditor->getDraggedNotes() : nullptr;
   Note *hoveredMultiDragNote =
       isMultiDragging ? pitchEditor->getHoveredMultiDragNote() : nullptr;
-  int selectedNoteCount = 0;
-  for (const auto &note : project->getNotes())
-  {
-    if (!note.isRest() && note.isSelected())
-      ++selectedNoteCount;
-  }
-  const bool showSelectionStatus =
-      selectedNoteCount > 1 ||
-      (selectedNoteCount > 0 && boxSelector &&
-       (boxSelector->isSelecting() || boxSelector->wasLastSelectionFromBox()));
-
   const auto &audioData = project->getAudioData();
   // Where the recording is kept for its vocal fry (FryDetector.h): painted
   // over the bodies of the track being edited. On every repaint, so the
@@ -803,7 +791,11 @@ void NoteRenderer::draw(juce::Graphics &g, Pass pass, bool splitModeActive,
                                                        juce::PathStrokeType::rounded));
       }
 
-      if (showSelectionStatus && note.isSelected())
+      // Every selected note has the box, one clicked alone too (the user,
+      // 2026-12-02, Q2: since a click selects, without it one cannot tell
+      // the click took). Until then a lone note had it only when selected
+      // with a box.
+      if (note.isSelected())
       {
         const auto outlineBounds = noteVisualBounds.expanded(1.0f);
         g.setColour(juce::Colours::white.withAlpha(0.72f));
