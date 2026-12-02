@@ -104,6 +104,22 @@ namespace
     return 1.0;
   }
 
+  // Curves are saved to 4 decimals (ProjectSerializer): read back, a note's
+  // analysed curve is up to 5e-5 semitones from the analysis's own. The same
+  // curve within 1e-3 semitones (0.1 cent) - exactly equal, every note of a
+  // saved or cached project counted as pitch-edited (2026-12-02, the user's
+  // M1: the restore menu's Pitch lit on a note never touched).
+  constexpr float kSameCurveSemitones = 1.0e-3f;
+  bool sameCurve(const std::vector<float>& a, const std::vector<float>& b)
+  {
+    if (a.size() != b.size())
+      return false;
+    for (size_t i = 0; i < a.size(); ++i)
+      if (std::abs(a[i] - b[i]) > kSameCurveSemitones)
+        return false;
+    return true;
+  }
+
   struct NoteEditState
   {
     float midiNote;
@@ -165,7 +181,7 @@ namespace
              deltaOffset == other.deltaOffset && bakedDeltaPitch == other.bakedDeltaPitch &&
              (note.hasOriginalDeltaPitch() || deltaPitch == other.deltaPitch) &&
              originalMidiNote == other.originalMidiNote &&
-             originalDeltaPitch == other.originalDeltaPitch && frozenTilt == other.frozenTilt;
+             sameCurve(originalDeltaPitch, other.originalDeltaPitch) && frozenTilt == other.frozenTilt;
     }
 
     void applyTo(Note& note) const
@@ -223,7 +239,7 @@ namespace
            current.deltaOffset != defaults.deltaOffset ||
            current.bakedDeltaPitch != defaults.bakedDeltaPitch ||
            current.originalMidiNote != defaults.originalMidiNote ||
-           current.originalDeltaPitch != defaults.originalDeltaPitch ||
+           !sameCurve(current.originalDeltaPitch, defaults.originalDeltaPitch) ||
            current.frozenTilt != defaults.frozenTilt ||
            hasUnrenderedDeltaEdit(note, current, defaults);
   }
@@ -232,6 +248,35 @@ namespace
   bool hasAmplitudeEdits(const Note& note)
   {
     return note.getVolumeDb() != 0.0f || note.getSibilantBalance() != 0.0f;
+  }
+
+  // Which of the pitch fields differ from the analysis's (a diagnostic).
+  juce::StringArray pitchEditFieldsOf(const Note& note)
+  {
+    const auto current = NoteEditState::capture(note);
+    const auto defaults = NoteEditState::defaultsFor(note);
+    juce::StringArray fields;
+    const auto check = [&fields](bool differs, const char* name)
+    {
+      if (differs)
+        fields.add(name);
+    };
+    check(current.midiNote != defaults.midiNote, "midiNote");
+    check(current.pitchOffset != defaults.pitchOffset, "pitchOffset");
+    check(current.tiltLeft != defaults.tiltLeft, "tiltLeft");
+    check(current.tiltRight != defaults.tiltRight, "tiltRight");
+    check(current.vibrato != defaults.vibrato, "vibrato");
+    check(current.pitchDrift != defaults.pitchDrift, "pitchDrift");
+    check(current.smoothLeftFrames != defaults.smoothLeftFrames, "smoothLeftFrames");
+    check(current.smoothRightFrames != defaults.smoothRightFrames, "smoothRightFrames");
+    check(current.deltaScale != defaults.deltaScale, "deltaScale");
+    check(current.deltaOffset != defaults.deltaOffset, "deltaOffset");
+    check(current.bakedDeltaPitch != defaults.bakedDeltaPitch, "bakedDeltaPitch");
+    check(current.originalMidiNote != defaults.originalMidiNote, "originalMidiNote");
+    check(!sameCurve(current.originalDeltaPitch, defaults.originalDeltaPitch), "originalDeltaPitch");
+    check(current.frozenTilt != defaults.frozenTilt, "frozenTilt");
+    check(hasUnrenderedDeltaEdit(note, current, defaults), "unrenderedDelta");
+    return fields;
   }
 
   // Several actions as one history step: redone in order, undone backwards.
@@ -379,6 +424,16 @@ namespace
     std::vector<DrawnCurve> curvesAfter;
     juce::String name;
   };
+}
+
+PianoRollComponent::NoteEdits PianoRollComponent::editsOf(const Note& note)
+{
+  return {hasPitchEdits(note), hasFormantEdits(note), hasAmplitudeEdits(note)};
+}
+
+juce::StringArray PianoRollComponent::pitchEditFields(const Note& note)
+{
+  return pitchEditFieldsOf(note);
 }
 
 PianoRollComponent::PianoRollComponent()
@@ -584,7 +639,8 @@ PianoRollComponent::PianoRollComponent()
   resetButton.setVisible(false);
   resetButton.onClick = [this]()
   {
-    if (hoveredNote)
+    // Nothing changed on it: dimmed, and nothing to choose (2026-12-02).
+    if (hoveredNote && canRestore(*hoveredNote))
       showResetMenu(*hoveredNote);
   };
   addAndMakeVisible(resetButton);
@@ -2141,7 +2197,7 @@ double PianoRollComponent::getTimelineGridSeconds() const
 bool PianoRollComponent::shouldSnapCycleToGrid() const
 {
   return timelineDisplayMode == TimelineDisplayMode::Beats &&
-         timelineSnapCycle &&
+         timelineSnap &&
          getTimelineGridSeconds() > 1.0e-6;
 }
 
@@ -2159,7 +2215,7 @@ double PianoRollComponent::snapTimeToTimelineGrid(double timeSeconds) const
 bool PianoRollComponent::shouldSnapWarpToGrid() const
 {
   return timelineDisplayMode == TimelineDisplayMode::Beats &&
-         timelineSnapWarp && getTimelineGridSeconds() > 1.0e-6;
+         timelineSnap && getTimelineGridSeconds() > 1.0e-6;
 }
 
 double PianoRollComponent::snapWarpFrameToGrid(double frame) const
@@ -2471,6 +2527,16 @@ void PianoRollComponent::mouseDown(const juce::MouseEvent &e)
 
   float adjustedX = e.x - pianoKeysWidth + static_cast<float>(scrollX);
   float adjustedY = e.y - headerHeight + static_cast<float>(scrollY);
+
+  // A click among the notes lets go of the accompaniment's clip: P then
+  // takes the notes (the last thing clicked).
+  if (laneClipSelected && isCanvasPoint(e))
+  {
+    laneClipSelected = false;
+    repaint(0, loopStripBottom, getWidth(), CoordinateMapper::laneHeight);
+    if (onLaneClipSelectionChanged)
+      onLaneClipSelectionChanged();
+  }
 
   if (e.mods.isPopupMenu() && isCanvasPoint(e))
   {
@@ -2823,9 +2889,8 @@ void PianoRollComponent::mouseMove(const juce::MouseEvent &e)
   {
     setHoveredNote(nullptr);
     loopDragHandler_->mouseMove(e, adjustedX, adjustedY);
-    setMouseCursor(loopDragHandler_->isHoveringHandle()
-                       ? juce::MouseCursor::LeftRightResizeCursor
-                       : juce::MouseCursor::NormalCursor);
+    const auto stripCursor = loopDragHandler_->stripCursor();
+    setMouseCursor(stripCursor ? *stripCursor : juce::MouseCursor(juce::MouseCursor::NormalCursor));
     return;
   }
 
@@ -2922,9 +2987,9 @@ void PianoRollComponent::mouseMove(const juce::MouseEvent &e)
   {
     setMouseCursor(juce::MouseCursor::LeftRightResizeCursor); // a change of key, to drag
   }
-  else if (loopDragHandler_ && loopDragHandler_->isHoveringHandle())
+  else if (const auto stripCursor = loopDragHandler_ ? loopDragHandler_->stripCursor() : std::nullopt)
   {
-    setMouseCursor(juce::MouseCursor::LeftRightResizeCursor);
+    setMouseCursor(*stripCursor); // the loop strip: Cubase's cursors there
   }
   else if (showZoomCursor)
   {
@@ -3383,8 +3448,9 @@ void PianoRollComponent::setProject(Project *proj)
   timelineGridDivision = project != nullptr
                              ? project->getTimelineGridDivision()
                              : TimelineGridDivision::Quarter;
-  timelineSnapCycle = project != nullptr ? project->getTimelineSnapCycle() : false;
-  timelineSnapWarp = project != nullptr ? project->getTimelineSnapWarp() : false;
+  timelineSnap = project != nullptr ? project->getTimelineSnap() : false;
+  if (onTimelineSnapChanged)
+    onTimelineSnapChanged(timelineSnap); // the toolbar's Snap shows this project's
   previewScaleRootNote.reset();
   previewScaleMode.reset();
 
@@ -3594,24 +3660,16 @@ void PianoRollComponent::setTimelineGridDivision(TimelineGridDivision division)
   repaint();
 }
 
-void PianoRollComponent::setTimelineSnapCycle(bool enabled)
+void PianoRollComponent::setTimelineSnap(bool enabled)
 {
-  if (timelineSnapCycle == enabled)
+  if (timelineSnap == enabled)
     return;
 
-  timelineSnapCycle = enabled;
+  timelineSnap = enabled;
   if (project != nullptr)
-    project->setTimelineSnapCycle(enabled);
-}
-
-void PianoRollComponent::setTimelineSnapWarp(bool enabled)
-{
-  if (timelineSnapWarp == enabled)
-    return;
-
-  timelineSnapWarp = enabled;
-  if (project != nullptr)
-    project->setTimelineSnapWarp(enabled);
+    project->setTimelineSnap(enabled);
+  if (onTimelineSnapChanged)
+    onTimelineSnapChanged(enabled);
 }
 
 void PianoRollComponent::setLoopEditEnabled(bool enabled)
@@ -3768,9 +3826,10 @@ bool PianoRollComponent::keyPressed(const juce::KeyPress &key)
   // L locks the selection, or unlocks it when all of it is locked.
   if ((keyCode == 'l' || keyCode == 'L') && !mods.isShiftDown())
     return toggleLockOnSelection();
-  // P: the locators to the accompaniment's clip, when it is selected (Cubase's).
+  // P: the locators to the selection - the accompaniment's clip, else the
+  // selected notes (Cubase's).
   if ((keyCode == 'p' || keyCode == 'P') && !mods.isShiftDown())
-    return locatorsToLaneClip();
+    return locatorsToSelection();
 
   return false;
 }
@@ -4022,7 +4081,31 @@ void PianoRollComponent::setPlaybackActive(bool active)
     return;
 
   playbackActive = active;
+  updatePreviewAvailability();
   repaint();
+}
+
+bool PianoRollComponent::canRestore(Note &note) const
+{
+  for (const auto *target : getResetTargetNotes(note))
+    if (target != nullptr &&
+        (editsOf(*target).any() || (noteSplitter && noteSplitter->canRestoreSeparation(*target))))
+      return true;
+  return false;
+}
+
+void PianoRollComponent::updateResetAvailability()
+{
+  const bool can = hoveredNote != nullptr && canRestore(*hoveredNote);
+  resetButton.setAlpha(can ? 1.0f : 0.35f);
+  resetButton.setTooltip(TR(can ? "tooltip.restore_original" : "tooltip.nothing_to_restore"));
+}
+
+void PianoRollComponent::updatePreviewAvailability()
+{
+  previewButton.setAlpha(canAuditionNow() ? 1.0f : 0.35f);
+  previewButton.setTooltip(TR(canAuditionNow() ? "tooltip.context_audition"
+                                               : "tooltip.audition_while_playing"));
 }
 
 void PianoRollComponent::setPixelsPerSecond(float pps, bool centerOnCursor)
@@ -4981,8 +5064,8 @@ void PianoRollComponent::applyRestoreAction(std::unique_ptr<UndoableAction> acti
 
 void PianoRollComponent::refreshLocalisedText()
 {
-  previewButton.setTooltip(TR("tooltip.context_audition"));
-  resetButton.setTooltip(TR("tooltip.restore_original"));
+  updatePreviewAvailability();
+  updateResetAvailability();
   synthButton.setTooltip(TR("tooltip.synthesis"));
   lockButton.setTooltip(TR("tooltip.lock"));
 }
@@ -5212,7 +5295,7 @@ PianoRollComponent::createRestoreSeparationAction(Note &note)
 
 void PianoRollComponent::triggerPreviewForNote(Note &note)
 {
-  if (!project)
+  if (!project || !canAuditionNow())
     return;
 
   auto &notes = project->getNotes();
@@ -5266,6 +5349,7 @@ void PianoRollComponent::setHoveredNote(Note *note)
   hoveredNote = note;
   updatePitchToolHandlesFromSelection();
   updatePreviewButtonBounds();
+  updateResetAvailability();
   repaint();
 }
 

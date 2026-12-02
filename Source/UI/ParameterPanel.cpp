@@ -28,7 +28,7 @@ constexpr int kColumnGap = 6;
 constexpr int kSectionLabelHeight = 20;
 constexpr int kSectionLabelGap = kRowGap + 2;
 constexpr int kRadioRowHeight = 22;         // Rendering / Pitch mode toggles
-constexpr int kTimelineModeRowHeight = 32;  // Beats | Time
+constexpr int kTimelineModeRowHeight = 24;  // Time, then Beats, a row each
 constexpr int kControlRowHeight = 26;       // label + control rows
 constexpr int kLanguageRowHeight = 26;          // language selector row
 constexpr int kMidiButtonHeight = 28;
@@ -40,10 +40,13 @@ constexpr int kMidiExportRowGap = kRowGap + 1;
 // row is.
 constexpr int kSynthesisCardHeight =
     kInnerPadY + kSectionLabelHeight + kSectionLabelGap + kControlRowHeight + kInnerPadY;
+// One item a row, as the user laid it out (2026-12-02): Time, Beats, the
+// signature, the grid, the tempo. What snaps to the grid is the toolbar's
+// Snap (J), so the card has no snap switches.
 constexpr int kTimeCardHeight =
-    kInnerPadY + kSectionLabelHeight + kSectionLabelGap + kTimelineModeRowHeight +
-    (kRowGap + 1) + kControlRowHeight + kRowGap + kControlRowHeight +
-    kRowGap + kControlRowHeight + kInnerPadY;
+    kInnerPadY + kSectionLabelHeight + kSectionLabelGap +
+    kTimelineModeRowHeight * 2 + kRowGap +
+    ((kRowGap + 1) + kControlRowHeight) * 3 + kInnerPadY;
 constexpr int kPitchCardHeight =
     kInnerPadY + kSectionLabelHeight + kSectionLabelGap + kRadioRowHeight +
     ((kRowGap + 1) + kControlRowHeight) * 3 + kInnerPadY;
@@ -332,8 +335,7 @@ ParameterPanel::ParameterPanel()
     languageSelectorButton.addListener(this);
     selectedLanguageCode = Localization::getInstance().getPersistedLanguageCode();
 
-    for (auto* toggle : { &snapToSemitonesToggle, &timelineSnapCycleToggle,
-                          &timelineSnapWarpToggle })
+    for (auto* toggle : { &snapToSemitonesToggle })
     {
         addAndMakeVisible(toggle);
         toggle->setClickingTogglesState(true);
@@ -496,8 +498,6 @@ ParameterPanel::ParameterPanel()
     timelineGridButton.setButtonText(getTimelineGridLabel(timelineGridDivision));
     dragSnapModeButton.setButtonText(getDragSnapModeLabel(dragSnapMode));
     dragSnapModeButton.setEnabled(snapToSemitones);
-    timelineSnapCycleToggle.setToggleState(timelineSnapCycle, juce::dontSendNotification);
-    timelineSnapWarpToggle.setToggleState(timelineSnapWarp, juce::dontSendNotification);
 
     const std::array<juce::Component*, 9> pitchComponents {{
         &pitchSectionLabel, &chromaticToggle, &scaleToggle,
@@ -659,39 +659,33 @@ void ParameterPanel::resized()
     timeSectionLabel.setBounds(bounds.removeFromTop(kSectionLabelHeight));
     bounds.removeFromTop(kSectionLabelGap);
 
-    // Timeline mode: Beats | Time
-    auto timelineModeRow = bounds.removeFromTop(kTimelineModeRowHeight);
-    constexpr int radioButtonWidth = 82;
-    beatsTimelineToggle.setBounds(timelineModeRow.removeFromLeft(radioButtonWidth));
-    timelineModeRow.removeFromLeft(columnGap);
-    timeTimelineToggle.setBounds(timelineModeRow.removeFromLeft(radioButtonWidth));
+    // One item a row (the user, 2026-12-02): Time, Beats, then the
+    // signature, the grid and the tempo, their values in one column after
+    // the widest label.
+    timeTimelineToggle.setBounds(bounds.removeFromTop(kTimelineModeRowHeight));
+    bounds.removeFromTop(rowGap);
+    beatsTimelineToggle.setBounds(bounds.removeFromTop(kTimelineModeRowHeight));
+
+    int timeLabelWidth = 38;
+    for (auto* label : { &timelineBeatLabel, &timelineGridLabel, &timelineTempoLabel })
+        timeLabelWidth = std::max(timeLabelWidth,
+                                  juce::GlyphArrangement::getStringWidthInt(
+                                      label->getFont(), label->getText()) + 10);
 
     bounds.removeFromTop(rowGap + 1);
+    auto beatRow = bounds.removeFromTop(kControlRowHeight);
+    timelineBeatLabel.setBounds(beatRow.removeFromLeft(timeLabelWidth));
+    timelineBeatButton.setBounds(beatRow.removeFromLeft(40).withSizeKeepingCentre(40, 22));
 
-    // Beat / Tempo row
-    auto beatTempoRow = bounds.removeFromTop(kControlRowHeight);
-    timelineBeatLabel.setBounds(beatTempoRow.removeFromLeft(38));
-    auto beatButtonArea = beatTempoRow.removeFromLeft(44);
-    timelineBeatButton.setBounds(beatButtonArea.withSizeKeepingCentre(40, 22));
-    beatTempoRow.removeFromLeft(10);
-    timelineTempoLabel.setBounds(beatTempoRow.removeFromLeft(50));
-    timelineTempoSlider.setBounds(beatTempoRow.reduced(0, 2));
-
-    bounds.removeFromTop(rowGap);
-
-    // Grid / Snap Cycle row
+    bounds.removeFromTop(rowGap + 1);
     auto gridRow = bounds.removeFromTop(kControlRowHeight);
-    timelineGridLabel.setBounds(gridRow.removeFromLeft(38));
-    timelineGridButton.setBounds(
-        gridRow.removeFromLeft(44).withSizeKeepingCentre(40, 22));
-    gridRow.removeFromLeft(10);
-    timelineSnapCycleToggle.setBounds(gridRow);
+    timelineGridLabel.setBounds(gridRow.removeFromLeft(timeLabelWidth));
+    timelineGridButton.setBounds(gridRow.removeFromLeft(40).withSizeKeepingCentre(40, 22));
 
-    // Warp anchors snap to the same grid (spec section 3).
-    bounds.removeFromTop(rowGap);
-    auto warpSnapRow = bounds.removeFromTop(kControlRowHeight);
-    warpSnapRow.removeFromLeft(38 + 44 + 10);
-    timelineSnapWarpToggle.setBounds(warpSnapRow);
+    bounds.removeFromTop(rowGap + 1);
+    auto tempoRow = bounds.removeFromTop(kControlRowHeight);
+    timelineTempoLabel.setBounds(tempoRow.removeFromLeft(timeLabelWidth));
+    timelineTempoSlider.setBounds(tempoRow.reduced(0, 2));
 
     int timeCardBottom = bounds.getY() + innerPadY;
     timeCardBounds = juce::Rectangle<int>(cardArea.getX(), timeCardStart,
@@ -852,16 +846,6 @@ void ParameterPanel::buttonClicked(juce::Button* button)
         showRenderDeviceMenu();
         return;
     }
-    if (button == &timelineSnapCycleToggle)
-    {
-        setTimelineSnapCycleInternal(timelineSnapCycleToggle.getToggleState(), true);
-        return;
-    }
-    if (button == &timelineSnapWarpToggle)
-    {
-        setTimelineSnapWarpInternal(timelineSnapWarpToggle.getToggleState(), true);
-        return;
-    }
     if (button == &beatsTimelineToggle)
     {
         if (beatsTimelineToggle.getToggleState())
@@ -1001,8 +985,6 @@ void ParameterPanel::refreshLocalisedText()
     timelineTempoLabel.setText(TR("param.tempo"), juce::dontSendNotification);
     timelineTempoSlider.setName(TR("param.tempo"));
     timelineGridLabel.setText(TR("param.grid"), juce::dontSendNotification);
-    timelineSnapCycleToggle.setButtonText(TR("param.snap_cycle"));
-    timelineSnapWarpToggle.setButtonText(TR("param.snap_warp"));
 
     // Values whose text is itself a translated word.
     dragSnapModeButton.setButtonText(getDragSnapModeLabel(dragSnapMode));
@@ -1282,8 +1264,6 @@ void ParameterPanel::updateGlobalSliders()
         timelineBeatDenominator = project->getTimelineBeatDenominator();
         timelineTempoBpm = project->getTimelineTempoBpm();
         timelineGridDivision = project->getTimelineGridDivision();
-        timelineSnapCycle = project->getTimelineSnapCycle();
-        timelineSnapWarp = project->getTimelineSnapWarp();
     }
     else
     {
@@ -1297,8 +1277,6 @@ void ParameterPanel::updateGlobalSliders()
         timelineBeatDenominator = 4;
         timelineTempoBpm = 120.0;
         timelineGridDivision = TimelineGridDivision::Quarter;
-        timelineSnapCycle = false;
-        timelineSnapWarp = false;
     }
 
     referenceSlider.setValue(pitchReferenceHz, juce::dontSendNotification);
@@ -1309,8 +1287,6 @@ void ParameterPanel::updateGlobalSliders()
         getTimelineBeatLabel(timelineBeatNumerator, timelineBeatDenominator));
     timelineTempoSlider.setValue(timelineTempoBpm, juce::dontSendNotification);
     timelineGridButton.setButtonText(getTimelineGridLabel(timelineGridDivision));
-    timelineSnapCycleToggle.setToggleState(timelineSnapCycle, juce::dontSendNotification);
-    timelineSnapWarpToggle.setToggleState(timelineSnapWarp, juce::dontSendNotification);
 
     refreshModeToggles();
     refreshTimelineModeToggles();
@@ -1584,32 +1560,6 @@ void ParameterPanel::setTimelineGridDivisionInternal(TimelineGridDivision divisi
 
     if (notify && changed && onTimelineGridDivisionChanged)
         onTimelineGridDivisionChanged(division);
-}
-
-void ParameterPanel::setTimelineSnapWarpInternal(bool enabled, bool notify)
-{
-    const bool changed = timelineSnapWarp != enabled;
-    timelineSnapWarp = enabled;
-    timelineSnapWarpToggle.setToggleState(enabled, juce::dontSendNotification);
-
-    if (project != nullptr)
-        project->setTimelineSnapWarp(enabled);
-
-    if (notify && changed && onTimelineSnapWarpChanged)
-        onTimelineSnapWarpChanged(enabled);
-}
-
-void ParameterPanel::setTimelineSnapCycleInternal(bool enabled, bool notify)
-{
-    const bool changed = timelineSnapCycle != enabled;
-    timelineSnapCycle = enabled;
-    timelineSnapCycleToggle.setToggleState(enabled, juce::dontSendNotification);
-
-    if (project != nullptr && changed)
-        project->setTimelineSnapCycle(enabled);
-
-    if (notify && changed && onTimelineSnapCycleChanged)
-        onTimelineSnapCycleChanged(enabled);
 }
 
 void ParameterPanel::showDragSnapModeMenu()

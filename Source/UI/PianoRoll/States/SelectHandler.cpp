@@ -41,6 +41,7 @@ SelectHandler::SelectHandler(PianoRollComponent &owner)
 bool SelectHandler::mouseDown(const juce::MouseEvent &e, float worldX,
                               float worldY)
 {
+  pressedAt = e.position;
   auto *project = owner_.project;
   if (!project)
     return false;
@@ -62,8 +63,7 @@ bool SelectHandler::mouseDown(const juce::MouseEvent &e, float worldX,
         {
           owner_.pitchEditor->startMultiNoteDrag(selectedNotes, worldY, note,
                                                  true);
-          if (owner_.onNoteDragAudition)
-            owner_.onNoteDragAudition(*note);
+          armAudition();
         }
         else
         {
@@ -183,11 +183,18 @@ bool SelectHandler::mouseDown(const juce::MouseEvent &e, float worldX,
     {
       // Start multi-note drag
       owner_.pitchEditor->startMultiNoteDrag(selectedNotes, worldY, note);
-      if (owner_.onNoteDragAudition)
-        owner_.onNoteDragAudition(*note);
+      armAudition();
     }
     else
     {
+      // A click selects the note alone, as in Cubase (the user, 2026-12-02:
+      // a click only played it, one note could only be selected with a
+      // box); a drag moves its pitch as before.
+      owner_.boxSelector->setLastSelectionFromBox(false);
+      project->deselectAllNotes();
+      note->setSelected(true);
+      if (owner_.onNoteSelected)
+        owner_.onNoteSelected(note);
       startSingleNoteDrag(note, worldY, false);
     }
 
@@ -265,8 +272,7 @@ void SelectHandler::startSingleNoteDrag(Note *note, float worldY, bool fine)
   fineDrag = fine;
 
   prepareDragBasePreview();
-  if (owner_.onNoteDragAudition)
-    owner_.onNoteDragAudition(*draggedNote);
+  armAudition();
 }
 
 bool SelectHandler::mouseDrag(const juce::MouseEvent &e, float worldX,
@@ -519,13 +525,10 @@ bool SelectHandler::mouseDrag(const juce::MouseEvent &e, float worldX,
   {
     owner_.pitchEditor->updateMultiNoteDrag(worldX, worldY,
                                             e.mods.isAltDown());
-    if (owner_.onNoteDragAudition)
-    {
-      if (auto *note = owner_.pitchEditor->getHoveredMultiDragNote())
-        owner_.onNoteDragAudition(*note);
-      else if (!owner_.pitchEditor->getDraggedNotes().empty())
-        owner_.onNoteDragAudition(*owner_.pitchEditor->getDraggedNotes().front());
-    }
+    if (auto *note = owner_.pitchEditor->getHoveredMultiDragNote())
+      auditionIfDue(&e, note);
+    else if (!owner_.pitchEditor->getDraggedNotes().empty())
+      auditionIfDue(&e, owner_.pitchEditor->getDraggedNotes().front());
     owner_.updatePitchToolHandlesFromSelection();
     if (shouldRepaint)
     {
@@ -550,8 +553,7 @@ bool SelectHandler::mouseDrag(const juce::MouseEvent &e, float worldX,
     draggedNote->setPitchOffset(deltaSemitones);
     draggedNote->markDirty();
     applyDragBasePreview(deltaSemitones);
-    if (owner_.onNoteDragAudition)
-      owner_.onNoteDragAudition(*draggedNote);
+    auditionIfDue(&e, draggedNote);
 
     // Update handle positions to follow notes during drag
     owner_.updatePitchToolHandlesFromSelection();
@@ -570,6 +572,7 @@ bool SelectHandler::mouseDrag(const juce::MouseEvent &e, float worldX,
 bool SelectHandler::mouseUp(const juce::MouseEvent &e, float worldX,
                             float worldY)
 {
+  endAudition();
   auto *project = owner_.project;
   if (!project)
     return false;
@@ -1556,8 +1559,59 @@ bool SelectHandler::isActive() const
          owner_.pitchEditor->isDraggingMultiNotes();
 }
 
+void SelectHandler::armAudition()
+{
+  auditionArmed = true;
+  auditionStarted = false;
+  pressedAtMs = juce::Time::getMillisecondCounterHiRes();
+  startTimer(kHoldToAuditionMs);
+}
+
+void SelectHandler::auditionIfDue(const juce::MouseEvent *drag, const Note *note, bool heldLongEnough)
+{
+  if (note == nullptr || !owner_.onNoteDragAudition)
+    return;
+  if (!auditionStarted)
+  {
+    // The timer's own call is the hold (it may come a moment early).
+    const bool held = heldLongEnough ||
+                      juce::Time::getMillisecondCounterHiRes() - pressedAtMs >= kHoldToAuditionMs;
+    const bool moved = drag != nullptr && drag->position.getDistanceFrom(pressedAt) >= kDragToAuditionPixels;
+    if (!auditionArmed || !(held || moved))
+      return;
+    auditionStarted = true;
+    stopTimer();
+  }
+  owner_.onNoteDragAudition(*note);
+}
+
+void SelectHandler::timerCallback()
+{
+  stopTimer();
+  if (!auditionArmed || auditionStarted)
+    return;
+  // Held without moving: heard now.
+  if (isDragging && draggedNote != nullptr)
+    auditionIfDue(nullptr, draggedNote, true);
+  else if (owner_.pitchEditor->isDraggingMultiNotes())
+  {
+    if (auto *note = owner_.pitchEditor->getHoveredMultiDragNote())
+      auditionIfDue(nullptr, note, true);
+    else if (!owner_.pitchEditor->getDraggedNotes().empty())
+      auditionIfDue(nullptr, owner_.pitchEditor->getDraggedNotes().front(), true);
+  }
+}
+
+void SelectHandler::endAudition()
+{
+  stopTimer();
+  auditionArmed = false;
+  auditionStarted = false;
+}
+
 void SelectHandler::cancel()
 {
+  endAudition();
   clearEdgeHover();
   if (isResizingNote)
   {

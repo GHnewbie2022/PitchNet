@@ -508,21 +508,12 @@ void Project::setTimelineGridDivision(TimelineGridDivision division)
     modified = true;
 }
 
-void Project::setTimelineSnapCycle(bool enabled)
+void Project::setTimelineSnap(bool enabled)
 {
-    if (macroParameters->timelineSnapCycle == enabled)
+    if (macroParameters->timelineSnap == enabled)
         return;
 
-    macroParameters->timelineSnapCycle = enabled;
-    modified = true;
-}
-
-void Project::setTimelineSnapWarp(bool enabled)
-{
-    if (macroParameters->timelineSnapWarp == enabled)
-        return;
-
-    macroParameters->timelineSnapWarp = enabled;
+    macroParameters->timelineSnap = enabled;
     modified = true;
 }
 

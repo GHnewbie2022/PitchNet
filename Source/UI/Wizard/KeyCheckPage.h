@@ -84,7 +84,7 @@ private:
 
     std::unique_ptr<PlayButton> play;
     std::unique_ptr<Strip> timeline;
-    MacroSlider scaleSlider;
+    DotFader scaleSlider; // moved by its dot only, lit under the pointer (2026-12-02)
     StyledToggleButton voiceToggle;
     juce::Viewport viewport;
     juce::Component rowHolder;

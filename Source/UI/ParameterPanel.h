@@ -91,8 +91,6 @@ public:
     std::function<void(int, int)> onTimelineBeatSignatureChanged;
     std::function<void(double)> onTimelineTempoChanged;
     std::function<void(TimelineGridDivision)> onTimelineGridDivisionChanged;
-    std::function<void(bool)> onTimelineSnapCycleChanged;
-    std::function<void(bool)> onTimelineSnapWarpChanged;
     std::function<void(int)> onUiScaleChanged;
     std::function<void(double)> onUiBrightnessChanged;
     std::function<void(bool)> onNoiseVisibilityChanged;
@@ -138,8 +136,6 @@ private:
     void setTimelineBeatSignatureInternal(int numerator, int denominator, bool notify);
     void setTimelineTempoBpmInternal(double bpm, bool notify);
     void setTimelineGridDivisionInternal(TimelineGridDivision division, bool notify);
-    void setTimelineSnapCycleInternal(bool enabled, bool notify);
-    void setTimelineSnapWarpInternal(bool enabled, bool notify);
 
     Project* project = nullptr;
     Note* selectedNote = nullptr;
@@ -209,8 +205,6 @@ private:
     SliderBox timelineTempoSlider { "Tempo" };
     juce::Label timelineGridLabel;
     CompactSelectionButton timelineGridButton { "1/4" };
-    StyledToggleButton timelineSnapCycleToggle;
-    StyledToggleButton timelineSnapWarpToggle;
     juce::Label brightnessLabel;
     FloatingZoomSliderLookAndFeel brightnessSliderLookAndFeel;
     juce::Slider brightnessSlider;
@@ -233,8 +227,6 @@ private:
     int timelineBeatDenominator = 4;
     double timelineTempoBpm = 120.0;
     TimelineGridDivision timelineGridDivision = TimelineGridDivision::Quarter;
-    bool timelineSnapCycle = false;
-    bool timelineSnapWarp = false;
     double uiBrightnessPercent = 100.0;
     SynthesisEngineType synthesisEngine = defaultSynthesisEngineType();
     bool aiResynthesisAvailable = true;

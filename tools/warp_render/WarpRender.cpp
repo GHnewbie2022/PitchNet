@@ -3948,6 +3948,8 @@ int main(int argc, char **argv)
   // Rendering card shows only when there are two or more).
   if (argc >= 4 && juce::String::fromUTF8(argv[3]) == "--panel-shot")
   {
+    if (const char *language = std::getenv("PITCHNET_LANG")) // the panel in that language
+      Localization::getInstance().setLanguage(language);
     ParameterPanel panel;
     panel.setSynthesisEngine(SynthesisEngineType::Vocoder);
     juce::StringArray devices;
@@ -4048,9 +4050,11 @@ int main(int argc, char **argv)
       Localization::getInstance().setLanguage(language);
     ToolbarComponent toolbar;
     toolbar.setSize(juce::String::fromUTF8(argv[4]).getIntValue(), 60);
-    // The standalone's: the locators and the note colour beside the key.
+    // The standalone's: the locators, the note colour beside the key, the
+    // left panel's button.
     toolbar.setLocatorsShown(true);
     toolbar.setNoteColourShown(true);
+    toolbar.setLeftPanelAvailable(true);
     toolbar.setNoteColour(std::getenv("PITCHNET_NOTE_COLOURING") != nullptr
                               ? juce::String(std::getenv("PITCHNET_NOTE_COLOURING")).getIntValue()
                               : 0,
@@ -4058,6 +4062,9 @@ int main(int argc, char **argv)
     toolbar.setDocumentName(juce::File(juce::String::fromUTF8(argv[5])));
     if (argc >= 7)
       toolbar.setSourceFile(juce::File(juce::String::fromUTF8(argv[6])));
+    toolbar.resized();
+    std::printf("minimum width %d; logo %s, note colour %s\n", toolbar.minimumWidth(),
+                toolbar.isLogoCompact() ? "mark" : "full", toolbar.isNoteColourCompact() ? "dot" : "full");
     std::printf("shot %s\n", writePng(toolbar, output) ? "ok" : "FAILED");
     return 0;
   }
@@ -4890,6 +4897,121 @@ int main(int argc, char **argv)
     std::printf("export dialog %d x %d, shot %s\n", content->getWidth(), content->getHeight(),
                 writePng(*content, output) ? "ok" : "FAILED");
     return 0;
+  }
+  // WarpRender <in.pitchnet> - --note-edits: for each note the restore menu
+  // would count as changed, which fields differ from the analysis's (a fresh
+  // analysis should have none: 2026-12-02, the user's M1).
+  if (argc >= 4 && juce::String::fromUTF8(argv[3]) == "--note-edits")
+  {
+    Project loaded;
+    if (!ProjectSerializer::loadFromFile(loaded, input))
+    {
+      std::fprintf(stderr, "could not load %s\n", input.getFullPathName().toRawUTF8());
+      return 1;
+    }
+    int notes = 0, pitch = 0, other = 0;
+    std::map<juce::String, int> fieldCounts;
+    double worstDelta = 0.0;
+    for (const auto &note : loaded.getNotes())
+    {
+      if (note.isRest())
+        continue;
+      ++notes;
+      const auto edits = PianoRollComponent::editsOf(note);
+      if (edits.pitch)
+      {
+        ++pitch;
+        for (const auto &field : PianoRollComponent::pitchEditFields(note))
+          ++fieldCounts[field];
+      }
+      if (edits.formant || edits.amplitude)
+        ++other;
+      if (const auto *span = note.exactAnalysisSpan())
+      {
+        const auto &mine = note.getOriginalDeltaPitch();
+        const auto &theirs = span->originalDelta;
+        if (mine.size() != theirs.size())
+          ++fieldCounts["(originalDelta sizes differ)"];
+        else
+          for (size_t i = 0; i < mine.size(); ++i)
+            worstDelta = std::max(worstDelta, std::abs(static_cast<double>(mine[i]) - theirs[i]));
+      }
+    }
+    std::printf("largest originalDelta difference from the analysis: %.3g semitones\n", worstDelta);
+    std::printf("%d notes: %d with pitch edits, %d with formant or level edits\n", notes, pitch, other);
+    for (const auto &[field, count] : fieldCounts)
+      std::printf("  %s: %d\n", field.toRawUTF8(), count);
+    return 0;
+  }
+  // WarpRender - <out.png> --tooltip-shot: hover tips as the App draws and
+  // places them (DarkLookAndFeel), one per panel, each panel standing for a
+  // screen: the pointer in the middle, at the right edge, at the bottom edge.
+  // The pointer is drawn as an arrow reaching 10 x 16 points from its tip,
+  // as the macOS one does; the window's shadow and outline are imitated.
+  if (argc >= 4 && juce::String::fromUTF8(argv[3]) == "--tooltip-shot")
+  {
+    auto &lnf = DarkLookAndFeel::getInstance();
+    const juce::File output = juce::File::getCurrentWorkingDirectory()
+                                  .getChildFile(juce::String::fromUTF8(argv[2]));
+    // The App's own texts, in the language PITCHNET_LANG names (zh-TW if not set).
+    const char *language = std::getenv("PITCHNET_LANG");
+    Localization::getInstance().setLanguage(language != nullptr ? language : "zh-TW");
+    struct Case { juce::String tip; juce::Point<int> pointer; };
+    const Case cases[] = {
+        {TR("tooltip.context_audition"), {150, 50}},
+        {TR("tooltip.restore_original"), {530, 50}},
+        {TR("tooltip.synthesis"), {200, 150}},
+        {TR("tooltip.warp_tool"), {40, 30}}};
+    const juce::Rectangle<int> panel(0, 0, 580, 180);
+    const int gap = 10, count = (int) std::size(cases);
+    juce::Image image(juce::Image::ARGB, panel.getWidth() * 2,
+                      (panel.getHeight() * count + gap * (count - 1)) * 2, true);
+    juce::Graphics g(image);
+    g.addTransform(juce::AffineTransform::scale(2.0f));
+    for (int i = 0; i < count; ++i)
+    {
+      const auto &c = cases[i];
+      juce::Graphics::ScopedSaveState panelState(g);
+      g.setOrigin(0, i * (panel.getHeight() + gap));
+      g.setColour(juce::Colour(0xFF2B2B2Bu));
+      g.fillRect(panel);
+      g.setColour(juce::Colour(0xFF3C3C3Cu));
+      g.drawRect(panel, 1);
+
+      const auto tip = lnf.getTooltipBounds(c.tip, c.pointer, panel);
+      juce::DropShadow(juce::Colours::black.withAlpha(0.5f), 10, {0, 3}).drawForRectangle(g, tip);
+      {
+        juce::Graphics::ScopedSaveState tipState(g);
+        g.setOrigin(tip.getPosition());
+        g.reduceClipRegion(0, 0, tip.getWidth(), tip.getHeight());
+        lnf.drawTooltip(g, c.tip, tip.getWidth(), tip.getHeight());
+      }
+      g.setColour(juce::Colours::black.withAlpha(0.25f));
+      g.drawRect(tip, 1);
+
+      juce::Path arrow;
+      const float x = (float) c.pointer.x, y = (float) c.pointer.y;
+      arrow.startNewSubPath(x, y);
+      arrow.lineTo(x, y + 15.0f);
+      arrow.lineTo(x + 3.6f, y + 11.6f);
+      arrow.lineTo(x + 6.2f, y + 16.0f);
+      arrow.lineTo(x + 8.2f, y + 15.0f);
+      arrow.lineTo(x + 5.8f, y + 10.6f);
+      arrow.lineTo(x + 10.0f, y + 10.6f);
+      arrow.closeSubPath();
+      g.setColour(juce::Colours::black);
+      g.fillPath(arrow);
+      g.setColour(juce::Colours::white);
+      g.strokePath(arrow, juce::PathStrokeType(1.0f));
+      std::printf("pointer (%d, %d): tip at %d, %d, %d x %d\n", c.pointer.x, c.pointer.y,
+                  tip.getX(), tip.getY(), tip.getWidth(), tip.getHeight());
+    }
+    output.deleteFile();
+    juce::FileOutputStream stream(output);
+    juce::PNGImageFormat png;
+    const bool ok = stream.openedOk() && png.writeImageToStream(image, stream);
+    std::printf("tooltip shot %s\n", ok ? "ok" : "FAILED");
+    return ok ? 0 : 1;
   }
   // WarpRender <notes.txt | in.pitchnet | -> <out.png> --wizard-shot <page>
   // [--backing <wav>] [--size <w> <h>] [--recent <path>]... [--at <seconds>]

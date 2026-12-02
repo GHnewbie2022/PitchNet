@@ -8,9 +8,13 @@
 #include "../Source/UI/IMainView.h"
 #include "../Source/Utils/PlatformUtils.h"
 #include "../Source/UI/Main/WindowTitle.h"
+#include "../Source/Utils/UI/WindowSizing.h"
+#include "../Source/UI/ToolbarComponent.h"
+#include "../Source/Utils/Localization.h"
 #include "TestAssert.h"
 
 #include <cstdio>
+#include <string>
 #include <vector>
 
 namespace
@@ -125,6 +129,72 @@ void inThePanel()
     CHECK(panel.getPreferredHeight() < withRow);
     panel.setPluginMode(false);
     CHECK(picker->isVisible() && panel.getPreferredHeight() == withRow);
+}
+
+// 2026-12-02 (L16): the time card one item a row, as the user wrote it -
+// Time, Beats, the signature [4/4], the grid [1/4], the tempo - with the
+// values in one column; no snap switches (the toolbar's Snap does it).
+void theTimeCardARowEach()
+{
+    for (const char* language : {"zh-TW", "zh", "ja", "en", "ko", "es", "pt", "ru"})
+    {
+        Localization::getInstance().setLanguage(language);
+        ParameterPanel panel;
+        panel.setSize(210, panel.getPreferredHeight()); // the right panel's content width
+        juce::Component *time = nullptr, *beats = nullptr, *signature = nullptr, *grid = nullptr,
+                        *tempo = nullptr;
+        std::vector<juce::Label*> labels;
+        for (auto* child : panel.getChildren())
+        {
+            if (!child->isVisible())
+                continue;
+            if (auto* button = dynamic_cast<juce::Button*>(child))
+            {
+                const auto text = button->getButtonText();
+                if (text == TR("param.time_mode")) time = child;
+                else if (text == TR("param.beats")) beats = child;
+                else if (text == "4/4") signature = child;
+                else if (text == "1/4") grid = child;
+            }
+            else if (auto* slider = dynamic_cast<juce::Slider*>(child))
+            {
+                if (slider->getName() == TR("param.tempo")) tempo = child;
+            }
+            else if (auto* label = dynamic_cast<juce::Label*>(child))
+            {
+                const auto text = label->getText();
+                if (text == TR("param.beat") || text == TR("param.grid") || text == TR("param.tempo"))
+                    labels.push_back(label);
+            }
+        }
+        CHECK(time && beats && signature && grid && tempo && labels.size() == 3);
+        if (!(time && beats && signature && grid && tempo))
+            continue;
+        // Top to bottom, a row each.
+        CHECK(time->getBottom() <= beats->getY() && beats->getBottom() <= signature->getY() &&
+              signature->getBottom() <= grid->getY() && grid->getBottom() <= tempo->getY());
+        CHECK(signature->getX() == grid->getX() && grid->getX() == tempo->getX());
+        // Each label whole, left of its value.
+        for (auto* label : labels)
+        {
+            const int need = juce::GlyphArrangement::getStringWidthInt(label->getFont(), label->getText());
+            CHECK(label->getWidth() >= need && label->getRight() <= signature->getX());
+        }
+        for (auto* c : {time, beats, signature, grid, tempo})
+            CHECK(panel.getLocalBounds().contains(c->getBounds()));
+        // No switch in the panel snaps to the grid any more (std::string:
+        // juce::String::contains mismatches UTF-8 text, see accompaniment::nameHas).
+        for (auto* child : panel.getChildren())
+            if (auto* button = dynamic_cast<juce::Button*>(child))
+            {
+                const auto text = button->getButtonText().toStdString();
+                CHECK(!button->getButtonText().containsIgnoreCase("grid") &&
+                      text.find("格線") == std::string::npos && text.find("网格") == std::string::npos &&
+                      text.find("吸附格") == std::string::npos);
+            }
+        std::printf("  %s: values at x %d\n", language, signature->getX());
+    }
+    Localization::getInstance().setLanguage("zh-TW");
 }
 
 // The standalone's fields (the user, 2026-11-28): the tempo, the A4
@@ -300,9 +370,99 @@ void theTitleBarZooms()
 #endif
 }
 
+// 2026-12-02 (L17): a project's remembered window size is given to the
+// standalone's window only; in the plug-in the host decides (a track file
+// saved by the standalone left the rest of Cubase's lower zone black).
+void aRememberedSizeInTheStandaloneOnly()
+{
+    const auto standalone = WindowSizing::rememberedSizeToApply(false, 1180, 740);
+    CHECK(standalone && standalone->x == 1180 && standalone->y == 740);
+    CHECK(!WindowSizing::rememberedSizeToApply(true, 1180, 740));
+    CHECK(!WindowSizing::rememberedSizeToApply(false, 0, 740));
+    CHECK(!WindowSizing::rememberedSizeToApply(false, 1180, 0));
+}
+
+// 2026-12-02 (L15): the window could not be made narrower than 960 points
+// of the interface (1920 screen points at 200 %). The toolbar folds as it
+// narrows - the tools off the centre, the note colour as its dot, the logo
+// as its mark - and the window's minimum is what the folded toolbar needs
+// with the longest key name, in every language. Nothing overlaps there.
+void theToolbarFoldsWhenNarrow()
+{
+    int widest = 0;
+    for (const char* language : {"zh-TW", "zh", "ja", "en", "ko", "es", "pt", "ru"})
+    {
+        Localization::getInstance().setLanguage(language);
+        ToolbarComponent toolbar;
+        toolbar.setLocatorsShown(true);
+        toolbar.setNoteColourShown(true);
+        toolbar.setLeftPanelAvailable(true);
+        Project project;
+        toolbar.setProject(&project);
+        toolbar.setKeyStretch(1, 1, ScaleMode::PhrygianDominant); // "C# Phrygian Dominant"
+        toolbar.setSize(1400, 60);
+        CHECK(!toolbar.isLogoCompact() && !toolbar.isNoteColourCompact());
+        const int minimum = toolbar.minimumWidth();
+        widest = std::max(widest, minimum);
+        std::printf("  %s: %d\n", language, minimum);
+        CHECK(minimum <= WindowSizing::Constraints().minWidth);
+
+        // At the window's minimum: folded, and no two buttons (or a button
+        // and the logo) overlap.
+        toolbar.setSize(WindowSizing::Constraints().minWidth, 60);
+        CHECK(toolbar.isLogoCompact() || toolbar.isNoteColourCompact() || minimum <= 900);
+        std::vector<juce::Rectangle<int>> taken{toolbar.logoBounds()};
+        for (auto* child : toolbar.getChildren())
+            if (dynamic_cast<juce::Button*>(child) != nullptr && child->isVisible() && !child->getBounds().isEmpty())
+                taken.push_back(child->getBounds());
+        for (size_t i = 0; i < taken.size(); ++i)
+            for (size_t j = i + 1; j < taken.size(); ++j)
+                CHECK(!taken[i].intersects(taken[j]));
+        for (const auto& r : taken)
+            CHECK(r.getX() >= 0 && r.getRight() <= toolbar.getWidth());
+
+        // 2026-12-02 (L15, down to half the screen): at the window's minimum
+        // the quantize, audition, undo and redo buttons are in the "more"
+        // menu, each item doing what its button does.
+        if (minimum > 700)
+        {
+            CHECK(toolbar.areButtonsFolded());
+        }
+        int quantized = 0, undone = 0, redone = 0;
+        std::vector<bool> auditions;
+        toolbar.onCorrectPitchCenter = [&quantized] { ++quantized; };
+        toolbar.onToggleAudition = [&auditions](bool on) { auditions.push_back(on); };
+        toolbar.onUndo = [&undone] { ++undone; };
+        toolbar.onRedo = [&redone] { ++redone; };
+        toolbar.setUndoRedoEnabled(true, false);
+        auto menu = toolbar.moreMenu();
+        std::vector<juce::PopupMenu::Item*> items;
+        for (juce::PopupMenu::MenuItemIterator it(menu); it.next();)
+            if (!it.getItem().isSeparator)
+                items.push_back(&it.getItem());
+        CHECK(items.size() == 4);
+        CHECK(items[0]->isEnabled && !items[1]->isTicked && items[2]->isEnabled && !items[3]->isEnabled);
+        items[0]->action();
+        items[1]->action();
+        items[2]->action();
+        CHECK(quantized == 1 && auditions == std::vector<bool>{true} && undone == 1 && redone == 0);
+        CHECK(toolbar.moreMenu().containsAnyActiveItems());
+        // Wide again: the buttons back.
+        toolbar.setSize(1400, 60);
+        CHECK(!toolbar.areButtonsFolded());
+        toolbar.setProject(nullptr);
+    }
+    std::printf("  the folded toolbar needs %d points at most; the window's minimum is %d\n", widest,
+                WindowSizing::Constraints().minWidth);
+    Localization::getInstance().setLanguage("zh-TW");
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI juce;
+    aRememberedSizeInTheStandaloneOnly();
+    theTimeCardARowEach();
+    theToolbarFoldsWhenNarrow();
     theSizes();
     whatAScreenHolds();
     thePicker();

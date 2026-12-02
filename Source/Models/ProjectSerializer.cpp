@@ -427,8 +427,7 @@ juce::var ProjectSerializer::toJson(const Project& project,
     obj->setProperty("timelineTempoBpm", project.getTimelineTempoBpm());
     obj->setProperty("timelineGridDivision",
                      static_cast<int>(project.getTimelineGridDivision()));
-    obj->setProperty("timelineSnapCycle", project.getTimelineSnapCycle());
-    obj->setProperty("timelineSnapWarp", project.getTimelineSnapWarp());
+    obj->setProperty("timelineSnap", project.getTimelineSnap());
 
     // Loop range
     const auto& loopRange = project.getLoopRange();
@@ -763,10 +762,8 @@ bool ProjectSerializer::fromJson(Project& project, const juce::var& json) {
                 break;
         }
     }
-    project.setTimelineSnapCycle(static_cast<bool>(
-        json.getProperty("timelineSnapCycle", false)));
-    project.setTimelineSnapWarp(static_cast<bool>(
-        json.getProperty("timelineSnapWarp", false)));
+    project.setTimelineSnap(static_cast<bool>(
+        json.getProperty("timelineSnap", false)));
 
     // Loop range
     project.getDebugJournal().fromJson(json.getProperty("debugJournal", juce::var()));

@@ -34,8 +34,20 @@ void NoteColourControl::setMode(int newMode, juce::Colour newTrackColour)
     repaint();
 }
 
+void NoteColourControl::setCompact(bool shouldBeCompact)
+{
+    if (compact == shouldBeCompact)
+        return;
+    compact = shouldBeCompact;
+    repaint(); // its tip names it and the mode already (setMode)
+}
+
+int NoteColourControl::getPreferredWidthWhenCompact() { return kPad + kSwatch + kGap + kChevron + kPad; }
+
 int NoteColourControl::getPreferredWidth() const
 {
+    if (compact)
+        return getPreferredWidthWhenCompact();
     return kPad + kSwatch + kGap +
            juce::GlyphArrangement::getStringWidthInt(AppFont::getFont(13.0f), getButtonText()) + kGap + kChevron + kPad;
 }
@@ -100,7 +112,8 @@ void NoteColourControl::paintButton(juce::Graphics& g, bool highlighted, bool do
     const auto chevron = area.removeFromRight(kChevron).toFloat();
     g.setColour(juce::Colour(0xFFE6E6E6u).withMultipliedAlpha(isEnabled() ? 1.0f : 0.5f));
     g.setFont(AppFont::getFont(13.0f));
-    g.drawFittedText(getButtonText(), area, juce::Justification::centredLeft, 1);
+    if (!compact)
+        g.drawFittedText(getButtonText(), area, juce::Justification::centredLeft, 1);
     juce::Path arrow;
     const float cx = chevron.getCentreX(), cy = chevron.getCentreY();
     arrow.addTriangle(cx - 4.0f, cy - 2.0f, cx + 4.0f, cy - 2.0f, cx, cy + 3.0f);

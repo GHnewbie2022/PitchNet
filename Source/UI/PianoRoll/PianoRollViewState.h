@@ -49,9 +49,8 @@ struct PianoRollViewState
   int timelineBeatDenominator = 4;
   double timelineTempoBpm = 120.0;
   TimelineGridDivision timelineGridDivision = TimelineGridDivision::Quarter;
-  bool timelineSnapCycle = false;
-  // Warp anchors snap to the timeline grid (spec section 3).
-  bool timelineSnapWarp = false;
+  // Snap (J): the loop range and the warp anchors to the timeline grid.
+  bool timelineSnap = false;
 
   // Cycle (loop) range editing on the timeline. Disabled when the plugin
   // cannot drive the host transport (non-ARA plugin mode).

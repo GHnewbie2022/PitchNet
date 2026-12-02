@@ -42,11 +42,30 @@ public:
   void stop();
   void seek(double timeSeconds);
 
+  // One stretch of the voice alone, played once (a note's audition, the
+  // headphones on a hovered note): from start to end and then stopped, with
+  // no accompaniment, other leads or loop, the voice heard even when its
+  // track is muted, and faded in and out over kRangeFadeSeconds so it starts
+  // and stops without a click. It stops on the sample: the position is then
+  // the end, and the finish callback is not called. play(), pause(), stop()
+  // and seek() end it.
+  void playRangeOnce(double startSeconds, double endSeconds);
+  bool isPlayingRange() const { return rangeActive.load(); }
+  static constexpr double kRangeFadeSeconds = 0.008;
+
   // Loop control (seconds)
   void setLoopRange(double startSeconds, double endSeconds);
   void setLoopEnabled(bool enabled);
   void clearLoopRange();
   bool isLoopEnabled() const { return loopEnabled.load(); }
+  // At the loop's end the transport goes back to its start through an
+  // equal-power crossfade this long: what follows the end (voice and
+  // layers, as heard) fades out while the start fades in, so the wrap has no
+  // hard cut. At most half the loop.
+  static constexpr double kLoopCrossfadeSeconds = 0.010;
+  // Tests and listening comparisons only: another length, in samples (0: the
+  // hard wrap there was before; -1: kLoopCrossfadeSeconds).
+  void setLoopCrossfadeSamplesForTests(int samples) { loopCrossfadeOverride.store(samples); }
 
   // Temporary audition source. It loops independently of the project
   // transport, so previewing a note never moves the timeline playhead.
@@ -305,6 +324,18 @@ private:
   std::atomic<bool> loopEnabled{false};
   std::atomic<int64_t> loopStartSample{0};
   std::atomic<int64_t> loopEndSample{0};
+
+  // playRangeOnce
+  std::atomic<bool> rangeActive{false};
+  std::atomic<int64_t> rangeStartSample{0}, rangeEndSample{0};
+
+  // The loop's crossfade: the length asked for in tests, and (audio thread
+  // only) one carried from a block into the next - how far it has got, how
+  // long it is, and where what followed the loop's end was read from.
+  std::atomic<int> loopCrossfadeOverride{-1};
+  std::atomic<bool> loopFadeCancel{false};
+  int loopFadeLength = 0, loopFadeDone = 0;
+  int64_t loopFadeTailAt = 0;
 
   JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(AudioEngine)
 };

@@ -236,63 +236,10 @@ private:
 
 /** A row's level: moved with the left button only (the user, 2026-11-28);
  *  a right press (or Ctrl+click) is the row's, its menu. No wheel either: a
- *  wheel over it scrolls the list (it moved levels by chance). */
-class LevelFader final : public MacroSlider
-{
-public:
-    LevelFader()
-    {
-        setScrollWheelEnabled(false);
-        setSliderSnapsToMousePosition(false); // the dot moved by as much as dragged
-    }
-
-    /** Pressed on the dot (the user, 2026-11-29: a press elsewhere on the
-     *  bar moved the level by mistake). */
-    bool onThumb(juce::Point<int> at) const
-    {
-        const float radius = static_cast<float>(getLookAndFeel().getSliderThumbRadius(const_cast<LevelFader&>(*this)));
-        return std::abs(static_cast<float>(at.x) - getPositionOfValue(getValue())) <= radius + 2.0f;
-    }
-
-    void mouseDown(const juce::MouseEvent& e) override
-    {
-        ignoring = e.mods.isPopupMenu() || !e.mods.isLeftButtonDown()
-                   || (!onThumb(e.getPosition()) && !e.mods.isCommandDown()); // Cmd+click: back to 0 dB, anywhere
-        if (!ignoring)
-            MacroSlider::mouseDown(e);
-        else if (getParentComponent() != nullptr)
-            getParentComponent()->mouseDown(e.getEventRelativeTo(getParentComponent()));
-    }
-    void mouseDrag(const juce::MouseEvent& e) override
-    {
-        if (!ignoring)
-            MacroSlider::mouseDrag(e);
-    }
-    void mouseUp(const juce::MouseEvent& e) override
-    {
-        if (!ignoring)
-            MacroSlider::mouseUp(e);
-        ignoring = false;
-    }
-    void mouseDoubleClick(const juce::MouseEvent& e) override
-    {
-        if (!ignoring && !e.mods.isPopupMenu())
-            MacroSlider::mouseDoubleClick(e);
-    }
-
-    /** The dot follows the mouse: the whole range is the bar's length, not
-     *  JUCE's 250 px (the user, 2026-11-30: dragged to the left end, the
-     *  dot stopped just past the middle). */
-    void resized() override
-    {
-        MacroSlider::resized();
-        const int length = getLookAndFeel().getSliderLayout(*this).sliderBounds.getWidth();
-        setMouseDragSensitivity(juce::jmax(1, length));
-    }
-
-private:
-    bool ignoring = false;
-};
+ *  wheel over it scrolls the list (it moved levels by chance). Moved by its
+ *  dot only, the dot following the mouse and lit under the pointer: the
+ *  shared DotFader (StyledWidgets.h), the key page's scale level too. */
+using LevelFader = DotFader;
 
 } // namespace
 

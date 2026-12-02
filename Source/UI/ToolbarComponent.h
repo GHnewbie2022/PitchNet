@@ -113,6 +113,10 @@ public:
     void setPlayheadTime(double time);
     void setTotalTime(double time);
     void setEditMode(EditMode mode);
+    // Snap (J): the magnet after the tools; shows the piano roll's state.
+    void setSnapOn(bool on) { snapButton.setToggleState(on, juce::dontSendNotification); }
+    bool isSnapOn() const { return snapButton.getToggleState(); }
+    juce::Rectangle<int> snapButtonBounds() const { return snapButton.getBounds(); }
     void setZoom(float pixelsPerSecond); // Update zoom slider without triggering callback
     void setLoopEnabled(bool enabled);
     void setAuditionEnabled(bool enabled);
@@ -121,6 +125,17 @@ public:
     void setLeftPanelVisible(bool visible);
     // Left-panel group is ARA only; hidden (and takes no space) otherwise.
     void setLeftPanelAvailable(bool available);
+    /** The narrowest the toolbar lays out without anything overlapping (the
+     *  logo's mark, the note colour's dot); a window narrower than its own
+     *  toolbar's minimum is not allowed (MainComponent). Laid out first. */
+    int minimumWidth() const;
+    // The last stages of folding: the quantize, audition, undo and redo
+    // buttons in the "more" button's menu, the menu as it would open.
+    bool areButtonsFolded() const { return rightFolded; }
+    juce::PopupMenu moreMenu();
+    bool isLogoCompact() const { return compactLogo; }
+    juce::Rectangle<int> logoBounds() const { return getLogoBounds(); }
+    bool isNoteColourCompact() const { return noteColourButton.isCompact(); }
     void setUndoRedoEnabled(bool undoEnabled, bool redoEnabled);
     void setProject(Project* project);
     // The stretch of the song the playhead is in, for the key shown and
@@ -153,6 +168,7 @@ public:
     std::function<void()> onStop;
     std::function<void(float)> onZoomChanged;
     std::function<void(EditMode)> onEditModeChanged;
+    std::function<void(bool)> onSnapChanged;
     std::function<void(bool)> onToggleLoop;
     // Whenever the loop button's shown state changes, by click or from code.
     std::function<void(bool)> onLoopButtonState;
@@ -196,11 +212,29 @@ private:
     ToggleButton splitModeButton;
     ToggleButton pitchShaperModeButton;
     ToggleButton warpModeButton;
+    ToggleButton snapButton;
     ToggleButton followButton;
     ScaleSelectionControl scaleSelectionButton;
     NoteColourControl noteColourButton;
     bool noteColourShown = false;
     int freeRight() const; // where what is left of the key (and the note colour) must end
+    struct RightSide
+    {
+        juce::Rectangle<int> parameters, trackView, redo, undo, audition, quantize, more, key;
+    };
+    // The right side at a stage of folding: `folded`, the four buttons in
+    // the "more" menu; `compactKey`, the key's button no wider than
+    // kCompactKeyWidth.
+    RightSide layOutRightSide(bool folded, bool compactKey) const;
+    static constexpr int kCompactKeyWidth = 92;
+    bool rightFolded = false;
+    bool noteColourFolded = false; // gone at the narrowest stages
+    Button moreButton;
+    int logoWidth() const;
+    int leftSideRight() const;
+    bool compactLogo = false; // the logo's mark alone (a narrow window)
+    static constexpr int kLogoMarkPixels = 38; // logo.png's mark, before "PitchNet" (at 2x)
+    static constexpr int kToolsGap = 12;
     Button quantizeButton;
     ToggleButton auditionButton;
     Button undoButton;

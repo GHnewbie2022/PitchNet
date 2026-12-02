@@ -50,6 +50,14 @@ public:
 
     return {};
   }
+
+  float getDesktopScaleFactor() const override
+  {
+    return DarkLookAndFeel::tooltipWindowScale(
+        juce::JUCEApplicationBase::isStandaloneApp(),
+        juce::Desktop::getInstance().getGlobalScaleFactor(),
+        juce::TooltipWindow::getDesktopScaleFactor());
+  }
 };
 
 std::shared_ptr<juce::TooltipWindow> getEditorTooltipWindow()
@@ -1057,6 +1065,19 @@ MainComponent::MainComponent(bool enableAudioDevice)
   };
   toolbar.onEditModeChanged = [this](EditMode mode)
   { setEditMode(mode); };
+  // Snap (J): one switch for everything placed on the time grid (the user,
+  // 2026-12-02). The piano roll holds it; the toolbar's magnet shows it.
+  toolbar.onSnapChanged = [this](bool on)
+  {
+    pianoRoll.setTimelineSnap(on);
+    notifyProjectDataChanged();
+  };
+  pianoRoll.onTimelineSnapChanged = [this](bool on)
+  {
+    toolbar.setSnapOn(on);
+    if (commandManager)
+      commandManager->commandStatusChanged();
+  };
   toolbar.onScaleRootChanged = [this](int)
   {
     pianoRoll.refreshScaleFromProject();
@@ -1324,16 +1345,6 @@ MainComponent::MainComponent(bool enableAudioDevice)
       [this](TimelineGridDivision division)
   {
     pianoRoll.setTimelineGridDivision(division);
-    notifyProjectDataChanged();
-  };
-  parameterPanel.onTimelineSnapCycleChanged = [this](bool enabled)
-  {
-    pianoRoll.setTimelineSnapCycle(enabled);
-    notifyProjectDataChanged();
-  };
-  parameterPanel.onTimelineSnapWarpChanged = [this](bool enabled)
-  {
-    pianoRoll.setTimelineSnapWarp(enabled);
     notifyProjectDataChanged();
   };
   parameterPanel.setProject(getProject());
@@ -2011,6 +2022,49 @@ void MainComponent::mouseDoubleClick(const juce::MouseEvent &e)
   juce::ignoreUnused(e);
 }
 
+void MainComponent::runTooltipScript()
+{
+  static auto points = juce::StringArray::fromTokens(
+      juce::SystemStats::getEnvironmentVariable("PITCHNET_TOOLTIP_AT", {}), " ", "");
+  points.removeEmptyStrings();
+  if (points.isEmpty() || isPluginMode() || tooltipWindow == nullptr || !isShowing())
+    return;
+  const auto xy = juce::StringArray::fromTokens(points[0], ",", "");
+  points.remove(0);
+  const juce::Point<float> pointer(xy[0].getFloatValue(), xy[1].getFloatValue());
+  const float global = juce::Desktop::getInstance().getGlobalScaleFactor();
+  // The mouse as JUCE reports it: in the global scale.
+  tooltipWindow->displayTip((pointer / global).roundToInt(), TR("handle.tilt_pivot"));
+  const float scale = tooltipWindow->getDesktopScaleFactor();
+  const auto landed = tooltipWindow->getBounds().toFloat() * scale;
+  juce::String peer = "none";
+  if (auto *p = tooltipWindow->getPeer())
+    peer = p->getBounds().toString();
+  LOG("tooltip check: pointer " + pointer.toString() + " -> tip " + landed.toString() +
+      " (screen points; window scale " + juce::String(scale) + ", global " + juce::String(global) +
+      ", peer " + peer + ")");
+}
+
+void MainComponent::runAuditionScript()
+{
+  static auto range = juce::StringArray::fromTokens(
+      juce::SystemStats::getEnvironmentVariable("PITCHNET_AUDITION_CHECK", {}), ",", "");
+  auto *engine = editorController ? editorController->getAudioEngine() : nullptr;
+  if (range.size() != 2 || isPluginMode() || engine == nullptr || getProject() == nullptr ||
+      engine->getDuration() <= 0.0 || isPlaying || previewRegionActive)
+    return;
+  const double start = range[0].getDoubleValue(), end = range[1].getDoubleValue();
+  range.clear();
+  // A cursor position kept from before, past the stretch's end: what used to
+  // finish an audition as soon as it began.
+  pendingCursorTime.store(end + 5.0);
+  hasPendingCursorUpdate.store(true);
+  LOG("audition check: " + juce::String(start, 3) + "-" + juce::String(end, 3) +
+      " s with a stale cursor at " + juce::String(end + 5.0, 3) + " s");
+  previewNoteRegion(secondsToFrames(static_cast<float>(start)),
+                    secondsToFrames(static_cast<float>(end)));
+}
+
 void MainComponent::timerCallback()
 {
   alignTrackListToLane(); // the panels slide and fold without telling the window
@@ -2023,6 +2077,8 @@ void MainComponent::timerCallback()
     leadScriptTicks = 0;
     runLeadScript();
     runWizardScript();
+    runTooltipScript();
+    runAuditionScript();
     // The A4 reference, tempo, time signature and grid are the song's: the
     // panel and the ruler set them on the lead on the canvas.
     if (!isPluginMode())
@@ -2081,8 +2137,11 @@ void MainComponent::timerCallback()
         // ARA editor preview is driven locally below; host stopped/position
         // updates should not interrupt or move that preview.
       }
-      else if (position >= previewRegionEndTime)
+      else if (!previewStillPlaying())
       {
+        // The engine stops on the stretch's end (playRangeOnce). Asked of
+        // the engine, not of the position: a position kept from before the
+        // audition began could be past its end and finish it at once.
         finishPreviewRegion(true);
         return;
       }
@@ -3184,8 +3243,17 @@ void MainComponent::previewNoteRegion(int startFrame, int endFrame)
   pianoRoll.setPreviewPlaybackState(true, startFrame, endFrame);
   pianoRoll.setPreviewPlaybackPosition(startTime);
 
-  audioEngine->seek(startTime);
-  audioEngine->play();
+  // The note alone, as the plugin's preview through the host plays it: no
+  // accompaniment or other leads, faded in and out, stopped on its end.
+  hasPendingCursorUpdate.store(false); // a position from before it is not its
+  audioEngine->playRangeOnce(startTime, endTime);
+  LOG("audition: " + juce::String(startTime, 3) + "-" + juce::String(endTime, 3) + " s");
+}
+
+bool MainComponent::previewStillPlaying() const
+{
+  auto *engine = editorController ? editorController->getAudioEngine() : nullptr;
+  return engine != nullptr && engine->isPlayingRange();
 }
 
 void MainComponent::finishPreviewRegion(bool restorePosition)
@@ -3214,6 +3282,8 @@ void MainComponent::finishPreviewRegion(bool restorePosition)
 
   if (auto *audioEngine = editorController ? editorController->getAudioEngine() : nullptr)
   {
+    LOG("audition finished: engine at " + juce::String(audioEngine->getPosition(), 3) +
+        " s, back to " + juce::String(returnTime, 3) + " s");
     audioEngine->pause();
     if (restorePosition)
       audioEngine->seek(returnTime);
@@ -3658,6 +3728,7 @@ void MainComponent::onNoteSelected(Note *note)
 
 void MainComponent::onPitchEdited()
 {
+  pianoRoll.updateResetAvailability(); // the restore button follows what is changed
   pianoRoll.repaint();
   pianoRollView.refreshOverview();
   parameterPanel.updateFromNote();
@@ -3723,6 +3794,7 @@ void MainComponent::redo()
 
 void MainComponent::afterHistoryChange(bool requiresResynthesis)
 {
+  pianoRoll.updateResetAvailability(); // the restore button follows what is changed
   parameterPanel.updateFromNote();
   pianoRoll.invalidateBasePitchCache(); // Refresh cache after note split etc.
   followSongKey(); // a key undone, or a stretch undone (the flags stay put)
@@ -4607,6 +4679,7 @@ void MainComponent::getAllCommands(juce::Array<juce::CommandID> &commands)
       CommandIDs::redo,
       CommandIDs::selectAll,
       CommandIDs::locatorsToClip,
+      CommandIDs::toggleSnap,
 
       // View commands
       CommandIDs::showSettings,
@@ -4734,7 +4807,13 @@ void MainComponent::getCommandInfo(juce::CommandID commandID,
     result.setInfo(TR("command.locators_to_clip"), TR("command.locators_to_clip.desp"), TR("menu.edit"), 0);
     if (!isPluginMode())
       result.addDefaultKeypress('p', juce::ModifierKeys::noModifiers);
-    result.setActive(!isPluginMode() && pianoRoll.isLaneClipSelected());
+    result.setActive(!isPluginMode() && pianoRoll.hasSelectionForLocators());
+    break;
+  case CommandIDs::toggleSnap:
+    // J, as in Cubase; the plug-in's too (its toolbar has the same magnet).
+    result.setInfo(TR("command.snap"), TR("command.snap.desp"), TR("menu.edit"), 0);
+    result.addDefaultKeypress('j', juce::ModifierKeys::noModifiers);
+    result.setTicked(pianoRoll.isTimelineSnapOn());
     break;
 
   // View commands
@@ -4979,7 +5058,11 @@ bool MainComponent::perform(const ApplicationCommandTarget::InvocationInfo &info
     return true;
 
   case CommandIDs::locatorsToClip:
-    pianoRoll.locatorsToLaneClip();
+    pianoRoll.locatorsToSelection();
+    return true;
+  case CommandIDs::toggleSnap:
+    pianoRoll.toggleTimelineSnap();
+    notifyProjectDataChanged();
     return true;
   case CommandIDs::selectAll:
     if (auto *project = getProject())
@@ -5148,18 +5231,20 @@ void MainComponent::restoreProjectPresentation()
   auto *project = getProject();
   if (project == nullptr)
     return;
-  const int width = project->uiWidth;
-  const int height = project->uiHeight;
   pianoRollView.setOverviewVisible(project->thumbnailVisible);
-  if (width <= 0 || height <= 0)
+  // The window as the project remembers it: the standalone's only (the
+  // plug-in's editor is the host's size).
+  const auto remembered =
+      WindowSizing::rememberedSizeToApply(isPluginMode(), project->uiWidth, project->uiHeight);
+  if (!remembered)
     return;
+  const int width = remembered->x;
+  const int height = remembered->y;
   auto size = juce::Point<int>(width, height);
   if (auto *display = WindowSizing::getDisplayForComponent(this))
     size = WindowSizing::getClampedSize(width, height, *display,
                                        WindowSizing::Constraints());
-  if (auto *editor = findParentComponentOfClass<juce::AudioProcessorEditor>())
-    editor->setSize(size.x, size.y);
-  else if (auto *window = findParentComponentOfClass<juce::DocumentWindow>())
+  if (auto *window = findParentComponentOfClass<juce::DocumentWindow>())
   {
     window->setContentComponentSize(size.x, size.y);
     // The window grows from its top-left corner: bring it back inside the

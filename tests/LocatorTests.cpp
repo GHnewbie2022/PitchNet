@@ -10,6 +10,7 @@
 #include "../Source/Undo/KeyFlagEdits.h"
 #include "../Source/Undo/PitchUndoManager.h"
 #include "../Source/Utils/PitchCurveProcessor.h"
+#include "../Source/Models/ProjectSerializer.h"
 #include "TestAssert.h"
 
 #include <cmath>
@@ -143,6 +144,314 @@ void eachByItself(PianoRollComponent &roll)
   roll.setLocatorsFreeOfCycle(false);
 }
 
+juce::MouseEvent mouseWith(PianoRollComponent &roll, juce::Point<float> point, int modifiers)
+{
+  return mouse(roll, point, modifiers);
+}
+
+// A click (no drag) on the strip, with these keys held.
+void click(PianoRollComponent &roll, juce::Point<float> at, int keys = 0)
+{
+  roll.mouseMove(mouseWith(roll, at, keys));
+  roll.mouseDown(mouseWith(roll, at, juce::ModifierKeys::leftButtonModifier | keys));
+  roll.mouseUp(mouseWith(roll, at, keys));
+}
+
+void dragWith(PianoRollComponent &roll, juce::Point<float> from, juce::Point<float> to, int keys)
+{
+  roll.mouseMove(mouseWith(roll, from, keys));
+  roll.mouseDown(mouseWith(roll, from, juce::ModifierKeys::leftButtonModifier | keys));
+  roll.mouseDrag(mouseWith(roll, to, juce::ModifierKeys::leftButtonModifier | keys));
+  roll.mouseUp(mouseWith(roll, to, keys));
+}
+
+bool near(double seconds, int frame) { return std::abs(seconds - secondsOf(frame)) < 0.02; }
+
+// 2026-12-02: the strip as the upper part of Cubase's ruler (Steinberg's
+// help; the user: the loop strip should behave exactly as Cubase's). In the
+// plug-in's setting (not free of the cycle, the loop button off) too.
+void asCubasesRuler(PianoRollComponent &roll)
+{
+  Project project;
+  fill(project);
+  PitchUndoManager history;
+  show(roll, project, history);
+  roll.setLoopEditEnabled(false);
+  roll.setLocatorsFreeOfCycle(false);
+  project.setLoopRange(secondsOf(40), secondsOf(120));
+  project.setLoopEnabled(false);
+  int told = 0;
+  bool toldOn = false;
+  roll.onLoopRangeChanged = [&](const LoopRange &range) { ++told; toldOn = range.enabled; };
+
+  // The cursors: a hand inside the range, a pencil outside, left and right
+  // on an end.
+  roll.mouseMove(mouse(roll, onStrip(80), 0));
+  CHECK(roll.getMouseCursor() == juce::MouseCursor(juce::MouseCursor::DraggingHandCursor));
+  roll.mouseMove(mouse(roll, onStrip(40), 0));
+  CHECK(roll.getMouseCursor() == juce::MouseCursor(juce::MouseCursor::LeftRightResizeCursor));
+  roll.mouseMove(mouse(roll, onStrip(170), 0));
+  const auto pencil = roll.getMouseCursor();
+  CHECK(pencil != juce::MouseCursor(juce::MouseCursor::NormalCursor) &&
+        pencil != juce::MouseCursor(juce::MouseCursor::DraggingHandCursor) &&
+        pencil != juce::MouseCursor(juce::MouseCursor::LeftRightResizeCursor));
+
+  // A click on the range: the cycle on, again: off; the range as it was.
+  click(roll, onStrip(80));
+  CHECK(project.getLoopRange().enabled && told == 1 && toldOn);
+  click(roll, onStrip(80));
+  CHECK(!project.getLoopRange().enabled && told == 2 && !toldOn);
+  CHECK(near(project.getLoopRange().startSeconds, 40) && near(project.getLoopRange().endSeconds, 120));
+  // A click outside it changes nothing.
+  click(roll, onStrip(170));
+  CHECK(told == 2 && near(project.getLoopRange().startSeconds, 40));
+
+  // A drag inside: moved; outside: a new range. The cycle stays off.
+  drag(roll, onStrip(80), onStrip(100));
+  CHECK(near(project.getLoopRange().startSeconds, 60) && near(project.getLoopRange().endSeconds, 140));
+  drag(roll, onStrip(160), onStrip(200));
+  CHECK(near(project.getLoopRange().startSeconds, 160) && near(project.getLoopRange().endSeconds, 200));
+  CHECK(!project.getLoopRange().enabled);
+
+  // Cmd-click: the left locator there; Opt-click: the right one.
+  click(roll, onStrip(50), juce::ModifierKeys::commandModifier);
+  CHECK(near(project.getLoopRange().startSeconds, 50) && near(project.getLoopRange().endSeconds, 200));
+  click(roll, onStrip(120), juce::ModifierKeys::altModifier);
+  CHECK(near(project.getLoopRange().startSeconds, 50) && near(project.getLoopRange().endSeconds, 120));
+  CHECK(!project.getLoopRange().enabled);
+
+  // Cmd-Opt and a drag inside the range: a new range there (not a move).
+  dragWith(roll, onStrip(70), onStrip(100),
+           juce::ModifierKeys::commandModifier | juce::ModifierKeys::altModifier);
+  CHECK(near(project.getLoopRange().startSeconds, 70) && near(project.getLoopRange().endSeconds, 100));
+  // Cmd-Opt-click: both locators there.
+  click(roll, onStrip(90), juce::ModifierKeys::commandModifier | juce::ModifierKeys::altModifier);
+  CHECK(near(project.getLoopRange().startSeconds, 90) && near(project.getLoopRange().endSeconds, 90));
+  CHECK(!history.canUndo()); // no step
+
+  // With the cycle on, setting the locators keeps it on.
+  project.setLoopRange(secondsOf(40), secondsOf(120));
+  project.setLoopEnabled(true);
+  drag(roll, onStrip(160), onStrip(200));
+  CHECK(project.getLoopRange().enabled && near(project.getLoopRange().startSeconds, 160));
+  roll.onLoopRangeChanged = nullptr;
+  roll.setProject(nullptr);
+}
+
+// 2026-12-02: P with notes selected - the locators at the first one's start
+// and the last one's end, the cycle as it was; the accompaniment's clip when
+// it was clicked last (a click among the notes lets it go).
+void pTakesTheSelectedNotes(PianoRollComponent &roll)
+{
+  Project project;
+  fill(project);
+  PitchUndoManager history;
+  show(roll, project, history);
+  CoordinateMapper::setLaneHeight(40);
+  project.setLoopRange(0.0, secondsOf(kFrames)); // as long as the song
+  project.setLoopEnabled(true);
+  int told = 0;
+  roll.onLoopRangeChanged = [&](const LoopRange &) { ++told; };
+
+  project.deselectAllNotes();
+  CHECK(!roll.hasSelectionForLocators());
+  CHECK(!roll.keyPressed(juce::KeyPress('p')));
+  project.getNotes()[1].setSelected(true); // [50, 90)
+  project.getNotes()[2].setSelected(true); // [150, 190)
+  CHECK(roll.hasSelectionForLocators());
+  CHECK(roll.keyPressed(juce::KeyPress('p')));
+  CHECK(near(project.getLoopRange().startSeconds, 50) && near(project.getLoopRange().endSeconds, 190));
+  CHECK(project.getLoopRange().enabled && told == 1 && !history.canUndo());
+  // The cycle off: left off.
+  project.setLoopEnabled(false);
+  CHECK(roll.keyPressed(juce::KeyPress('p')));
+  CHECK(!project.getLoopRange().enabled && near(project.getLoopRange().endSeconds, 190));
+  project.setLoopEnabled(true);
+
+  // The clip clicked last: P takes it; a click among the notes lets it go.
+  PianoRollComponent::LaneClip clip;
+  clip.name = "Inst";
+  clip.colour = juce::Colours::orange;
+  clip.startSeconds = 0.0;
+  clip.lengthSeconds = secondsOf(200);
+  clip.peaks.assign(400, 0.5f);
+  roll.setLaneClip(clip);
+  const auto lane = roll.laneClipBounds();
+  roll.mouseDown(mouse(roll, lane.getCentre().toFloat()));
+  roll.mouseUp(mouse(roll, lane.getCentre().toFloat(), 0));
+  CHECK(roll.isLaneClipSelected());
+  CHECK(roll.keyPressed(juce::KeyPress('p')));
+  CHECK(near(project.getLoopRange().startSeconds, 0) && near(project.getLoopRange().endSeconds, 200));
+  const juce::Point<float> amongNotes(flagX(120), PianoRollComponent::headerHeight + 200.0f);
+  roll.mouseDown(mouse(roll, amongNotes));
+  roll.mouseUp(mouse(roll, amongNotes, 0));
+  CHECK(!roll.isLaneClipSelected());
+  project.deselectAllNotes();
+  project.getNotes()[0].setSelected(true); // [20, 50)
+  CHECK(roll.keyPressed(juce::KeyPress('p')));
+  CHECK(near(project.getLoopRange().startSeconds, 20) && near(project.getLoopRange().endSeconds, 50));
+  roll.setLaneClip(std::nullopt);
+  CoordinateMapper::setLaneHeight(0);
+  roll.onLoopRangeChanged = nullptr;
+  roll.setProject(nullptr);
+}
+
+// 2026-12-02 (O5): a click on a note selects it alone and is not heard; a
+// press held 250 ms, or dragged, is heard (the toolbar's live audition);
+// Cmd-click still adds to the selection.
+void aClickSelectsAHoldIsHeard(PianoRollComponent &roll)
+{
+  Project project;
+  fill(project);
+  PitchUndoManager history;
+  show(roll, project, history);
+  int heard = 0;
+  Note *told = nullptr;
+  roll.onNoteDragAudition = [&heard](const Note &) { ++heard; };
+  roll.onNoteSelected = [&told](Note *note) { told = note; };
+  auto &notes = project.getNotes();
+  Note &first = notes[0], &second = notes[1]; // [20, 50) at 60, [50, 90) at 62
+  const auto on = [&roll](const Note &note)
+  {
+    const float x = PianoRollComponent::pianoKeysWidth +
+                    (note.getStartFrame() + note.getEndFrame()) * 0.5f * kPixelsPerFrame -
+                    static_cast<float>(roll.getScrollX());
+    const float y = roll.getInteractionContext().midiToY(note.getAdjustedMidiNote()) +
+                    roll.getPixelsPerSemitone() * 0.5f + PianoRollComponent::headerHeight -
+                    static_cast<float>(roll.getScrollY());
+    return juce::Point<float>(x, y);
+  };
+  project.deselectAllNotes();
+  first.setSelected(true);
+
+  // A click: the second note alone selected, told, not heard.
+  roll.mouseMove(mouse(roll, on(second), 0));
+  roll.mouseDown(mouse(roll, on(second)));
+  roll.mouseUp(mouse(roll, on(second), 0));
+  CHECK(second.isSelected() && !first.isSelected() && told == &second);
+  CHECK(heard == 0);
+  juce::MessageManager::getInstance()->runDispatchLoopUntil(400); // nothing after it either
+  CHECK(heard == 0);
+  // A press with a tremble under 3 px, let go at once: not heard either.
+  roll.mouseDown(mouse(roll, on(second)));
+  roll.mouseDrag(mouse(roll, on(second).translated(1.0f, 0.0f)));
+  roll.mouseUp(mouse(roll, on(second).translated(1.0f, 0.0f), 0));
+  CHECK(heard == 0);
+
+  // Held: heard once 250 ms have passed.
+  roll.mouseDown(mouse(roll, on(second)));
+  juce::MessageManager::getInstance()->runDispatchLoopUntil(120);
+  CHECK(heard == 0);
+  juce::MessageManager::getInstance()->runDispatchLoopUntil(300);
+  CHECK(heard >= 1);
+  roll.mouseUp(mouse(roll, on(second), 0));
+
+  // Dragged at once: heard.
+  heard = 0;
+  roll.mouseDown(mouse(roll, on(second)));
+  roll.mouseDrag(mouse(roll, on(second).translated(0.0f, -12.0f)));
+  CHECK(heard >= 1);
+  roll.mouseUp(mouse(roll, on(second).translated(0.0f, -12.0f), 0));
+
+  // Cmd-click adds the first note to the selection.
+  roll.mouseDown(mouse(roll, on(first), juce::ModifierKeys::leftButtonModifier |
+                                            juce::ModifierKeys::commandModifier));
+  roll.mouseUp(mouse(roll, on(first), juce::ModifierKeys::commandModifier));
+  CHECK(first.isSelected() && second.isSelected());
+  roll.onNoteDragAudition = nullptr;
+  roll.onNoteSelected = nullptr;
+  roll.setProject(nullptr);
+}
+
+// 2026-12-02 (L16): one Snap - the toolbar's magnet, J - for everything put
+// on the time grid: the loop range's locators and the warp anchors (the
+// user: "snap 應該要按照 cubase 那樣在主面板就有一顆按鈕，熱鍵 J，然後會統一所有
+// 行為的吸附"). The project keeps it.
+void oneSnapForTheGrid(PianoRollComponent &roll)
+{
+  Project project;
+  fill(project);
+  PitchUndoManager history;
+  show(roll, project, history);
+  roll.setLoopEditEnabled(false);
+  roll.setLocatorsFreeOfCycle(false);
+  project.setLoopRange(secondsOf(40), secondsOf(200));
+  int told = 0;
+  bool toldOn = false;
+  roll.onTimelineSnapChanged = [&](bool on) { ++told; toldOn = on; };
+  const auto &context = roll.getInteractionContext();
+  const auto onGrid = [](double seconds, double expected) { return std::abs(seconds - expected) < 1.0e-6; };
+  const auto frameSeconds = [](double frame) { return frame * HOP_SIZE / static_cast<double>(SAMPLE_RATE); };
+  CHECK(!roll.isTimelineSnapOn() && !project.getTimelineSnap());
+
+  // Off: where they were put (frame 50 is 0.580 s).
+  click(roll, onStrip(50), juce::ModifierKeys::commandModifier);
+  CHECK(near(project.getLoopRange().startSeconds, 50));
+  CHECK(std::abs(context.snapWarpFrame(50.0) - 50.0) < 1.0e-9);
+
+  // On: both on the grid (a quarter at 120 BPM: 0.5 s).
+  roll.toggleTimelineSnap();
+  CHECK(roll.isTimelineSnapOn() && project.getTimelineSnap() && told == 1 && toldOn);
+  click(roll, onStrip(50), juce::ModifierKeys::commandModifier);
+  CHECK(onGrid(project.getLoopRange().startSeconds, 0.5));
+  click(roll, onStrip(170), juce::ModifierKeys::altModifier); // 1.974 s
+  CHECK(onGrid(project.getLoopRange().endSeconds, 2.0));
+  CHECK(onGrid(frameSeconds(context.snapWarpFrame(50.0)), 0.5));
+  CHECK(onGrid(frameSeconds(context.snapWarpFrame(170.0)), 2.0));
+  // An eighth grid: 0.25 s.
+  roll.setTimelineGridDivision(TimelineGridDivision::Eighth);
+  CHECK(onGrid(frameSeconds(context.snapWarpFrame(50.0)), 0.5));
+  CHECK(onGrid(frameSeconds(context.snapWarpFrame(60.0)), 0.75)); // 0.697 s
+  roll.setTimelineGridDivision(TimelineGridDivision::Quarter);
+
+  // Off again: neither.
+  roll.toggleTimelineSnap();
+  CHECK(!roll.isTimelineSnapOn() && !project.getTimelineSnap() && told == 2 && !toldOn);
+  CHECK(std::abs(context.snapWarpFrame(50.0) - 50.0) < 1.0e-9);
+  roll.setTimelineSnap(false); // no change, not told
+  CHECK(told == 2);
+
+  // Saved with the project; a project opened shows its own on the toolbar.
+  roll.setTimelineSnap(true);
+  Project reopened;
+  CHECK(ProjectSerializer::fromJson(reopened, ProjectSerializer::toJson(project)));
+  CHECK(reopened.getTimelineSnap());
+  Project fresh;
+  fill(fresh);
+  told = 0;
+  show(roll, fresh, history);
+  CHECK(!roll.isTimelineSnapOn() && told >= 1 && !toldOn);
+  show(roll, reopened, history);
+  CHECK(roll.isTimelineSnapOn() && toldOn);
+  roll.onTimelineSnapChanged = nullptr;
+  roll.setProject(nullptr);
+}
+
+// The magnet after the tools: a click tells which way it went; the state
+// shown comes from the piano roll.
+void theMagnetOnTheToolbar()
+{
+  ToolbarComponent toolbar;
+  toolbar.setSize(1400, 60);
+  const auto bounds = toolbar.snapButtonBounds();
+  CHECK(!bounds.isEmpty() && bounds.getX() > 0);
+  juce::Button *magnet = nullptr;
+  for (auto *child : toolbar.getChildren())
+    if (child->isVisible() && child->getBounds() == bounds)
+      magnet = dynamic_cast<juce::Button *>(child);
+  CHECK(magnet != nullptr && magnet->getTooltip().contains("J"));
+  std::vector<bool> heard;
+  toolbar.onSnapChanged = [&heard](bool on) { heard.push_back(on); };
+  magnet->triggerClick();
+  juce::MessageManager::getInstance()->runDispatchLoopUntil(50);
+  CHECK(heard == std::vector<bool>{true} && toolbar.isSnapOn());
+  magnet->triggerClick();
+  juce::MessageManager::getInstance()->runDispatchLoopUntil(50);
+  CHECK((heard == std::vector<bool>{true, false}) && !toolbar.isSnapOn());
+  toolbar.setSnapOn(true); // from the piano roll: shown, not told back
+  CHECK(toolbar.isSnapOn() && heard.size() == 2);
+}
+
 juce::Image picture(PianoRollComponent &roll)
 {
   return roll.createComponentSnapshot(roll.getLocalBounds(), true, 1.0f);
@@ -159,9 +468,10 @@ bool sameImage(const juce::Image &a, const juce::Image &b)
   return true;
 }
 
-// 4. Not free of the cycle (the plug-in): with the loop button off the
-// strip takes the click and changes nothing, as before; the ruler has no
-// triangles either way (the picture is the same).
+// 4. Not free of the cycle (the plug-in): with the loop button off the strip
+// works as in the standalone and Cubase - a locator dragged, the cycle left
+// off (until 2026-12-02 it took the click and changed nothing); the ruler has
+// no triangles either way (the picture is the same).
 void notShown(PianoRollComponent &roll)
 {
   Project project;
@@ -174,8 +484,11 @@ void notShown(PianoRollComponent &roll)
   roll.setLocatorsFreeOfCycle(false);
   const auto plugIn = picture(roll);
   drag(roll, onStrip(40), onStrip(80));
-  CHECK(std::abs(project.getLoopRange().startSeconds - secondsOf(40)) < 1.0e-6);
-  CHECK(std::abs(project.getLoopRange().endSeconds - secondsOf(120)) < 1.0e-6);
+  CHECK(std::abs(project.getLoopRange().startSeconds - secondsOf(80)) < 0.02);
+  CHECK(std::abs(project.getLoopRange().endSeconds - secondsOf(120)) < 0.02);
+  CHECK(!project.getLoopRange().enabled);
+  project.setLoopRange(secondsOf(40), secondsOf(120));
+  project.setLoopEnabled(false);
   roll.setLocatorsFreeOfCycle(true);
   CHECK(sameImage(plugIn, picture(roll)));
   roll.setLocatorsFreeOfCycle(false);
@@ -366,12 +679,17 @@ int main()
     PianoRollComponent roll;
     roll.setSize(1100, 400);
     eachByItself(roll);
+    asCubasesRuler(roll);
+    pTakesTheSelectedNotes(roll);
+    aClickSelectsAHoldIsHeard(roll);
+    oneSnapForTheGrid(roll);
     notShown(roll);
     theAccompanimentLane(roll);
     zoomToTheWholeSong(roll);
   }
   {
     typedOnTheToolbar();
+    theMagnetOnTheToolbar();
   }
   std::printf("LocatorTests: all passed\n");
   return 0;

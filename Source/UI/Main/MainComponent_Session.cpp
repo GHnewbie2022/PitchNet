@@ -609,10 +609,20 @@ void MainComponent::continueLeadLoad() {
   if (leadLoading.isNotEmpty()) {
     // Its track file is still being opened: read, linked, or a question or
     // a render on the way. (A failure is said in a window first.)
-    if (isLoadingAudio.load() || fileChooser != nullptr || !toolGroupEnabled ||
-        pendingIncrementalResynth.load() ||
-        juce::ModalComponentManager::getInstance()->getNumModalComponents() > 0)
+    const juce::String waitingFor =
+        juce::String(isLoadingAudio.load() ? "reading " : "") + (fileChooser != nullptr ? "a file chooser " : "") +
+        (!toolGroupEnabled ? "a render " : "") + (pendingIncrementalResynth.load() ? "a render to start " : "") +
+        (juce::ModalComponentManager::getInstance()->getNumModalComponents() > 0 ? "a window " : "") +
+        (openQuestionsPending > 0 ? "a question " : "");
+    if (waitingFor.isNotEmpty()) {
+      // Said once each time what it waits for changes (a lead load that
+      // never ended: 2026-12-02, the user's L14).
+      if (waitingFor != leadLoadWaitingFor)
+        LOG("leads: waiting for " + waitingFor.trim());
+      leadLoadWaitingFor = waitingFor;
       return;
+    }
+    leadLoadWaitingFor.clear();
     const auto *shown = getProject();
     if (shown == nullptr || shownProjects == leadLoadShownBefore || !sessionsave::hasContent(*shown)) {
       LOG("leads: could not open " + leadLoading);
@@ -682,13 +692,24 @@ void MainComponent::continueLeadLoad() {
   refreshMixerPanel();
   warnOfMemory();
   if (!leadLoadMissing.empty()) {
-    juce::String list;
+    // A track file not opened, or one opened whose recording was not found
+    // (and not given): said as what it is.
+    juce::String files, recordings;
     for (const auto &id : leadLoadMissing)
-      if (const auto *track = session.find(id))
-        list << "\n" << track->name << "  " << track->file.getFullPathName();
+      if (const auto *track = session.find(id)) {
+        if (const auto recording = leadRecordingMissing.find(id); recording != leadRecordingMissing.end())
+          recordings << "\n" << track->name << "  " << recording->second.getFullPathName();
+        else
+          files << "\n" << track->name << "  " << track->file.getFullPathName();
+      }
     leadLoadMissing.clear();
-    StyledMessageBox::show(this, TR("dialog.open_failed"), TR("dialog.tracks_missing") + list,
-                           StyledMessageBox::WarningIcon);
+    leadRecordingMissing.clear();
+    juce::String message;
+    if (files.isNotEmpty())
+      message << TR("dialog.tracks_missing") << files;
+    if (recordings.isNotEmpty())
+      message << (message.isNotEmpty() ? "\n\n" : "") << TR("dialog.recordings_missing") << recordings;
+    StyledMessageBox::show(this, TR("dialog.open_failed"), message, StyledMessageBox::WarningIcon);
   }
 }
 
@@ -1165,6 +1186,15 @@ void MainComponent::chooseFileForTrack(const juce::String &id, bool locating) {
     if (chosenFor == nullptr)
       return;
     if (chosenFor->isEditable()) {
+      // Its track file is there and its recording was not: the recording
+      // chosen, the track file opened with it - its edits, its name, the
+      // session's other tracks as they are (2026-12-02, the user's L14: it
+      // was taken as a new recording, analysed anew and named after it).
+      if (locating && chosenFor->file.hasFileExtension("pitchnet") && chosenFor->file.existsAsFile() &&
+          !file.hasFileExtension("pitchnet")) {
+        safeThis->relinkLeadRecording(id, chosenFor->file, file);
+        return;
+      }
       // As a file dropped on its row: asked first when a recording is open.
       trackdrop::Action action;
       action.kind = trackdrop::Action::Kind::setEditable;
@@ -1204,6 +1234,23 @@ void MainComponent::chooseFileForTrack(const juce::String &id, bool locating) {
                              safeThis->fileChooser.reset();
                              take(selected);
                            });
+}
+
+void MainComponent::relinkLeadRecording(const juce::String &id, const juce::File &trackFile,
+                                        const juce::File &recording) {
+  if (isPluginMode() || isLoadingAudio.load() || !trackFile.existsAsFile() || !recording.existsAsFile())
+    return;
+  if (id != leadTracks.activeId()) {
+    requestActivate(id);
+    if (leadTracks.activeId() != id)
+      return; // not now (a render running, a file being read)
+  }
+  LOG("leads: " + id + " relinked to " + recording.getFullPathName());
+  sessionAdoption = SessionAdoption::keep; // the session's tracks stay; this lead is its track file
+  pendingSession.reset();
+  relinkTrackFile = trackFile;
+  relinkRecording = recording;
+  openProjectFile(trackFile, false);
 }
 
 void MainComponent::putFileOnReference(const juce::String &id, const juce::File &file) {

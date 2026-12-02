@@ -14,6 +14,11 @@ public:
 
     void setProject(Project* projectToUse);
     void showPopup();
+    // Narrowed in a narrow toolbar, the key's name whole here.
+    juce::String getTooltip() override
+    {
+        return getWidth() < getPreferredWidth() ? getButtonText() : juce::Button::getTooltip();
+    }
     void setProjectKeyScope(bool value) { projectKeyScope = value; refreshLabel(); }
     Project* getProject() const { return project; }
     void setScaleRoot(int rootNote);

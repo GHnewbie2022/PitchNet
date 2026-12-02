@@ -202,7 +202,10 @@ void itFollowsTheTransport()
     out = playBlocks(engine, 80); // 0.85 s
     for (int i = 0; i < out.getNumSamples(); ++i)
         CHECK(std::abs(out.getSample(0, i)) < 1.0e-6f);
-    // ...and with the voice not heard, the accompaniment alone walks the loop.
+    // ...and with the voice not heard, the accompaniment alone walks the loop
+    // (the walk itself, so with the hard wrap; the crossfade at the wrap is
+    // AudioEngineLoopTests').
+    engine.setLoopCrossfadeSamplesForTests(0);
     engine.setVoiceAudible(false);
     engine.seek(1.0);
     out = playBlocks(engine, 80);
@@ -529,7 +532,10 @@ void everyLayerFollowsTheTransport()
     for (int i = 0; i < out.getNumSamples(); ++i)
         CHECK(std::abs(out.getSample(0, i)) < 1.0e-6f);
 
-    // The short one beside them: there to its end, then not, each time round.
+    // The short one beside them: there to its end, then not, each time round
+    // (the walk itself, so with the hard wrap; the crossfade at the wrap is
+    // AudioEngineLoopTests').
+    engine.setLoopCrossfadeSamplesForTests(0);
     engine.setLayer("short", shortOne, static_cast<int>(kRate));
     engine.setLayerAudible("short", true);
     engine.seek(1.0);

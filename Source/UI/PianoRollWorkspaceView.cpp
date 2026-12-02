@@ -77,6 +77,7 @@ PianoRollWorkspaceView::PianoRollWorkspaceView(PianoRollComponent &piano)
   zoomXSlider.setSliderStyle(juce::Slider::LinearHorizontal);
   zoomXSlider.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
   zoomXSlider.setLookAndFeel(&floatingZoomSliderLookAndFeel);
+  zoomXSlider.setTooltip(TR("tooltip.horizontal_zoom"));
   zoomXSlider.setRange(MIN_PIXELS_PER_SECOND, MAX_PIXELS_PER_SECOND, 0.1);
   // The range is wide now; keep the slider's middle where it was (260 px/s)
   // so the everyday zooms still get most of its travel.
@@ -97,6 +98,7 @@ PianoRollWorkspaceView::PianoRollWorkspaceView(PianoRollComponent &piano)
   zoomYSlider.setSliderStyle(juce::Slider::LinearVertical);
   zoomYSlider.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
   zoomYSlider.setLookAndFeel(&floatingZoomSliderLookAndFeel);
+  zoomYSlider.setTooltip(TR("tooltip.vertical_zoom"));
   zoomYSlider.setRange(MIN_PIXELS_PER_SEMITONE, MAX_PIXELS_PER_SEMITONE, 0.1);
   zoomYSlider.setSkewFactorFromMidPoint(64.0);
   zoomYSlider.setDoubleClickReturnValue(true, 64.0,
@@ -139,6 +141,7 @@ PianoRollWorkspaceView::PianoRollWorkspaceView(PianoRollComponent &piano)
   overviewToggleButton.setImage(juce::ImageFileFormat::loadFrom(
       BinaryData::thumbnail_png, static_cast<size_t>(BinaryData::thumbnail_pngSize)));
   overviewToggleButton.setClickingTogglesState(true);
+  overviewToggleButton.setTooltip(TR("tooltip.overview"));
   overviewToggleButton.setToggleState(overviewVisible,
                                       juce::dontSendNotification);
   overviewToggleButton.onClick = [this]()
@@ -665,4 +668,7 @@ void PianoRollWorkspaceView::refreshLocalisedText()
 {
   autoZoomButton.setTooltip(TR("tooltip.vertical_auto_zoom"));
   blobHeightSlider.setTooltip(TR("tooltip.blob_height"));
+  zoomXSlider.setTooltip(TR("tooltip.horizontal_zoom"));
+  zoomYSlider.setTooltip(TR("tooltip.vertical_zoom"));
+  overviewToggleButton.setTooltip(TR("tooltip.overview"));
 }

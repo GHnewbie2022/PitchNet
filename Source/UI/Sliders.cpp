@@ -118,7 +118,7 @@ void FloatingZoomSliderLookAndFeel::drawLinearSlider(
     const juce::Slider::SliderStyle style,
     juce::Slider &slider)
 {
-  juce::ignoreUnused(minSliderPos, maxSliderPos, slider);
+  juce::ignoreUnused(minSliderPos, maxSliderPos);
 
   const auto bounds = juce::Rectangle<float>(static_cast<float>(x),
                                              static_cast<float>(y),
@@ -126,6 +126,22 @@ void FloatingZoomSliderLookAndFeel::drawLinearSlider(
                                              static_cast<float>(height));
   const auto thumbRadius = 4.5f;
   const auto trackHeight = 2.0f;
+  // Under the pointer (or held), it lights up as the buttons beside it do:
+  // a lighter track, a near-white knob and a soft glow round it.
+  const bool lit = sliderLit(slider);
+  const auto trackColour = juce::Colour(lit ? kLitTrack : kTrack);
+  const auto thumbColour = juce::Colour(lit ? kLitThumb : kThumb);
+  const auto drawThumb = [&](float cx, float cy)
+  {
+    if (lit)
+    {
+      g.setColour(thumbColour.withAlpha(0.22f));
+      g.fillEllipse(cx - thumbRadius - kGlow, cy - thumbRadius - kGlow,
+                    (thumbRadius + kGlow) * 2.0f, (thumbRadius + kGlow) * 2.0f);
+    }
+    g.setColour(thumbColour);
+    g.fillEllipse(cx - thumbRadius, cy - thumbRadius, thumbRadius * 2.0f, thumbRadius * 2.0f);
+  };
 
   if (style == juce::Slider::LinearVertical)
   {
@@ -135,17 +151,13 @@ void FloatingZoomSliderLookAndFeel::drawLinearSlider(
         trackHeight,
         juce::jmax(0.0f, bounds.getHeight()));
 
-    g.setColour(juce::Colour(0xFF494949));
+    g.setColour(trackColour);
     g.fillRoundedRectangle(track, trackHeight * 0.5f);
 
     const auto clampedSliderPos = juce::jlimit(track.getY() + thumbRadius,
                                                track.getBottom() - thumbRadius,
                                                sliderPos);
-    g.setColour(juce::Colour(0xFF9B9B9B));
-    g.fillEllipse(bounds.getCentreX() - thumbRadius,
-                  clampedSliderPos - thumbRadius,
-                  thumbRadius * 2.0f,
-                  thumbRadius * 2.0f);
+    drawThumb(bounds.getCentreX(), clampedSliderPos);
     return;
   }
 
@@ -154,15 +166,11 @@ void FloatingZoomSliderLookAndFeel::drawLinearSlider(
                                            juce::jmax(0.0f, bounds.getWidth()),
                                            trackHeight);
 
-  g.setColour(juce::Colour(0xFF494949));
+  g.setColour(trackColour);
   g.fillRoundedRectangle(track, trackHeight * 0.5f);
 
   const auto clampedSliderPos = juce::jlimit(track.getX() + thumbRadius,
                                              track.getRight() - thumbRadius,
                                              sliderPos);
-  g.setColour(juce::Colour(0xFF9B9B9B));
-  g.fillEllipse(clampedSliderPos - thumbRadius,
-                bounds.getCentreY() - thumbRadius,
-                thumbRadius * 2.0f,
-                thumbRadius * 2.0f);
+  drawThumb(clampedSliderPos, bounds.getCentreY());
 }

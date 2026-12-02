@@ -10,6 +10,7 @@
 #include "../Source/Undo/SynthChoiceAction.h"
 #include "../Source/Utils/FryDetector.h"
 #include "../Source/Utils/PitchCurveProcessor.h"
+#include "../Source/Utils/Localization.h"
 #include "TestAssert.h"
 #include <cmath>
 #include <iostream>
@@ -531,6 +532,96 @@ void theVoicingMarksReadBackSoon()
   CHECK(ms < 500.0); // read the old way: about 50 s
 }
 
+// 2026-12-02 (M1): a note never edited lit the restore menu's Pitch: its
+// analysed curve is saved to 4 decimals and came back up to 5e-5 semitones
+// from the analysis's own, compared exactly. Now the same within 0.1 cent;
+// and the restore button under such a note is dimmed and opens nothing.
+void anUneditedNoteHasNothingToRestore(PianoRollComponent &roll)
+{
+  Project project;
+  fill(project);
+  PitchUndoManager history;
+  roll.setProject(&project);
+  roll.setUndoManager(&history);
+  roll.setTrackViewMode(false);
+  roll.setEditMode(EditMode::Select);
+  roll.setPixelsPerSecond(8.0f * SAMPLE_RATE / HOP_SIZE);
+  roll.setScrollX(0.0);
+  roll.centerOnPitchRange(58.0f, 62.0f);
+  project.deselectAllNotes();
+  Note &note = *noteAt(project, 20);
+
+  // The analysis's curve, and the note's as read back from a file.
+  std::vector<float> analysed(static_cast<size_t>(note.getEndFrame() - note.getStartFrame()));
+  for (size_t i = 0; i < analysed.size(); ++i)
+    analysed[i] = 0.123456789f * std::sin(0.37f * static_cast<float>(i));
+  auto saved = analysed;
+  for (auto &v : saved)
+    v = std::round(v * 10000.0f) / 10000.0f;
+  Note::SourceSpan span;
+  span.first = note.getSrcStartFrame();
+  span.second = note.getSrcEndFrame();
+  span.midi = note.getMidiNote();
+  span.originalDelta = analysed;
+  note.setAnalysisSpans({span});
+  note.setOriginalDeltaPitch(saved);
+  CHECK(note.exactAnalysisSpan() != nullptr);
+  CHECK(!PianoRollComponent::editsOf(note).any());
+  CHECK(!roll.canRestore(note));
+
+  // A real change to the curve, the pitch, or the level: there is something.
+  auto changed = saved;
+  changed[3] += 0.01f;
+  note.setOriginalDeltaPitch(changed);
+  CHECK(PianoRollComponent::editsOf(note).pitch && roll.canRestore(note));
+  note.setOriginalDeltaPitch(saved);
+  note.setPitchOffset(0.5f);
+  CHECK(PianoRollComponent::editsOf(note).pitch);
+  note.setPitchOffset(0.0f);
+  note.setVolumeDb(-3.0f);
+  CHECK(PianoRollComponent::editsOf(note).amplitude && roll.canRestore(note));
+  note.setVolumeDb(0.0f);
+
+  // Saved and opened again: nothing on any note counts as changed.
+  const auto file = juce::File::getSpecialLocation(juce::File::tempDirectory)
+                        .getChildFile("pitchnet_restore_tests.pitchnet");
+  CHECK(ProjectSerializer::saveToFile(project, file));
+  Project reopened;
+  CHECK(ProjectSerializer::loadFromFile(reopened, file));
+  int edited = 0, notes = 0;
+  for (const auto &n : reopened.getNotes())
+    if (!n.isRest())
+    {
+      ++notes;
+      edited += PianoRollComponent::editsOf(n).any() ? 1 : 0;
+    }
+  CHECK(notes == 2 && edited == 0);
+  file.deleteFile();
+
+  // Under the pointer: the button dimmed, its tip says why, a press opens
+  // nothing; edited, it is lit again.
+  Roll at{roll, project};
+  at.hover(note);
+  juce::Button *restore = nullptr;
+  for (auto *child : roll.getChildren())
+    if (auto *button = dynamic_cast<juce::Button *>(child))
+      if (button->getTooltip() == TR("tooltip.nothing_to_restore") ||
+          button->getTooltip() == TR("tooltip.restore_original"))
+        restore = button;
+  CHECK(restore != nullptr);
+  if (restore != nullptr)
+  {
+    CHECK(restore->getAlpha() < 0.5f && restore->getTooltip() == TR("tooltip.nothing_to_restore"));
+    note.setVolumeDb(-3.0f);
+    roll.updateResetAvailability();
+    CHECK(restore->getAlpha() == 1.0f && restore->getTooltip() == TR("tooltip.restore_original"));
+    note.setVolumeDb(0.0f);
+    roll.updateResetAvailability();
+    CHECK(restore->getAlpha() < 0.5f);
+  }
+  roll.setProject(nullptr);
+}
+
 int main()
 {
   juce::ScopedJuceInitialiser_GUI gui;
@@ -546,6 +637,7 @@ int main()
     theMenuAndTheMarksShareAStep(roll);
     aWholeNoteSingsWhatWasRecordedAtOnce(roll);
     theSquaresAreDragged(roll);
+    anUneditedNoteHasNothingToRestore(roll);
   }
   std::printf("KeptRangeTests passed\n");
   return 0;

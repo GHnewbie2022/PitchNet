@@ -264,8 +264,9 @@ struct MacroParameters
     int timelineBeatDenominator = 4;
     double timelineTempoBpm = 120.0;
     TimelineGridDivision timelineGridDivision = TimelineGridDivision::Quarter;
-    bool timelineSnapCycle = false;
-    bool timelineSnapWarp = false;
+    // One Snap for everything placed on the time grid - the loop range and
+    // the warp anchors (the toolbar's Snap, J; the user, 2026-12-02).
+    bool timelineSnap = false;
 };
 
 /**
@@ -474,10 +475,8 @@ public:
     void setTimelineTempoBpm(double bpm);
     TimelineGridDivision getTimelineGridDivision() const { return macroParameters->timelineGridDivision; }
     void setTimelineGridDivision(TimelineGridDivision division);
-    bool getTimelineSnapCycle() const { return macroParameters->timelineSnapCycle; }
-    void setTimelineSnapCycle(bool enabled);
-    bool getTimelineSnapWarp() const { return macroParameters->timelineSnapWarp; }
-    void setTimelineSnapWarp(bool enabled);
+    bool getTimelineSnap() const { return macroParameters->timelineSnap; }
+    void setTimelineSnap(bool enabled);
 
     // Debug recording (DebugJournal.h): shared by copies of the project, so
     // the render worker's copy writes into the one that is saved.

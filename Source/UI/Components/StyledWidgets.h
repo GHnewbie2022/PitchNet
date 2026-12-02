@@ -78,7 +78,7 @@ public:
 
     void drawLinearSlider(juce::Graphics& g, int x, int y, int width, int height,
                           float sliderPos, float, float,
-                          juce::Slider::SliderStyle, juce::Slider&) override
+                          juce::Slider::SliderStyle, juce::Slider& slider) override
     {
         const auto bounds = juce::Rectangle<float>(
             static_cast<float>(x), static_cast<float>(y),
@@ -92,10 +92,22 @@ public:
         const auto thumbX = juce::jlimit(track.getX() + thumbRadius,
                                          track.getRight() - thumbRadius,
                                          sliderPos);
-        g.setColour(juce::Colour(0xFF9B9B9Bu));
+        // A DotFader's dot lights up under the pointer or while dragged.
+        const bool lit = dotLit != nullptr && dotLit(slider);
+        if (lit)
+        {
+            g.setColour(juce::Colour(kLitDot).withAlpha(0.22f));
+            g.fillEllipse(thumbX - thumbRadius - 3.0f, bounds.getCentreY() - thumbRadius - 3.0f,
+                          (thumbRadius + 3.0f) * 2.0f, (thumbRadius + 3.0f) * 2.0f);
+        }
+        g.setColour(juce::Colour(lit ? kLitDot : kDot));
         g.fillEllipse(thumbX - thumbRadius, bounds.getCentreY() - thumbRadius,
                       thumbRadius * 2.0f, thumbRadius * 2.0f);
     }
+
+    static constexpr juce::uint32 kDot = 0xFF9B9B9Bu, kLitDot = 0xFFEDEDEDu;
+    // Set by DotFader (declared below): whether a slider's dot is lit.
+    static inline bool (*dotLit)(const juce::Slider&) = nullptr;
 
     static MacroSliderLookAndFeel& getInstance()
     {
@@ -156,6 +168,96 @@ public:
 private:
     double mixedLow = 0.0, mixedHigh = 0.0;
     bool mixed = false;
+};
+
+/** A level moved by its dot only (the track list's, the user 2026-11-29: a
+ *  press elsewhere on the bar moved the level by mistake; the key page's
+ *  scale level, 2026-12-02): a press off the dot goes to the parent, the
+ *  dot moves by as much as it is dragged and follows the mouse over the
+ *  bar's whole length (2026-11-30: JUCE's 250 px left it just past the
+ *  middle at the left end), no wheel, and the dot lights up under the
+ *  pointer and while dragged (2026-12-02). Cmd+click anywhere still takes
+ *  the slider's way back to its default. */
+class DotFader : public MacroSlider
+{
+public:
+    DotFader()
+    {
+        setScrollWheelEnabled(false);
+        setSliderSnapsToMousePosition(false);
+        MacroSliderLookAndFeel::dotLit = [](const juce::Slider& slider)
+        {
+            const auto* fader = dynamic_cast<const DotFader*>(&slider);
+            return fader != nullptr && fader->isDotLit();
+        };
+    }
+
+    bool onThumb(juce::Point<int> at) const
+    {
+        const float radius = static_cast<float>(
+            getLookAndFeel().getSliderThumbRadius(const_cast<DotFader&>(*this)));
+        return std::abs(static_cast<float>(at.x) - getPositionOfValue(getValue())) <= radius + 2.0f;
+    }
+    bool isDotLit() const { return isEnabled() && (overDot || dragging); }
+
+    void mouseMove(const juce::MouseEvent& e) override
+    {
+        setOverDot(onThumb(e.getPosition()));
+        MacroSlider::mouseMove(e);
+    }
+    void mouseExit(const juce::MouseEvent& e) override
+    {
+        setOverDot(false);
+        MacroSlider::mouseExit(e);
+    }
+    void mouseDown(const juce::MouseEvent& e) override
+    {
+        ignoring = e.mods.isPopupMenu() || !e.mods.isLeftButtonDown()
+                   || (!onThumb(e.getPosition()) && !e.mods.isCommandDown());
+        if (!ignoring)
+        {
+            dragging = true;
+            repaint();
+            MacroSlider::mouseDown(e);
+        }
+        else if (getParentComponent() != nullptr)
+            getParentComponent()->mouseDown(e.getEventRelativeTo(getParentComponent()));
+    }
+    void mouseDrag(const juce::MouseEvent& e) override
+    {
+        if (!ignoring)
+            MacroSlider::mouseDrag(e);
+    }
+    void mouseUp(const juce::MouseEvent& e) override
+    {
+        if (!ignoring)
+            MacroSlider::mouseUp(e);
+        ignoring = false;
+        dragging = false;
+        setOverDot(onThumb(e.getPosition()) && getLocalBounds().contains(e.getPosition()));
+        repaint();
+    }
+    void mouseDoubleClick(const juce::MouseEvent& e) override
+    {
+        if (!ignoring && !e.mods.isPopupMenu())
+            MacroSlider::mouseDoubleClick(e);
+    }
+    void resized() override
+    {
+        MacroSlider::resized();
+        const int length = getLookAndFeel().getSliderLayout(*this).sliderBounds.getWidth();
+        setMouseDragSensitivity(juce::jmax(1, length));
+    }
+
+private:
+    void setOverDot(bool over)
+    {
+        if (over == overDot)
+            return;
+        overDot = over;
+        repaint();
+    }
+    bool ignoring = false, overDot = false, dragging = false;
 };
 
 /**

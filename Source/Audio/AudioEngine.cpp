@@ -4,6 +4,8 @@
 #include "SourceAudio.h"
 #include "Mixdown.h"
 #include "BufferHashes.h"
+#include <array>
+#include <cmath>
 #include <tuple>
 #include <algorithm>
 #include <cstring>
@@ -226,7 +228,28 @@ void AudioEngine::getNextAudioBlock(
                               : 1.0;
   int64_t waveformLength = activeWaveform.getNumSamples();
 
-  bool loopActive = auditioning || loopEnabled.load();
+  // The position, to the message thread (at most one call waiting).
+  const auto postPosition = [this]() {
+    if (auto cb = std::atomic_load(&positionCallback)) {
+      auto state = positionUpdateState;
+      state->latestSeconds.store(static_cast<double>(currentPosition.load()) /
+                                 waveformSampleRate);
+      if (!state->callbackPending.exchange(true)) {
+        juce::MessageManager::callAsync([cb, state]() {
+          state->callbackPending.store(false);
+          (*cb)(state->latestSeconds.load());
+        });
+      }
+    }
+  };
+
+  // A stretch played once (playRangeOnce): the voice alone, to its end.
+  const bool ranged = !auditioning && rangeActive.load();
+  const int64_t playEnd =
+      ranged ? juce::jlimit<int64_t>(0, waveformLength, rangeEndSample.load())
+             : waveformLength;
+
+  bool loopActive = !ranged && (auditioning || loopEnabled.load());
   int64_t loopStart = auditioning ? 0 : loopStartSample.load();
   int64_t loopEnd = auditioning ? waveformLength : loopEndSample.load();
 
@@ -237,12 +260,19 @@ void AudioEngine::getNextAudioBlock(
       loopActive = false;
   }
 
-  if (!loopActive && pos >= waveformLength) {
+  if (!loopActive && pos >= playEnd) {
     bufferToFill.clearActiveBufferRegion();
     playing = false;
     overlayActive.store(false);
-    currentPosition.store(0);
     interpolator.reset();
+    if (ranged) {
+      // Stopped on its end; the window sees the end and finishes there.
+      rangeActive.store(false);
+      currentPosition.store(playEnd);
+      postPosition();
+      return;
+    }
+    currentPosition.store(0);
 
     // Schedule callback on message thread
     if (auto cb = std::atomic_load(&finishCallback))
@@ -250,7 +280,21 @@ void AudioEngine::getNextAudioBlock(
     return;
   }
 
+  // Where the loop wrapped in this block: the output sample that is the
+  // loop's start again, and where the transport would have read next.
+  struct Wrap {
+    int offset;
+    int64_t tailAt;
+  };
+  std::array<Wrap, 8> wraps{};
+  int wrapCount = 0;
+  const auto wrapped = [&wraps, &wrapCount](int offset, int64_t tailAt) {
+    if (wrapCount < static_cast<int>(wraps.size()))
+      wraps[static_cast<size_t>(wrapCount++)] = {offset, tailAt};
+  };
+
   if (loopActive && pos >= loopEnd) {
+    wrapped(0, pos);
     pos = loopStart;
     interpolator.reset();
   }
@@ -270,11 +314,12 @@ void AudioEngine::getNextAudioBlock(
   int writeOffset = 0;
 
   while (samplesRemaining > 0) {
-    int64_t segmentEnd = loopActive ? loopEnd : waveformLength;
+    int64_t segmentEnd = loopActive ? loopEnd : playEnd;
     int64_t inputAvailable = segmentEnd - pos;
 
     if (inputAvailable <= 0) {
       if (loopActive) {
+        wrapped(writeOffset, pos);
         pos = loopStart;
         interpolator.reset();
         continue;
@@ -285,6 +330,7 @@ void AudioEngine::getNextAudioBlock(
     int maxOutput = static_cast<int>(inputAvailable / activePlaybackRatio);
     if (maxOutput <= 0) {
       if (loopActive) {
+        wrapped(writeOffset, pos);
         pos = loopStart;
         interpolator.reset();
         continue;
@@ -315,6 +361,7 @@ void AudioEngine::getNextAudioBlock(
     writeOffset += outCount;
 
     if (loopActive && pos >= loopEnd) {
+      wrapped(writeOffset, pos);
       pos = loopStart;
       interpolator.reset();
     }
@@ -345,14 +392,35 @@ void AudioEngine::getNextAudioBlock(
 
   // Apply volume gain (lock-free read): the project's volume, and the
   // voice's own level beside the accompaniment (silent when not heard).
-  float gain = volumeGain.load() * (voiceAudible.load() ? voiceGain.load() : 0.0f);
+  // A stretch played once is the voice alone, heard even when muted.
+  float gain = volumeGain.load() *
+               (ranged || voiceAudible.load() ? voiceGain.load() : 0.0f);
   if (std::abs(gain - 1.0f) > 0.0001f) // Only apply if not unity gain
     outputBuffer->applyGain(startSample, numOutputSamples, gain);
+
+  // A stretch played once: faded in from its start and out to its end.
+  if (ranged) {
+    const double rangeStart = static_cast<double>(rangeStartSample.load());
+    const double fade = std::max(
+        1.0, std::min(kRangeFadeSeconds * waveformSampleRate,
+                      (static_cast<double>(playEnd) - rangeStart) / 4.0));
+    const int written = numOutputSamples - samplesRemaining;
+    for (int i = 0; i < written; ++i) {
+      const double at = static_cast<double>(blockStart) + i * activePlaybackRatio + 0.5;
+      const double edge = std::min(at - rangeStart, static_cast<double>(playEnd) - at);
+      if (edge >= fade)
+        continue;
+      const float t = static_cast<float>(juce::jlimit(0.0, 1.0, edge / fade));
+      const float weight = t * t * (3.0f - 2.0f * t);
+      for (int ch = 0; ch < outputBuffer->getNumChannels(); ++ch)
+        outputBuffer->getWritePointer(ch, startSample)[i] *= weight;
+    }
+  }
 
   // The layers, each read at the places the block just read the project's
   // audio at (the same walk through a loop). Only sample for sample: in the
   // moment after a device rate change they are not on one grid.
-  if (unity)
+  if (unity && !ranged)
     for (const auto &layer : layers) {
       const auto &audio = layer->audio;
       const float level = layer->gain.load();
@@ -387,6 +455,59 @@ void AudioEngine::getNextAudioBlock(
       }
     }
 
+  // The loop's wrap, crossfaded (equal power): from each wrap on, what the
+  // transport would have put out after the loop's end - the voice and the
+  // layers as heard - fades out while the loop's start fades in. A crossfade
+  // that runs past the block is carried into the next one.
+  if (loopFadeCancel.exchange(false))
+    loopFadeLength = loopFadeDone = 0;
+  if (!auditioning && unity && loopActive) {
+    const int asked = loopCrossfadeOverride.load();
+    const int64_t wanted =
+        asked >= 0 ? asked
+                   : static_cast<int64_t>(std::lround(kLoopCrossfadeSeconds * waveformSampleRate));
+    const int length = static_cast<int>(std::min<int64_t>(wanted, (loopEnd - loopStart) / 2));
+    const auto heardAt = [&](int64_t at, int ch) {
+      float value = 0.0f;
+      if (at >= 0 && at < waveformLength)
+        value = activeWaveform.getSample(std::min(ch, sourceChannels - 1),
+                                         static_cast<int>(at)) * gain;
+      for (const auto &layer : layers) {
+        const auto &audio = layer->audio;
+        const float level = layer->gain.load();
+        if (!layer->audible.load() || layer->rate != activeSampleRate || !(level > 0.0f) ||
+            at < 0 || at >= audio.getNumSamples())
+          continue;
+        value += audio.getSample(std::min(ch, audio.getNumChannels() - 1),
+                                 static_cast<int>(at)) * level;
+      }
+      return value;
+    };
+    const auto fadeOver = [&](int from, int to) {
+      for (int i = from; i < to && loopFadeDone < loopFadeLength; ++i, ++loopFadeDone) {
+        const float t = (static_cast<float>(loopFadeDone) + 0.5f) / static_cast<float>(loopFadeLength);
+        const float in = std::sin(t * juce::MathConstants<float>::halfPi);
+        const float out = std::cos(t * juce::MathConstants<float>::halfPi);
+        for (int ch = 0; ch < outputBuffer->getNumChannels(); ++ch) {
+          float *o = outputBuffer->getWritePointer(ch, startSample);
+          o[i] = o[i] * in + heardAt(loopFadeTailAt + loopFadeDone, ch) * out;
+        }
+      }
+    };
+    const int written = numOutputSamples - samplesRemaining;
+    int from = 0;
+    for (int w = 0; w < wrapCount; ++w) {
+      fadeOver(from, wraps[static_cast<size_t>(w)].offset);
+      from = wraps[static_cast<size_t>(w)].offset;
+      loopFadeLength = std::max(0, length);
+      loopFadeDone = 0;
+      loopFadeTailAt = wraps[static_cast<size_t>(w)].tailAt;
+    }
+    fadeOver(from, written);
+  } else {
+    loopFadeLength = loopFadeDone = 0;
+  }
+
   // The sound laid over once (the scale a key is confirmed with): from where
   // it had got to, whatever the transport did.
   if (overlayActive.load()) {
@@ -414,28 +535,21 @@ void AudioEngine::getNextAudioBlock(
   if (!loopActive && samplesRemaining > 0) {
     playing = false;
     overlayActive.store(false);
-    currentPosition.store(0);
     interpolator.reset();
-    if (auto cb = std::atomic_load(&finishCallback))
-      juce::MessageManager::callAsync([cb]() { (*cb)(); });
+    if (ranged) {
+      // Stopped on its end; the window sees the end and finishes there.
+      rangeActive.store(false);
+      currentPosition.store(playEnd);
+    } else {
+      currentPosition.store(0);
+      if (auto cb = std::atomic_load(&finishCallback))
+        juce::MessageManager::callAsync([cb]() { (*cb)(); });
+    }
   }
 
-  // Update position callback
+  // Update position callback (at most one waiting on the message thread)
   if (!auditioning)
-    if (auto cb = std::atomic_load(&positionCallback)) {
-    auto state = positionUpdateState;
-    state->latestSeconds.store(static_cast<double>(currentPosition.load()) /
-                               waveformSampleRate);
-
-    // Schedule at most one pending callback to avoid flooding the message
-    // thread
-    if (!state->callbackPending.exchange(true)) {
-      juce::MessageManager::callAsync([cb, state]() {
-        state->callbackPending.store(false);
-        (*cb)(state->latestSeconds.load());
-      });
-    }
-    }
+    postPosition();
 }
 
 void AudioEngine::changeListenerCallback(juce::ChangeBroadcaster *source) {}
@@ -765,16 +879,45 @@ void AudioEngine::play() {
     return;
   }
 
+  rangeActive.store(false);
+  playing = true;
+}
+
+void AudioEngine::playRangeOnce(double startSeconds, double endSeconds) {
+  if (currentWaveform.getNumSamples() == 0 || !(endSeconds > startSeconds))
+    return;
+  {
+    const juce::SpinLock::ScopedLockType lock(waveformLock);
+    const int64_t length = currentWaveform.getNumSamples();
+    const int64_t start = juce::jlimit<int64_t>(
+        0, length, static_cast<int64_t>(startSeconds * waveformSampleRate));
+    const int64_t end = juce::jlimit<int64_t>(
+        start, length, static_cast<int64_t>(std::ceil(endSeconds * waveformSampleRate)));
+    if (end <= start)
+      return;
+    rangeStartSample.store(start);
+    rangeEndSample.store(end);
+    currentPosition.store(start);
+    interpolator.reset();
+    fractionalPosition = 0.0;
+    overlayActive.store(false);
+    rangeActive.store(true);
+  }
+  loopFadeCancel.store(true);
   playing = true;
 }
 
 void AudioEngine::pause() {
   playing = false;
+  rangeActive.store(false);
+  loopFadeCancel.store(true);
   overlayActive.store(false); // not carried on when the transport plays again
 }
 
 void AudioEngine::stop() {
   playing = false;
+  rangeActive.store(false);
+  loopFadeCancel.store(true);
 
   const juce::SpinLock::ScopedLockType lock(waveformLock);
   overlayActive.store(false); // what was laid over the transport goes with it
@@ -791,6 +934,8 @@ void AudioEngine::seek(double timeSeconds) {
   currentPosition.store(newPos);
   interpolator.reset();
   fractionalPosition = 0.0;
+  rangeActive.store(false);
+  loopFadeCancel.store(true);
 }
 
 void AudioEngine::setLoopRange(double startSeconds, double endSeconds) {

@@ -15,6 +15,7 @@ SettingsOverlay::SettingsOverlay(SettingsManager *settingsManager,
   settingsComponent =
       std::make_unique<SettingsComponent>(settingsManager, audioDeviceManager);
   addAndMakeVisible(settingsComponent.get());
+  naturalSize = {settingsComponent->getWidth(), settingsComponent->getHeight()};
 
   closeButton.setColour(juce::TextButton::buttonColourId,
                         APP_COLOR_SURFACE);
@@ -44,15 +45,25 @@ void SettingsOverlay::resized() {
   auto bounds = getLocalBounds();
 
   if (settingsComponent != nullptr) {
-    const int preferredWidth = settingsComponent->getWidth();
-    const int preferredHeight = settingsComponent->getHeight();
-    const int maxWidth = juce::jmax(420, bounds.getWidth() - 80);
-    const int maxHeight = juce::jmax(320, bounds.getHeight() - 80);
-    const int contentWidth = juce::jmin(preferredWidth, maxWidth);
-    const int contentHeight = juce::jmin(preferredHeight, maxHeight);
-    contentBounds = juce::Rectangle<int>(0, 0, contentWidth, contentHeight)
-                        .withCentre(bounds.getCentre());
-    settingsComponent->setBounds(contentBounds);
+    // Laid out as in a window of at least kLayoutWindow (the smallest window
+    // until 2026-12-02), then the whole page made smaller in a smaller
+    // window (down to half the screen) instead of cut off.
+    const int layoutWidth = juce::jmax(bounds.getWidth(), kLayoutWindow.x);
+    const int layoutHeight = juce::jmax(bounds.getHeight(), kLayoutWindow.y);
+    const float scale = juce::jmin(1.0f,
+                                   static_cast<float>(bounds.getWidth()) / static_cast<float>(layoutWidth),
+                                   static_cast<float>(bounds.getHeight()) / static_cast<float>(layoutHeight));
+    const int maxWidth = juce::jmax(420, layoutWidth - 80);
+    const int maxHeight = juce::jmax(320, layoutHeight - 80);
+    const int contentWidth = juce::jmin(naturalSize.x, maxWidth);
+    const int contentHeight = juce::jmin(naturalSize.y, maxHeight);
+    settingsComponent->setBounds(0, 0, contentWidth, contentHeight);
+    contentBounds = juce::Rectangle<float>(static_cast<float>(contentWidth) * scale,
+                                           static_cast<float>(contentHeight) * scale)
+                        .withCentre(bounds.getCentre().toFloat())
+                        .toNearestInt();
+    settingsComponent->setTransform(juce::AffineTransform::scale(scale).translated(
+        static_cast<float>(contentBounds.getX()), static_cast<float>(contentBounds.getY())));
 
     const int buttonSize = 24;
     closeButton.setBounds(contentBounds.getRight() - buttonSize - 10,

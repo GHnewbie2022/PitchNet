@@ -143,7 +143,9 @@ void theTwoFiles()
   CHECK(sessionsave::target(session, one(session, project), false, folder.getChildFile("My Song.pitchnet")).sessionFile ==
         sessionFile);
   const auto where = sessionsave::target(session, one(session, project), false, sessionFile);
-  CHECK(where.sessionFile == sessionFile && trackFileOf(where) == folder.getChildFile("My Song.pitchnet"));
+  // "<session> - <track>", with one lead too (the user, 2026-11-27 and
+  // 2026-12-02); this lead has no name: "Track".
+  CHECK(where.sessionFile == sessionFile && trackFileOf(where) == folder.getChildFile("My Song - Track.pitchnet"));
   CHECK(!sessionsave::wouldOverwriteAnotherTrackFile(where, one(session, project)));
 
   CHECK(save(session, project, false, sessionFile));
@@ -153,7 +155,7 @@ void theTwoFiles()
 
   // The session file links the track file beside it; the track file keeps no mix.
   const auto saved = juce::JSON::parse(sessionFile.loadFileAsString());
-  CHECK(saved.getProperty("tracks", juce::var())[0].getProperty("path", "").toString() == "My Song.pitchnet");
+  CHECK(saved.getProperty("tracks", juce::var())[0].getProperty("path", "").toString() == "My Song - Track.pitchnet");
   CHECK(saved.getProperty("tracks", juce::var())[1].getProperty("path", "").toString() == "audio/band.wav");
   const auto track = juce::JSON::parse(trackFileOf(where).loadFileAsString());
   CHECK(!track.hasProperty("backing") && !track.hasProperty("vocalGainDb"));
@@ -187,7 +189,7 @@ void theTwoFiles()
   other.getParentDirectory().createDirectory();
   CHECK(sessionsave::needsName(session, one(session, project), true));
   const auto anew = sessionsave::target(session, one(session, project), true, other);
-  CHECK(anew.sessionFile == other && trackFileOf(anew) == folder.getChildFile("later/My Song v2.pitchnet"));
+  CHECK(anew.sessionFile == other && trackFileOf(anew) == folder.getChildFile("later/My Song v2 - Track.pitchnet"));
   CHECK(save(session, project, true, other));
   CHECK(session.getFile() == other && project.getProjectFilePath() == trackFileOf(anew));
   CHECK(sessionFile.loadFileAsString() == oldSession && trackFileOf(where).loadFileAsString() == oldTrack);
@@ -222,11 +224,25 @@ void whereTheTrackFileGoes()
   CHECK(!sessionsave::wouldOverwriteAnotherTrackFile(where, one(session, project))); // its own file
   CHECK(save(session, project, false, named));
 
-  // Saved as another, under the name of a track file that is already there.
-  folder.getChildFile("taken.pitchnet").replaceWithText("someone else's");
+  // Saved as another where a file of that name is already there: the track
+  // file is numbered past it, never written over it.
+  folder.getChildFile("taken - Track.pitchnet").replaceWithText("someone else's");
   const auto taken = sessionsave::target(session, one(session, project), true, folder.getChildFile("taken"));
-  CHECK(trackFileOf(taken) == folder.getChildFile("taken.pitchnet"));
-  CHECK(sessionsave::wouldOverwriteAnotherTrackFile(taken, one(session, project)));
+  CHECK(trackFileOf(taken) == folder.getChildFile("taken - Track 2.pitchnet"));
+  CHECK(!sessionsave::wouldOverwriteAnotherTrackFile(taken, one(session, project)));
+
+  // As the user's: one lead called Lead and an accompaniment, saved as
+  // 晚餐歌 - the track file is 晚餐歌 - Lead.pitchnet.
+  {
+    Project lead;
+    fill(lead);
+    auto song = oneVoice();
+    song.firstEditable()->name = "Lead";
+    song.setInstrumental(song.addTrack(Kind::reference, folder.getChildFile("band.wav")));
+    const auto sessionNamed = folder.getChildFile(juce::String::fromUTF8("晚餐歌.") + SessionSerializer::extension());
+    const auto target = sessionsave::target(song, one(song, lead), false, sessionNamed);
+    CHECK(trackFileOf(target) == folder.getChildFile(juce::String::fromUTF8("晚餐歌 - Lead.pitchnet")));
+  }
   const auto free = sessionsave::target(session, one(session, project), true, folder.getChildFile("free"));
   CHECK(!sessionsave::wouldOverwriteAnotherTrackFile(free, one(session, project)));
 

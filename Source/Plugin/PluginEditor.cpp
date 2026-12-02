@@ -250,10 +250,10 @@ PitchNetAudioProcessorEditor::PitchNetAudioProcessorEditor(
 
   setupCallbacks();
 
+  // The editor's own last size; never a project's remembered window (a
+  // track file saved by the standalone remembers the standalone's): the
+  // host decides the editor's size (WindowSizing::rememberedSizeToApply).
   auto size = audioProcessor.getLastEditorSize();
-  if (auto *project = mainView->getProject();
-      project && project->uiWidth > 0 && project->uiHeight > 0)
-    size = {project->uiWidth, project->uiHeight};
   if (size.x <= 0 || size.y <= 0)
     size = getDefaultMainViewSize(this);
   setSize(size.x, size.y);

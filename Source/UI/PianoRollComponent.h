@@ -118,6 +118,28 @@ public:
   // Cursor
   void setCursorTime(double time);
   void setPlaybackActive(bool active);
+  // What has been changed on a note, as the restore menu offers it (the
+  // separation of a split needs the roll's splitter and is asked apart).
+  struct NoteEdits
+  {
+    bool pitch = false, formant = false, amplitude = false;
+    bool any() const { return pitch || formant || amplitude; }
+  };
+  static NoteEdits editsOf(const Note& note);
+  // Which pitch fields differ from the analysis's (a diagnostic).
+  static juce::StringArray pitchEditFields(const Note& note);
+  // A note's audition (the headphones on a hovered note): the note alone, from
+  // start to end. Not while the song plays: it never takes over playback, so
+  // the headphones are dimmed then and do nothing (2026-12-02, the user's
+  // choice: the plugin would have to stop and restart Cubase).
+  void triggerPreviewForNote(Note &note);
+  bool canAuditionNow() const { return !playbackActive; }
+  // The restore button under a hovered note: dimmed, and its menu not
+  // opened, when nothing on the note (or the selection it stands for) has
+  // been changed (the user, 2026-12-02). Updated when the hovered note
+  // changes and after an edit or an undo (the window calls it).
+  bool canRestore(Note &note) const;
+  void updateResetAvailability();
   // Where playback starts (MainComponent::setPlayhead). Drawn as a marker on
   // the ruler once set; reset to 0 when another project is shown.
   void setPlayheadTime(double time);
@@ -212,6 +234,12 @@ public:
   std::function<void()> onLaneClipSelectionChanged; // the Edit menu's item follows
   /** P: the locators at the selected clip's two ends; false with none selected. */
   bool locatorsToLaneClip();
+  /** P: the locators at the selected clip's two ends, else at the selected
+      notes' (the first one's start to the last one's end); the cycle as it
+      was; false with nothing selected. A click among the notes deselects the
+      clip, so the last thing clicked is the one P takes. */
+  bool locatorsToSelection();
+  bool hasSelectionForLocators() const;
   juce::Rectangle<int> laneClipBounds() const; // empty with none
   std::function<void()> onLockChanged;
 
@@ -236,8 +264,12 @@ public:
   void setTimelineBeatSignature(int numerator, int denominator);
   void setTimelineTempoBpm(double bpm);
   void setTimelineGridDivision(TimelineGridDivision division);
-  void setTimelineSnapCycle(bool enabled);
-  void setTimelineSnapWarp(bool enabled);
+  // Snap (the toolbar's magnet, J): everything placed on the time grid - the
+  // loop range and the warp anchors - snaps to it, as one switch (Cubase's).
+  void setTimelineSnap(bool enabled);
+  bool isTimelineSnapOn() const { return timelineSnap; }
+  void toggleTimelineSnap() { setTimelineSnap(!timelineSnap); }
+  std::function<void(bool)> onTimelineSnapChanged;
 
   // Enable/disable cycle (loop) range editing on the timeline strip.
   // Turned off in non-ARA plugin mode, where the host transport is not ours
@@ -487,7 +519,7 @@ private:
   juce::Rectangle<int> getLockButtonLocalBounds(const Note &note) const;
   juce::Rectangle<int> getResetButtonLocalBounds(const Note &note) const;
   void updatePreviewButtonBounds();
-  void triggerPreviewForNote(Note &note);
+  void updatePreviewAvailability();
   std::vector<Note *> getResetTargetNotes(Note &note) const;
   // Recuts the note (and the selected notes) the way the analysis cut them.
   std::unique_ptr<UndoableAction> createRestoreSeparationAction(Note &note);
@@ -691,8 +723,7 @@ private:
   int &timelineBeatDenominator = viewState.timelineBeatDenominator;
   double &timelineTempoBpm = viewState.timelineTempoBpm;
   TimelineGridDivision &timelineGridDivision = viewState.timelineGridDivision;
-  bool &timelineSnapCycle = viewState.timelineSnapCycle;
-  bool &timelineSnapWarp = viewState.timelineSnapWarp;
+  bool &timelineSnap = viewState.timelineSnap;
   bool &cycleEditEnabled = viewState.cycleEditEnabled;
   ScaleMode &selectedScaleMode = viewState.selectedScaleMode;
   int &selectedScaleRootNote = viewState.selectedScaleRootNote;

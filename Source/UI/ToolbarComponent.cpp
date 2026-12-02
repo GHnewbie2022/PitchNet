@@ -6,6 +6,21 @@
 #include "../Utils/UI/TimecodeFont.h"
 #include "BinaryData.h"
 #include "Components/WarpToolIcon.h"
+#include "Components/SnapIcon.h"
+#include "Components/MoreIcon.h"
+#include "Components/PitchPopupMenu.h"
+
+namespace
+{
+// The edit tools' group: four tools, then Snap after a wider gap (it is a
+// switch, not a tool).
+constexpr int kEditToolSlot = 22;
+constexpr int kEditToolGap = 6;
+constexpr int kSnapGap = 14;
+constexpr int kEditToolPad = 15;
+constexpr int kEditToolGroupWidth =
+    kEditToolSlot * 5 + kEditToolGap * 3 + kSnapGap + kEditToolPad * 2;
+} // namespace
 
 
 ToolbarComponent::ToolbarComponent()
@@ -27,6 +42,8 @@ ToolbarComponent::ToolbarComponent()
     splitModeButton.setImage(loadImage(BinaryData::split_png, BinaryData::split_pngSize));
     pitchShaperModeButton.setImage(loadImage(BinaryData::drawing_png, BinaryData::drawing_pngSize));
     warpModeButton.setImage(warpToolIcon::makeToolbarSprite());
+    snapButton.setImage(snapIcon::makeToolbarSprite());
+    moreButton.setImage(moreIcon::makeToolbarSprite());
     logoImage = loadImage(BinaryData::logo_png, BinaryData::logo_pngSize);
 
     followButton.setImage(loadImage(BinaryData::scroll_png, BinaryData::scroll_pngSize));
@@ -44,6 +61,7 @@ ToolbarComponent::ToolbarComponent()
     addAndMakeVisible(splitModeButton);
     addAndMakeVisible(pitchShaperModeButton);
     addAndMakeVisible(warpModeButton);
+    addAndMakeVisible(snapButton);
     addAndMakeVisible(followButton);
     addAndMakeVisible(scaleSelectionButton);
     addChildComponent(noteColourButton);
@@ -56,6 +74,7 @@ ToolbarComponent::ToolbarComponent()
     addAndMakeVisible(auditionButton);
     addAndMakeVisible(undoButton);
     addAndMakeVisible(redoButton);
+    addChildComponent(moreButton); // a narrow window's (resized)
     addAndMakeVisible(parametersButton);
     addChildComponent(leftPanelButton); // shown only in ARA mode
     addChildComponent(trackViewButton); // shown only in ARA mode
@@ -68,11 +87,16 @@ ToolbarComponent::ToolbarComponent()
     splitModeButton.addListener(this);
     pitchShaperModeButton.addListener(this);
     warpModeButton.addListener(this);
+    snapButton.addListener(this);
     followButton.addListener(this);
     quantizeButton.addListener(this);
     auditionButton.addListener(this);
     undoButton.addListener(this);
     redoButton.addListener(this);
+    moreButton.onClick = [this]
+    {
+        moreMenu().showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&moreButton));
+    };
     parametersButton.addListener(this);
     leftPanelButton.addListener(this);
     trackViewButton.addListener(this);
@@ -258,9 +282,118 @@ juce::Rectangle<int> ToolbarComponent::getLogoBounds() const
     if (!logoImage.isValid())
         return {};
 
-    const int logoW = (logoImage.getWidth() + 1) / 2;
+    const int logoW = logoWidth();
     const int logoH = (logoImage.getHeight() + 1) / 2;
     return {17, (getHeight() - logoH) / 2, logoW, logoH};
+}
+
+int ToolbarComponent::logoWidth() const
+{
+    if (!logoImage.isValid())
+        return 0;
+    return ((compactLogo ? kLogoMarkPixels : logoImage.getWidth()) + 1) / 2;
+}
+
+// Where the left side ends: the logo, the left panel's button, the
+// transport (as resized() lays them out).
+int ToolbarComponent::leftSideRight() const
+{
+    constexpr int transportSlotSize = 30, transportPad = 9, transportSlotStride = 28;
+    const int numTransport = recordButton.isVisible() ? 5 : 4;
+    const int transportW = transportSlotSize + (numTransport - 1) * transportSlotStride + transportPad * 2 + 6;
+    const int leftGroupW = leftPanelAvailable ? (transportSlotSize + transportPad * 2 + 6 - 15) + 6 : 0;
+    return 17 + logoWidth() + 19 + leftGroupW + transportW;
+}
+
+int ToolbarComponent::minimumWidth() const
+{
+    // The narrowest stage: the logo's mark, the note colour's dot, the tools
+    // between the sides. What is right of the tools keeps its distance from
+    // the toolbar's right edge whatever the width.
+    constexpr int toolsWidth = kEditToolGroupWidth;
+    const int markLeftEnd = 17 + (logoImage.isValid() ? (kLogoMarkPixels + 1) / 2 : 0)
+                            + (leftSideRight() - 17 - logoWidth());
+    // The last stage: no note colour, the key narrowed, the buttons folded.
+    const int keyFromRight = getWidth() - layOutRightSide(true, true).key.getX();
+    return markLeftEnd + kToolsGap + toolsWidth + kToolsGap + keyFromRight;
+}
+
+ToolbarComponent::RightSide ToolbarComponent::layOutRightSide(bool folded, bool compactKey) const
+{
+    // As resized() measures the toolbar.
+    const auto bounds = getLocalBounds().reduced(12, 0);
+    const int contentH = bounds.getHeight() - 2;
+    const int capsuleH = contentH - 10;
+    const int capsuleY = 1 + (contentH - capsuleH) / 2;
+    constexpr int size = 30; // a button's
+    const int y = capsuleY + (capsuleH - size) / 2;
+    const auto slot = [&](juce::Rectangle<int>& section, int shift)
+    {
+        const auto area = section.removeFromRight(size + 2);
+        return juce::Rectangle<int>(area.getRight() - size - shift, y, size, size);
+    };
+
+    RightSide side;
+    auto section = bounds.withLeft(bounds.getRight() - 250);
+    // The side panel's button, rightmost.
+    const auto parametersArea = section.removeFromRight(size + 6);
+    side.parameters = {parametersArea.getRight() - size, y, size, size};
+    // Everything left of it sits 5 px further right.
+    section.setRight(section.getRight() + 5);
+    // Clip / Track (ARA only), next to it.
+    if (trackViewAvailable)
+        side.trackView = slot(section, 0);
+    int keyRight = 0;
+    if (folded)
+    {
+        side.more = slot(section, 4);
+        keyRight = side.more.getX();
+    }
+    else
+    {
+        side.redo = slot(section, 0);
+        side.undo = slot(section, 0);
+        side.audition = slot(section, 4);
+        side.quantize = slot(section, 8);
+        keyRight = side.quantize.getX();
+    }
+    const int preferred = scaleSelectionButton.getPreferredWidth();
+    const int keyWidth = compactKey ? std::min(preferred, kCompactKeyWidth) : preferred;
+    constexpr int keyGap = 11;
+    side.key = {keyRight - keyGap - keyWidth, capsuleY + (capsuleH - 26) / 2, keyWidth, 26};
+    return side;
+}
+
+juce::PopupMenu ToolbarComponent::moreMenu()
+{
+    // The folded buttons, in their order on the toolbar; each does what its
+    // button does.
+    juce::PopupMenu menu;
+    menu.setLookAndFeel(&pitchPopupMenu::getLookAndFeel());
+    juce::PopupMenu::Item quantize(TR("tooltip.quantize_macro"));
+    quantize.setEnabled(quantizeButton.isEnabled());
+    quantize.setAction([this] { if (onCorrectPitchCenter) onCorrectPitchCenter(); });
+    menu.addItem(quantize);
+    juce::PopupMenu::Item audition(TR("tooltip.live_audition"));
+    audition.setTicked(auditionButton.getToggleState());
+    audition.setAction([this]
+    {
+        const bool on = !auditionButton.getToggleState();
+        auditionButton.setToggleState(on, juce::dontSendNotification);
+        if (onToggleAudition)
+            onToggleAudition(on);
+    });
+    menu.addItem(audition);
+    menu.addSeparator();
+    juce::PopupMenu::Item undo(undoButton.getTooltip());
+    undo.setEnabled(undoButton.isEnabled());
+    undo.setAction([this] { if (onUndo) onUndo(); });
+    menu.addItem(undo);
+    juce::PopupMenu::Item redo(redoButton.getTooltip());
+    redo.setEnabled(redoButton.isEnabled());
+    redo.setAction([this] { if (onRedo) onRedo(); });
+    menu.addItem(redo);
+    return menu;
 }
 
 juce::String ToolbarComponent::getTooltip()
@@ -293,7 +426,7 @@ void ToolbarComponent::paint(juce::Graphics &g)
         const auto logo = getLogoBounds();
         g.drawImage(logoImage, logo.getX(), logo.getY(),
                     logo.getWidth(), logo.getHeight(),
-                    0, 0, logoImage.getWidth(), logoImage.getHeight());
+                    0, 0, compactLogo ? kLogoMarkPixels : logoImage.getWidth(), logoImage.getHeight());
     }
 
     // Left-panel group background
@@ -325,83 +458,75 @@ void ToolbarComponent::resized()
     const auto fullToolbarBounds = bounds;
     const int contentH = bounds.getHeight() - 2; // leave 1px top/bottom margin + 1px for separator
     const int yOffset = 1;
-    const int capsuleH = contentH - 10; // capsule inner height with vertical padding
-    const int capsuleY = yOffset + (contentH - capsuleH) / 2;
 
-    // =========================================================================
-    // RIGHT SIDE — Parameters button
-    // =========================================================================
-    const int rightButtonSize = 30;
-    auto rightSection = bounds.removeFromRight(250);
-
-    // Parameters button — rightmost
-    auto paramBtnArea = rightSection.removeFromRight(rightButtonSize + 6);
-    parametersButton.setBounds(
-        paramBtnArea.getRight() - rightButtonSize,
-        capsuleY + (capsuleH - rightButtonSize) / 2,
-        rightButtonSize, rightButtonSize);
-
-    // Everything left of the side-panel button sits 5px further right: the
-    // buttons below are laid out from this edge, and the scale selector
-    // follows the quantize button.
-    rightSection.setRight(rightSection.getRight() + 5);
-
-    // Clip / Track toggle, next to the side-panel button (ARA only). Takes no
-    // space when hidden, so the other modes' layout is unchanged.
-    if (trackViewAvailable)
+    // The right side (the panel's button, the key, the buttons between) is
+    // laid out at each stage of folding below.
+    const auto applyRightSide = [this](bool folded, bool compactKey)
     {
-        auto trackViewBtnArea = rightSection.removeFromRight(rightButtonSize + 2);
-        trackViewButton.setBounds(trackViewBtnArea.getRight() - rightButtonSize,
-                                  capsuleY + (capsuleH - rightButtonSize) / 2,
-                                  rightButtonSize, rightButtonSize);
-    }
-
-    auto redoBtnArea = rightSection.removeFromRight(rightButtonSize + 2);
-    redoButton.setBounds(redoBtnArea.getRight() - rightButtonSize,
-                         capsuleY + (capsuleH - rightButtonSize) / 2,
-                         rightButtonSize, rightButtonSize);
-
-    auto undoBtnArea = rightSection.removeFromRight(rightButtonSize + 2);
-    undoButton.setBounds(undoBtnArea.getRight() - rightButtonSize,
-                         capsuleY + (capsuleH - rightButtonSize) / 2,
-                         rightButtonSize, rightButtonSize);
-
-    auto auditionBtnArea = rightSection.removeFromRight(rightButtonSize + 2);
-    auditionButton.setBounds(auditionBtnArea.getRight() - rightButtonSize - 4,
-                             capsuleY + (capsuleH - rightButtonSize) / 2,
-                             rightButtonSize, rightButtonSize);
-
-    auto quantizeBtnArea = rightSection.removeFromRight(rightButtonSize + 2);
-    quantizeButton.setBounds(quantizeBtnArea.getRight() - rightButtonSize - 8,
-                             capsuleY + (capsuleH - rightButtonSize) / 2,
-                             rightButtonSize, rightButtonSize);
-
-    const int scaleButtonWidth = scaleSelectionButton.getPreferredWidth();
-    constexpr int scaleQuantizeGap = 11;
-    scaleSelectionButton.setBounds(
-        quantizeButton.getX() - scaleQuantizeGap - scaleButtonWidth,
-        capsuleY + (capsuleH - 26) / 2,
-        scaleButtonWidth, 26);
-    if (noteColourShown)
+        rightFolded = folded;
+        const auto side = layOutRightSide(folded, compactKey);
+        parametersButton.setBounds(side.parameters);
+        if (trackViewAvailable)
+            trackViewButton.setBounds(side.trackView);
+        redoButton.setBounds(side.redo);
+        undoButton.setBounds(side.undo);
+        auditionButton.setBounds(side.audition);
+        quantizeButton.setBounds(side.quantize);
+        for (juce::Component* button : {static_cast<juce::Component*>(&redoButton), static_cast<juce::Component*>(&undoButton),
+                                        static_cast<juce::Component*>(&auditionButton), static_cast<juce::Component*>(&quantizeButton)})
+            button->setVisible(!folded);
+        moreButton.setBounds(side.more);
+        moreButton.setVisible(folded);
+        scaleSelectionButton.setBounds(side.key);
+    };
+    const auto placeNoteColour = [this](bool compact, bool hidden)
     {
+        noteColourButton.setCompact(compact);
+        noteColourFolded = hidden;
+        noteColourButton.setVisible(noteColourShown && !hidden);
+        if (!noteColourShown || hidden)
+            return;
         const int noteColourWidth = noteColourButton.getPreferredWidth();
         noteColourButton.setBounds(scaleSelectionButton.getX() - 8 - noteColourWidth, scaleSelectionButton.getY(),
                                    noteColourWidth, 26);
-    }
-    noteColourButton.setVisible(noteColourShown);
+    };
 
-    // Keep the edit tools centered in the toolbar.
-    const int editToolGap = 6;
-    const int editToolPad = 15;
-    const int editToolSlotSize = 22;
+    // The edit tools in the toolbar's centre. A narrow window (the user,
+    // 2026-12-02: it could not be made smaller; then: down to about half the
+    // screen) folds in stages, keeping the most it can: the tools between
+    // the two sides instead of at the centre; then the note colour as its
+    // dot; then the logo as its mark; then the note colour gone (the View
+    // menu has it) and the key's button narrowed (its name whole in the
+    // tooltip); then the quantize, audition, undo and redo buttons in the
+    // "more" button's menu.
+    const int editToolGap = kEditToolGap;
+    const int editToolPad = kEditToolPad;
+    const int editToolSlotSize = kEditToolSlot;
     const int editToolGroupHeight = 38;
-    const int logoRight = 17 + (logoImage.isValid()
-                                    ? (logoImage.getWidth() + 1) / 2
-                                    : 0);
-    const int editToolGroupWidth = editToolSlotSize * 4 + editToolGap * 3
-                                   + editToolPad * 2;
-    const int editToolGroupX = fullToolbarBounds.getCentreX()
-                               - editToolGroupWidth / 2;
+    const int editToolGroupWidth = kEditToolGroupWidth;
+    const int centredToolsX = fullToolbarBounds.getCentreX()
+                              - editToolGroupWidth / 2;
+    int editToolGroupX = centredToolsX;
+    for (int stage = 0; stage < 5; ++stage)
+    {
+        applyRightSide(stage >= 4, stage >= 3);
+        placeNoteColour(stage >= 1, stage >= 3);
+        compactLogo = stage >= 2;
+        const int leftEnd = leftSideRight() + kToolsGap;
+        const int rightStart = freeRight() - kToolsGap;
+        if (centredToolsX >= leftEnd && centredToolsX + editToolGroupWidth <= rightStart)
+        {
+            editToolGroupX = centredToolsX;
+            break;
+        }
+        if (rightStart - leftEnd >= editToolGroupWidth)
+        {
+            editToolGroupX = leftEnd + (rightStart - leftEnd - editToolGroupWidth) / 2;
+            break;
+        }
+        editToolGroupX = leftEnd; // narrower than minimumWidth()
+    }
+    const int logoRight = 17 + logoWidth();
     const int editToolGroupY = yOffset + (contentH - editToolGroupHeight) / 2;
     toolContainerBounds = {editToolGroupX, editToolGroupY,
                            editToolGroupWidth, editToolGroupHeight};
@@ -426,6 +551,10 @@ void ToolbarComponent::resized()
     warpModeButton.setBounds(editToolX,
                              toolContainerBounds.getCentreY() - editToolSlotSize / 2,
                              editToolSlotSize, editToolSlotSize);
+    editToolX += editToolSlotSize + kSnapGap;
+    snapButton.setBounds(editToolX,
+                         toolContainerBounds.getCentreY() - editToolSlotSize / 2,
+                         editToolSlotSize, editToolSlotSize);
 
     // Hide the remaining controls that have been removed from the toolbar.
     zoomLabel.setVisible(false);
@@ -577,6 +706,8 @@ void ToolbarComponent::refreshLocalisedText()
     splitModeButton.setTooltip(TR("tooltip.split_tool"));
     pitchShaperModeButton.setTooltip(TR("tooltip.pitch_shaper_tool"));
     warpModeButton.setTooltip(TR("tooltip.warp_tool"));
+    snapButton.setTooltip(TR("tooltip.snap"));
+    moreButton.setTooltip(TR("tooltip.more_buttons"));
     followButton.setTooltip(TR("tooltip.auto_scroll"));
     quantizeButton.setTooltip(TR("tooltip.quantize_macro"));
     auditionButton.setTooltip(TR("tooltip.live_audition"));
@@ -652,6 +783,11 @@ void ToolbarComponent::buttonClicked(juce::Button *button)
         setEditMode(EditMode::Warp);
         if (onEditModeChanged)
             onEditModeChanged(EditMode::Warp);
+    }
+    else if (button == &snapButton)
+    {
+        if (onSnapChanged)
+            onSnapChanged(snapButton.getToggleState());
     }
     else if (button == &followButton)
     {
@@ -898,7 +1034,7 @@ void ToolbarComponent::setStatusMessage(const juce::String &message)
 
 int ToolbarComponent::freeRight() const
 {
-    return noteColourShown ? noteColourButton.getX() : scaleSelectionButton.getX();
+    return noteColourShown && !noteColourFolded ? noteColourButton.getX() : scaleSelectionButton.getX();
 }
 
 void ToolbarComponent::setNoteColourShown(bool shown)

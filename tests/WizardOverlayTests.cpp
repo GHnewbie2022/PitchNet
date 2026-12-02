@@ -8,6 +8,7 @@
 #include "TestAssert.h"
 
 #include <cstdio>
+#include <functional>
 #include <map>
 #include <vector>
 
@@ -704,6 +705,71 @@ void theReferenceTracksOnTheFilesPage()
 
 // The key check: a key pressed is said, with its stretch; the answer shown
 // is the model's.
+// 2026-12-02 (L8): the scale's level on the key page is moved by its dot
+// only - a press elsewhere on the bar leaves it - and the dot lights up
+// under the pointer and while dragged.
+void theScaleLevelByItsDot()
+{
+    wizard::Model model;
+    model.existingProject = true;
+    keyfinder::Result found;
+    found.hasBacking = true;
+    found.stretches.push_back({0.0, 100.0, 8, 1, 3.0});
+    model.setResult(found);
+    model.page = wizard::Page::keyCheck;
+    WizardOverlay overlay(model);
+    overlay.setSize(1280, 800);
+    overlay.setVisible(true);
+    auto& keys = overlay.keyPage();
+    DotFader* fader = nullptr;
+    std::function<void(juce::Component&)> find = [&](juce::Component& c)
+    {
+        for (auto* child : c.getChildren())
+        {
+            if (auto* f = dynamic_cast<DotFader*>(child))
+                fader = f;
+            find(*child);
+        }
+    };
+    find(keys);
+    CHECK(fader != nullptr);
+    if (fader == nullptr)
+        return;
+    float heard = 99.0f;
+    keys.onScaleLevel = [&](float dB) { heard = dB; };
+    const auto event = [&](juce::Point<int> at, int mods)
+    {
+        const auto p = at.toFloat();
+        return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), p,
+                                juce::ModifierKeys(mods), 1.0f, 0, 0, 0, 0, fader, fader,
+                                juce::Time::getCurrentTime(), p, juce::Time::getCurrentTime(), 1, false);
+    };
+    const int y = fader->getHeight() / 2;
+    const int dot = juce::roundToInt(fader->getPositionOfValue(fader->getValue()));
+    const double before = fader->getValue();
+    const int left = juce::ModifierKeys::leftButtonModifier;
+
+    // Off the dot: a press and a drag leave the level.
+    const juce::Point<int> off(dot - 40, y);
+    fader->mouseDown(event(off, left));
+    fader->mouseDrag(event(off.translated(-20, 0), left));
+    fader->mouseUp(event(off.translated(-20, 0), 0));
+    CHECK(fader->getValue() == before && heard == 99.0f);
+
+    // Under the pointer the dot is lit; beside it, not.
+    fader->mouseMove(event({dot, y}, 0));
+    CHECK(fader->isDotLit());
+    fader->mouseMove(event(off, 0));
+    CHECK(!fader->isDotLit());
+
+    // From the dot: dragged left, the level goes down; lit while dragged.
+    fader->mouseDown(event({dot, y}, left));
+    fader->mouseDrag(event({dot - 30, y}, left));
+    CHECK(fader->isDotLit());
+    fader->mouseUp(event({dot - 30, y}, 0));
+    CHECK(fader->getValue() < before && heard < 0.0f);
+}
+
 void theKeyCheck()
 {
     wizard::Model model;
@@ -1002,6 +1068,7 @@ int main()
     severalLeadsOnTheFilesPage();
     theFilesOfAnOpenProject();
     theReferenceTracksOnTheFilesPage();
+    theScaleLevelByItsDot();
     theKeyCheck();
     theNextStep();
     theDoorOnTheLeftPanel();

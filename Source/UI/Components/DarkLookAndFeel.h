@@ -36,12 +36,42 @@ public:
         return AppFont::getFont(13.5f);
     }
 
-    // Keep tooltips centred above the pointer, matching the app's compact UI.
+    // Tips look like a pale yellow sticky label and sit below the pointer:
+    // to its right, or to its left when the right has no room. They go
+    // above it only when the bottom of the screen leaves no room below.
     juce::Rectangle<int> getTooltipBounds(const juce::String& tipText,
                                           juce::Point<int> screenPos,
                                           juce::Rectangle<int> parentArea) override;
     void drawTooltip(juce::Graphics& g, const juce::String& text,
                      int width, int height) override;
+
+    static constexpr float kTooltipFontSize = 16.0f;   // JUCE's own is 13
+    static constexpr float kTooltipMaxWidth = 480.0f;  // JUCE's 400, grown with the font
+    static constexpr int kTooltipPadX = 10, kTooltipPadY = 5;
+    // The macOS arrow pointer reaches about 10 points right of its tip and
+    // 16 below it (measured from NSCursor.arrow), so a tip starting 20 below
+    // stays clear of it whichever side it is on.
+    static constexpr int kTipRight = 12, kTipLeft = 4, kTipBelow = 20, kTipAbove = 6;
+
+    // Where a tip of this size goes for a pointer at `pointer` inside `area`.
+    // `scale`: screen points per unit of these coordinates (the interface
+    // size, 2 at 200 %); the pointer's reach is in screen points.
+    static juce::Rectangle<int> tooltipPlace(juce::Point<int> pointer, int width, int height,
+                                             juce::Rectangle<int> area, float scale = 1.0f);
+
+    // The scale the tip window is drawn and placed in. JUCE's own answer
+    // (the scale of the component under the pointer divided by the global
+    // scale) is relative, but JUCE uses it as the window's absolute scale
+    // while measuring the screen with the global one. At an interface size
+    // of 200 % that put the pointer in screen points and the screen in half
+    // points, so tips were pushed into the screen's top-left quarter. The
+    // App keeps its tips in the global scale, as the rest of its windows;
+    // the plugin, whose global scale is 1, keeps JUCE's answer.
+    static float tooltipWindowScale(bool standalone, float globalScale, float juceScale)
+    {
+        return standalone ? globalScale : juceScale;
+    }
+    juce::TextLayout tooltipLayout(const juce::String& text, juce::Colour colour) const;
 
     // ── Custom paint overrides ────────────────────────────────────
     void drawPopupMenuBackground(juce::Graphics& g, int width, int height) override;

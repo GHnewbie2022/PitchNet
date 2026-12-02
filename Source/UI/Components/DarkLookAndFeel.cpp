@@ -51,9 +51,10 @@ DarkLookAndFeel::DarkLookAndFeel()
     setColour(juce::ProgressBar::foregroundColourId, APP_COLOR_PRIMARY);
 
     // ── TooltipWindow ────────────────────────────────────────────
-    setColour(juce::TooltipWindow::backgroundColourId, juce::Colour(0xFF232323u));
-    setColour(juce::TooltipWindow::outlineColourId, juce::Colour(0xFF3C3C3Cu));
-    setColour(juce::TooltipWindow::textColourId, juce::Colour(0xFF9B9B9Bu));
+    // Pale yellow label paper with dark ink.
+    setColour(juce::TooltipWindow::backgroundColourId, juce::Colour(0xFFFFF4B5u));
+    setColour(juce::TooltipWindow::outlineColourId, juce::Colour(0xFFCDBB6Cu));
+    setColour(juce::TooltipWindow::textColourId, juce::Colour(0xFF3A3326u));
 
     // Keep JUCE's standard tooltip renderer, but give its default text layout
     // the same Montserrat face used by the rest of the application.
@@ -65,16 +66,58 @@ juce::Rectangle<int> DarkLookAndFeel::getTooltipBounds(const juce::String& tipTe
                                                         juce::Point<int> screenPos,
                                                         juce::Rectangle<int> parentArea)
 {
-    auto bounds = juce::LookAndFeel_V2::getTooltipBounds(tipText, screenPos, parentArea);
-    return bounds.withPosition(screenPos.x - bounds.getWidth() / 2,
-                               screenPos.y - bounds.getHeight() - 16)
-                 .constrainedWithin(parentArea);
+    const auto layout = tooltipLayout(tipText, juce::Colours::black);
+    const int width = (int) std::ceil(layout.getWidth()) + 2 * kTooltipPadX;
+    const int height = (int) std::ceil(layout.getHeight()) + 2 * kTooltipPadY;
+    return tooltipPlace(screenPos, width, height, parentArea,
+                        juce::Desktop::getInstance().getGlobalScaleFactor());
+}
+
+juce::Rectangle<int> DarkLookAndFeel::tooltipPlace(juce::Point<int> pointer, int width, int height,
+                                                   juce::Rectangle<int> area, float scale)
+{
+    const auto units = [scale](int points)
+    { return (int) std::ceil((float) points / std::max(scale, 0.01f)); };
+    juce::Rectangle<int> tip(pointer.x + units(kTipRight), pointer.y + units(kTipBelow), width, height);
+    if (tip.getRight() > area.getRight())
+        tip.setX(pointer.x - units(kTipLeft) - width);
+    if (tip.getBottom() > area.getBottom())
+        tip.setY(pointer.y - units(kTipAbove) - height);
+    return tip.constrainedWithin(area);
+}
+
+juce::TextLayout DarkLookAndFeel::tooltipLayout(const juce::String& text, juce::Colour colour) const
+{
+    // As JUCE lays its tips out (bold, broken between any two characters so
+    // Chinese wraps), only larger and left-aligned: a tip of several lines,
+    // such as the warp tool's list of actions, reads down its left edge.
+    juce::AttributedString s;
+    s.setWordWrap(juce::AttributedString::WordWrap::byChar);
+    s.setJustification(juce::Justification::topLeft);
+    s.append(text, withDefaultMetrics(juce::FontOptions(kTooltipFontSize, juce::Font::bold)), colour);
+
+    juce::TextLayout layout;
+    layout.createLayoutWithBalancedLineLengths(s, kTooltipMaxWidth);
+    return layout;
 }
 
 void DarkLookAndFeel::drawTooltip(juce::Graphics& g, const juce::String& text,
                                   int width, int height)
 {
-    juce::LookAndFeel_V2::drawTooltip(g, text, width, height);
+    const juce::Rectangle<float> area((float) width, (float) height);
+    const auto paper = findColour(juce::TooltipWindow::backgroundColourId);
+    // A touch darker towards the bottom edge, as paper catches the light.
+    g.setGradientFill(juce::ColourGradient(paper.brighter(0.04f), 0.0f, 0.0f,
+                                           paper.darker(0.05f), 0.0f, (float) height, false));
+    g.fillRect(area);
+
+   #if ! JUCE_MAC // The mac windows already have a 1 pixel outline.
+    g.setColour(findColour(juce::TooltipWindow::outlineColourId));
+    g.drawRect(0, 0, width, height, 1);
+   #endif
+
+    tooltipLayout(text, findColour(juce::TooltipWindow::textColourId))
+        .draw(g, area.reduced((float) kTooltipPadX, (float) kTooltipPadY));
 }
 
 // =====================================================================

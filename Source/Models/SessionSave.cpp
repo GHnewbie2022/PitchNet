@@ -182,26 +182,24 @@ Target target(const Session& session, const Tracks& tracks, bool saveAs, const j
         TrackTarget track{lead->id, own, saveAs || !keep || lead->dirty || lead->active};
         if (!keep)
         {
-            if (leads.size() == 1)
-                track.file = result.sessionFile.withFileExtension(kTrackExtension);
-            else
+            // "<session> - <track>.pitchnet", one lead or several (the
+            // user, 2026-11-27; with one lead it was the session's name
+            // until 2026-12-02: 「只寫了晚餐歌.pitchnet 而不是 lead.pitchnet」).
+            const auto* entry = session.find(lead->id);
+            auto name = juce::File::createLegalFileName(entry != nullptr ? entry->name : juce::String());
+            if (name.trim().isEmpty())
+                name = "Track";
+            const auto base = trackFileBase(stem, name);
+            for (int n = 1;; ++n)
             {
-                const auto* entry = session.find(lead->id);
-                auto name = juce::File::createLegalFileName(entry != nullptr ? entry->name : juce::String());
-                if (name.trim().isEmpty())
-                    name = "Track";
-                const auto base = trackFileBase(stem, name);
-                for (int n = 1;; ++n)
+                const auto candidate =
+                    folder.getChildFile((n == 1 ? base : base + " " + juce::String(n)) + "." + kTrackExtension);
+                const bool clash = std::find(taken.begin(), taken.end(), candidate) != taken.end() ||
+                                   (candidate.exists() && candidate != own);
+                if (!clash)
                 {
-                    const auto candidate =
-                        folder.getChildFile((n == 1 ? base : base + " " + juce::String(n)) + "." + kTrackExtension);
-                    const bool clash = std::find(taken.begin(), taken.end(), candidate) != taken.end() ||
-                                       (candidate.exists() && candidate != own);
-                    if (!clash)
-                    {
-                        track.file = candidate;
-                        break;
-                    }
+                    track.file = candidate;
+                    break;
                 }
             }
         }

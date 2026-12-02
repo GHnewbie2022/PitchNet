@@ -16,6 +16,7 @@ set(PITCHNET_TEST_SOURCES
     AnalysisParallelTests.cpp
     AudioEngineLayerTests.cpp
     AudioEngineSwapTests.cpp
+    AudioEngineLoopTests.cpp
     AraRegionMergeTests.cpp
     AraRegionSliceTests.cpp
     AraTempoMapTests.cpp
@@ -187,6 +188,11 @@ add_executable(PitchMacroRenderTests PitchMacroRenderTests.cpp)
 target_link_libraries(PitchMacroRenderTests PRIVATE pitchnet_ui)
 target_compile_features(PitchMacroRenderTests PRIVATE cxx_std_17)
 add_test(NAME PitchMacroRenderTests COMMAND PitchMacroRenderTests)
+
+add_executable(TooltipTests TooltipTests.cpp)
+target_link_libraries(TooltipTests PRIVATE pitchnet_ui)
+target_compile_features(TooltipTests PRIVATE cxx_std_17)
+add_test(NAME TooltipTests COMMAND TooltipTests)
 
 # Offline warp-layer render check (not a CTest test): PitchNet's own analysis
 # and synthesis on a file, written to WAV. See tools/warp_render/WarpRender.cpp.

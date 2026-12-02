@@ -28,6 +28,7 @@ namespace CommandIDs
         redo                = 0x2011,
         selectAll           = 0x2012,
         locatorsToClip      = 0x2013, // the standalone: the locators to the accompaniment's clip (P)
+        toggleSnap          = 0x2014, // Snap on or off: the loop range and warp anchors to the grid (J)
         
         // View Menu Commands (0x2020-0x202F)
         showDeltaPitch      = 0x2020,

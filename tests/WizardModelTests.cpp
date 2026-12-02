@@ -618,9 +618,44 @@ void oneStretchInAnotherMode()
     CHECK(model.confirmed(project).changes.empty());
 }
 
+// Where a stretch's scale is heard from on the key check page (2026-12-02,
+// the user's L7: the first key pressed after the analysis started in the
+// intro, the playhead standing at 0:00).
+void whereTheScaleIsHeardFrom()
+{
+    wizard::Stretch g;
+    g.startSeconds = 0.0;
+    g.endSeconds = 169.0;
+    auto near = [](double a, double b) { return std::abs(a - b) < 1.0e-9; };
+    // Stopped at 0:00, the first sung note at 12 s: from 11 s.
+    auto from = wizard::auditionStart(false, 0.0, g, 12.0);
+    CHECK(!from.carryOn && near(from.seconds, 11.0));
+    // Stopped anywhere else in it: the same.
+    from = wizard::auditionStart(false, 80.0, g, 12.0);
+    CHECK(!from.carryOn && near(from.seconds, 11.0));
+    // Playing inside it with room for the scale: it carries on from there.
+    from = wizard::auditionStart(true, 80.0, g, 12.0);
+    CHECK(from.carryOn && near(from.seconds, 80.0));
+    // Playing too near its end: from the first sung note.
+    from = wizard::auditionStart(true, 168.0, g, 12.0);
+    CHECK(!from.carryOn && near(from.seconds, 11.0));
+    // Playing in another stretch: this one's first sung note, kept inside it.
+    wizard::Stretch a;
+    a.startSeconds = 169.0;
+    a.endSeconds = 240.0;
+    from = wizard::auditionStart(true, 100.0, a, 169.5);
+    CHECK(!from.carryOn && near(from.seconds, 169.0));
+    // No sung note: the stretch's start; one near its end: early enough for the scale.
+    from = wizard::auditionStart(false, 0.0, a, std::nullopt);
+    CHECK(near(from.seconds, 169.0));
+    from = wizard::auditionStart(false, 0.0, a, 239.0);
+    CHECK(near(from.seconds, 240.0 - wizard::kAuditionSeconds));
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI juce;
+    whereTheScaleIsHeardFrom();
     aConfirmedProjectIsAdopted();
     theModeNamesTheTonic();
     oneStretchInAnotherMode();

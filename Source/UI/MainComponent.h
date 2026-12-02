@@ -637,7 +637,27 @@ private:
   // PITCHNET_WIZARD_VOICE_FILE dropped at once). A line waits while the wizard
   // is not showing or something loads; the file keeps what is left.
   void runWizardScript();
+  // UI tests only: PITCHNET_TOOLTIP_AT="x,y x,y ..." (screen points). One
+  // point per script tick: the tilt pivot's tip shown as for a pointer
+  // there, and the log says where it landed, in screen points.
+  void runTooltipScript();
+  // UI tests only: PITCHNET_AUDITION_CHECK="start,end" (seconds): once a
+  // project is open, that stretch auditioned as the headphones do, with a
+  // cursor position from before it left waiting past its end.
+  void runAuditionScript();
+  // A note's audition still playing in the engine (standalone).
+  bool previewStillPlaying() const;
   int leadScriptTicks = 0;
+  juce::String leadLoadWaitingFor; // what a lead load last waited for (the log)
+  // Questions put while a track file opens (its recording missing): the
+  // lead load waits for their answers. A lead whose recording was not
+  // found nor given: that recording, for the message.
+  int openQuestionsPending = 0;
+  std::map<juce::String, juce::File> leadRecordingMissing;
+  // The row's Locate… on a lead whose track file is there but not its
+  // recording: the track file opened with this recording.
+  juce::File relinkTrackFile, relinkRecording;
+  void relinkLeadRecording(const juce::String &id, const juce::File &trackFile, const juce::File &recording);
   void adoptSessionForShownProject();
   void resetSessionForNewLoad();
   juce::String sessionSnapshot() const;

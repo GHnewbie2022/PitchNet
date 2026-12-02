@@ -23,10 +23,10 @@
  *     otherwise a lead with no file yet, one with changes, and the lead
  *     being edited (Save keeps its view and playhead, as it always did).
  *     A lead put aside with nothing changed is not written again.
- *   - A track file with no place yet goes beside the session file: under
- *     the session's name while one lead has content, else as
- *     "<session> - <track name>.pitchnet", made unique. Reference audio is
- *     linked, never copied.
+ *   - A track file with no place yet goes beside the session file as
+ *     "<session> - <track name>.pitchnet", made unique - with one lead too
+ *     (until 2026-12-02 that one took the session's name). Reference audio
+ *     is linked, never copied.
  *   - One track file failing does not stop the others; the session file is
  *     then not written, and the result names what failed.
  *

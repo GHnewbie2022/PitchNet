@@ -32,12 +32,8 @@
 #include <memory>
 
 namespace {
-// The scale of a key that is heard: 0.5 s of the accompaniment alone first,
-// when the transport starts for it.
-constexpr double kAuditionLeadSeconds = 0.5;
-constexpr double kAuditionSeconds = kAuditionLeadSeconds + 8 * 0.4 + 0.3;
-// A stretch is heard from a second before its first sung note.
-constexpr double kAuditionBeforeVoice = 1.0;
+// The scale of a key that is heard (wizard::auditionStart for where from).
+using wizard::kAuditionLeadSeconds;
 constexpr int kToneRate = 48000;
 } // namespace
 
@@ -76,11 +72,14 @@ void MainComponent::layOutStartScreen(juce::Component &overlay, juce::Point<int>
   // The cards are drawn 1.3 times their own size whatever the window is, so
   // that the interface size alone decides how large they look (a card that
   // grew to fill the window came out the same at 150 % and 200 %). Smaller
-  // only when the window cannot hold the card with a margin around it.
+  // only when the window cannot hold the card with a margin around it - and
+  // below its own size too, in a window down to half the screen (the user,
+  // 2026-12-02), rather than cut off.
   constexpr float kStartScreenScale = 1.3f;
+  constexpr float kSmallestScale = 0.4f;
   constexpr float kMargin = 40.0f;
   const float scale = juce::jlimit(
-      1.0f, kStartScreenScale,
+      kSmallestScale, kStartScreenScale,
       std::min(static_cast<float>(getWidth()) / (static_cast<float>(cardSize.x) + kMargin),
                static_cast<float>(getHeight()) / (static_cast<float>(cardSize.y) + kMargin)));
   overlay.setTransform(juce::AffineTransform::scale(scale));
@@ -919,22 +918,19 @@ void MainComponent::wizardAudition(int stretch, int root) {
     return;
   const auto &span = stretches[static_cast<size_t>(stretch)];
 
-  // Where the transport is, if the scale fits into this stretch from there;
+  // Playing inside the stretch with room for the scale: where it is;
   // otherwise a second before the stretch's first sung note.
   const double now = isPlaying ? engine->getPosition() : pianoRoll.getPlayheadTime();
-  const bool carryOn = isPlaying && now >= span.startSeconds &&
-                       now + kAuditionSeconds - kAuditionLeadSeconds <= span.endSeconds;
-  double start = now;
-  if (!carryOn && !(now >= span.startSeconds && now + kAuditionSeconds <= span.endSeconds)) {
-    start = span.startSeconds;
-    const auto leads = isPluginMode() ? std::vector<const Project *>{project} : wizardLeadProjects();
-    for (const auto &note : keyfinder::vocalNotes(leads))
-      if (note.startSeconds >= span.startSeconds && note.startSeconds < span.endSeconds) {
-        start = std::max(span.startSeconds, note.startSeconds - kAuditionBeforeVoice);
-        break;
-      }
-    start = std::max(span.startSeconds, std::min(start, span.endSeconds - kAuditionSeconds));
-  }
+  std::optional<double> firstSung;
+  const auto leads = isPluginMode() ? std::vector<const Project *>{project} : wizardLeadProjects();
+  for (const auto &note : keyfinder::vocalNotes(leads))
+    if (note.startSeconds >= span.startSeconds && note.startSeconds < span.endSeconds) {
+      firstSung = note.startSeconds;
+      break;
+    }
+  const auto from = wizard::auditionStart(isPlaying, now, span, firstSung);
+  const bool carryOn = from.carryOn;
+  const double start = from.seconds;
 
   const auto &found = wizardModel.getResult();
   const double tune = found.hasBacking ? found.tuneSemitones : found.vocalOffsetSemitones;

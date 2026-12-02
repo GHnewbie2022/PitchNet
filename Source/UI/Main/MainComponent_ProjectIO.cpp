@@ -73,9 +73,13 @@ void MainComponent::openLoadedProject(const juce::File &file,
                                       std::shared_ptr<Project> loadedProject) {
   loadedProject->setProjectFilePath(file);
 
-  // A project that links its recording (spec Q11) is rebuilt from it.
+  // A project that links its recording (spec Q11) is rebuilt from it - from
+  // the recording given for it, when the row's Locate… gave one.
   if (loadedProject->linksRecording()) {
-    openLinkedProject(file, loadedProject);
+    const bool given = relinkTrackFile != juce::File{} && file == relinkTrackFile;
+    const auto recording = given ? relinkRecording : juce::File{};
+    relinkTrackFile = relinkRecording = juce::File{};
+    openLinkedProject(file, loadedProject, recording, given);
     return;
   }
 
@@ -447,15 +451,36 @@ void MainComponent::openLinkedProject(const juce::File &file,
 
   if (!audioFile.existsAsFile()) {
     juce::Component::SafePointer<MainComponent> safeThis(this);
+    // Asked while a session's leads open: the lead load waits for the answer
+    // (JUCE shows the window a moment later; the lead was taken for one that
+    // could not be opened, and answering then rebuilt the session from this
+    // track file alone - the accompaniment gone: 2026-12-02, the user's L14).
+    ++openQuestionsPending;
+    const auto lead = leadLoading;
     juce::AlertWindow::showOkCancelBox(
         juce::AlertWindow::WarningIcon, TR("dialog.audio_missing"),
         TR("dialog.project_audio_missing") + "\n" +
             loadedProject->getFilePath().getFullPathName() + "\n\n" +
             TR("dialog.locate_question"),
         TR("dialog.locate_audio"), TR("dialog.cancel"), this,
-        juce::ModalCallbackFunction::create([safeThis, file, loadedProject](int result) {
-          if (safeThis == nullptr || result == 0 || safeThis->fileChooser != nullptr)
+        juce::ModalCallbackFunction::create([safeThis, file, loadedProject, lead](int result) {
+          if (safeThis == nullptr)
             return;
+          --safeThis->openQuestionsPending;
+          if (result == 0) {
+            // Not given: said as the recording missing, not the track file.
+            if (lead.isNotEmpty())
+              safeThis->leadRecordingMissing[lead] = loadedProject->getFilePath();
+            return;
+          }
+          if (safeThis->fileChooser != nullptr)
+            return;
+          // UI tests only: PITCHNET_RELINK_FILE names the recording chosen
+          // (the system's Open panel cannot be driven in the background).
+          if (const char *named = std::getenv("PITCHNET_RELINK_FILE")) {
+            safeThis->openLinkedProject(file, loadedProject, juce::File(juce::String::fromUTF8(named)), true);
+            return;
+          }
           safeThis->fileChooser = std::make_unique<juce::FileChooser>(
               TR("dialog.select_audio"), juce::File{}, "*.wav;*.aif;*.aiff;*.flac");
           safeThis->fileChooser->launchAsync(
@@ -466,8 +491,9 @@ void MainComponent::openLinkedProject(const juce::File &file,
                   return;
                 const auto selected = fc.getResult();
                 safeThis->fileChooser.reset();
+                // Another file for the recording: a new link, to be saved.
                 if (selected.existsAsFile())
-                  safeThis->openLinkedProject(file, loadedProject, selected);
+                  safeThis->openLinkedProject(file, loadedProject, selected, true);
               });
         }));
     return;

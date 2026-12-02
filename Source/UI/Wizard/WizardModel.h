@@ -800,4 +800,36 @@ inline std::vector<juce::String> tidyNames(const Model& model)
 
 /** The accompaniment's name, tidied the same way. */
 inline juce::String tidyAccompanimentName() { return "Inst"; }
+
+/** The scale of a key on the key check page, heard (spec, 15-5「試聽怎麼播」):
+ *  0.5 s of the song alone first when the transport starts for it, then 8
+ *  notes of 0.4 s. */
+constexpr double kAuditionLeadSeconds = 0.5;
+constexpr double kAuditionSeconds = kAuditionLeadSeconds + 8 * 0.4 + 0.3;
+constexpr double kAuditionBeforeVoice = 1.0;
+
+/** Where a stretch's scale is heard from. Playing, inside the stretch, with
+ *  room for the scale: where it is (carryOn, the transport goes on). Anything
+ *  else - stopped wherever the playhead stands too - a second before the
+ *  stretch's first sung note (firstSung; the stretch's start when it has
+ *  none), kept inside the stretch. Until 2026-12-02 a stopped playhead
+ *  inside the stretch was played from; after the analysis it stands at
+ *  0:00, so the first key pressed started in the intro (the user's L7). */
+struct AuditionStart
+{
+    double seconds = 0.0;
+    bool carryOn = false;
+};
+inline AuditionStart auditionStart(bool playing, double now, const Stretch& span,
+                                   std::optional<double> firstSung)
+{
+    if (playing && now >= span.startSeconds &&
+        now + kAuditionSeconds - kAuditionLeadSeconds <= span.endSeconds)
+        return {now, true};
+    double start = span.startSeconds;
+    if (firstSung)
+        start = std::max(span.startSeconds, *firstSung - kAuditionBeforeVoice);
+    start = std::max(span.startSeconds, std::min(start, span.endSeconds - kAuditionSeconds));
+    return {start, false};
+}
 } // namespace wizard

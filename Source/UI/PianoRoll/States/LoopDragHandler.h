@@ -2,6 +2,8 @@
 
 #include "InteractionHandler.h"
 
+#include <optional>
+
 /**
  * Handles loop range drag interactions on the loop timeline.
  * Always active (priority over edit modes) when clicking on the loop timeline area.
@@ -24,6 +26,9 @@ public:
   // Accessors for rendering (drawLoopOverlay / drawLoopTimeline)
   bool isDragging() const { return loopDragMode != LoopDragMode::None; }
   bool isHoveringHandle() const { return hoveringHandle; }
+  // Over the strip: the cursor Cubase shows there (a locator's handle: left
+  // and right; inside the range: a hand; elsewhere: a pencil); none off it.
+  std::optional<juce::MouseCursor> stripCursor() const;
   double getDragStartSeconds() const { return loopDragStartSeconds; }
   double getDragEndSeconds() const { return loopDragEndSeconds; }
 
@@ -38,5 +43,11 @@ private:
   double loopDragOriginalStart = 0.0;
   double loopDragOriginalEnd = 0.0;
   bool hoveringHandle = false;
+  enum class StripHover { None, Handle, Inside, Outside };
+  StripHover stripHover = StripHover::None;
+  bool loopDragFromAnywhere = false; // Cmd-Opt: a new range, or both locators at a click
+  juce::MouseCursor pencilCursor;
+  // The locators set, the cycle left as it was; the window told.
+  void setLocators(double startSeconds, double endSeconds);
   static constexpr float loopHandleHitPadding = 6.0f;
 };

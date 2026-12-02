@@ -22,6 +22,11 @@ public:
     void setMode(int mode, juce::Colour trackColour);
     int getMode() const { return mode; }
     int getPreferredWidth() const;
+    /** Its dot and arrow alone (a narrow window; the user, 2026-12-02);
+     *  its tip says what it is either way. */
+    void setCompact(bool shouldBeCompact);
+    bool isCompact() const { return compact; }
+    static int getPreferredWidthWhenCompact();
 
     /** The menu as pressed shows it; an item chosen from it. */
     juce::PopupMenu menu() const;
@@ -35,4 +40,5 @@ public:
 private:
     int mode = 0;
     juce::Colour trackColour{0xFF7FA7C9u};
+    bool compact = false;
 };

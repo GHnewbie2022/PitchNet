@@ -14,9 +14,15 @@
  * delta scale/offset drags, pitch tool handle interactions, and double-click snap.
  * The most complex handler — covers the Select edit mode.
  */
-class SelectHandler : public InteractionHandler {
+class SelectHandler : public InteractionHandler, private juce::Timer {
 public:
   explicit SelectHandler(PianoRollComponent &owner);
+
+  // A note pressed is heard (the toolbar's live audition) once it has been
+  // held this long or dragged this far: a quick click only selects it (the
+  // user, 2026-12-02: a click only played the note).
+  static constexpr int kHoldToAuditionMs = 250;
+  static constexpr int kDragToAuditionPixels = 3;
 
   bool mouseDown(const juce::MouseEvent &e, float worldX,
                  float worldY) override;
@@ -45,6 +51,7 @@ public:
   float getDeltaOffsetSemitones() const { return deltaOffsetSemitones; }
 
   bool isSingleNoteDragging() const { return isDragging; }
+  bool isAuditioningPress() const { return auditionStarted; }
   /** A note drag started from the fine pitch handle (cents, no snapping). */
   bool isFinePitchDragging() const { return isDragging && fineDrag; }
   Note *getDraggedNote() const { return draggedNote; }
@@ -134,4 +141,13 @@ private:
   int resizeMinSrcFrame = 0;
   int resizeMaxSrcFrame = 0;
   int currentResizeSrcFrame = 0;
+
+  // The press that may become an audition (kHoldToAuditionMs).
+  void armAudition();
+  void auditionIfDue(const juce::MouseEvent *drag, const Note *note, bool heldLongEnough = false);
+  void timerCallback() override;
+  void endAudition();
+  bool auditionArmed = false, auditionStarted = false;
+  double pressedAtMs = 0.0;
+  juce::Point<float> pressedAt; // where the press was (how far it has been dragged)
 };
