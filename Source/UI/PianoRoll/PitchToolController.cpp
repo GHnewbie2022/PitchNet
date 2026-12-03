@@ -443,8 +443,8 @@ void PitchToolController::applyOperation(std::vector<Note*>& notes,
       {
         // Along the note, in proportion to its width on screen.
         const float noteWidth = juce::jmax(
-            1.0f, mapper.timeToX(mapper.framesToSeconds(note->getEndFrame())) -
-                      mapper.timeToX(mapper.framesToSeconds(note->getStartFrame())));
+            1.0f, mapper.timeToX(::framesToSeconds(note->getEdgeEndFrame())) -
+                      mapper.timeToX(::framesToSeconds(note->getEdgeStartFrame())));
         // As in Cubase, moving the pivot leaves the curve as it is: the tilt
         // made about the old pivot is frozen into the note and only tilts
         // after this turn about the new place.

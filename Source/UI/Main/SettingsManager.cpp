@@ -250,6 +250,9 @@ void SettingsManager::loadConfig()
         if (configObj->hasProperty("uiScalePercent"))
           uiScalePercent = uiscale::snapped(
               static_cast<double>(configObj->getProperty("uiScalePercent")));
+        if (configObj->hasProperty("pluginUiScalePercent"))
+          pluginUiScalePercent = uiscale::snapped(
+              static_cast<double>(configObj->getProperty("pluginUiScalePercent")));
         if (configObj->hasProperty("showBreathsAndSibilance"))
           showBreathsAndSibilance =
               static_cast<bool>(configObj->getProperty("showBreathsAndSibilance"));
@@ -278,9 +281,20 @@ void SettingsManager::loadConfig()
         if (configObj->hasProperty("followPlayback"))
           followPlayback =
               static_cast<bool>(configObj->getProperty("followPlayback"));
+        editPreferences = EditPreferences::fromJson(configObj->getProperty("editPreferences"));
       }
     }
   }
+}
+
+int SettingsManager::sizeToSave(bool chosenHere, int mine, const juce::var &stored,
+                                const juce::Identifier &key)
+{
+  if (!chosenHere)
+    if (auto *object = stored.getDynamicObject())
+      if (object->hasProperty(key))
+        return uiscale::snapped(static_cast<double>(object->getProperty(key)));
+  return uiscale::snapped(mine);
 }
 
 void SettingsManager::saveConfig()
@@ -338,13 +352,22 @@ void SettingsManager::saveConfig()
   config->setProperty("audioDeviceState", audioDeviceState);
   config->setProperty("skippedUpdateVersion", skippedUpdateVersion);
   config->setProperty("uiBrightnessPercent", uiBrightnessPercent);
-  config->setProperty("uiScalePercent", uiScalePercent);
+  {
+    const auto stored = configFile.existsAsFile() ? juce::JSON::parse(configFile.loadFileAsString())
+                                                  : juce::var();
+    config->setProperty("uiScalePercent",
+                        sizeToSave(uiScaleChosenHere, uiScalePercent, stored, "uiScalePercent"));
+    config->setProperty("pluginUiScalePercent",
+                        sizeToSave(pluginUiScaleChosenHere, pluginUiScalePercent, stored,
+                                   "pluginUiScalePercent"));
+  }
   config->setProperty("showBreathsAndSibilance", showBreathsAndSibilance);
   config->setProperty("liveAuditionEnabled", liveAuditionEnabled);
   config->setProperty("followPlayback", followPlayback);
   config->setProperty("noteColouring", noteColouring);
   config->setProperty("tidyTrackNames", tidyTrackNames);
   config->setProperty("trackListWidth", trackListWidth);
+  config->setProperty("editPreferences", editPreferences.toJson());
 
   if (exportSettings)
   {

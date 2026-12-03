@@ -5,9 +5,11 @@
 #include "BreathSibilanceRenderer.h"
 #include "PitchToolController.h"
 #include "PitchToolHandles.h"
+#include "PaintCulling.h"
 #include "PitchEditor.h"
 #include "States/SelectHandler.h"
 #include "States/SplitHandler.h"
+#include "NoteSplitter.h"
 #include "VisualWaveformEnvelope.h"
 #include "../Components/AppFont.h"
 #include "../../Audio/NoteTiming.h"
@@ -32,8 +34,8 @@ std::vector<float> layOutAsPlayed(const std::vector<float> &values,
   const size_t count = values.size();
   const double sourceStart = note.getSrcStartFrame();
   const double sourceLength = note.getSrcDurationFrames();
-  const double visualStart = note.getVisualStartFrame();
-  const double visualLength = note.getVisualDurationFrames();
+  const double visualStart = note.getShownStartFrame();
+  const double visualLength = note.getShownDurationFrames();
   if (count < 2 || !(sourceLength > 0.0) || !(visualLength > 0.0))
     return values;
 
@@ -140,7 +142,8 @@ void setNoteGradientFill(juce::Graphics &g,
 bool fillBodyAsImage(juce::Graphics &g, const juce::Path &shape,
                      const juce::Rectangle<float> &gradientBounds,
                      float centreY, const NoteGradientColours &colours,
-                     const std::function<void(juce::Graphics &)> &extra)
+                     const std::function<void(juce::Graphics &)> &extra,
+                     bodyimage::Cache *kept)
 {
   const auto area = shape.getBounds()
                         .getSmallestIntegerContainer()
@@ -153,10 +156,15 @@ bool fillBodyAsImage(juce::Graphics &g, const juce::Path &shape,
   const int width = static_cast<int>(std::ceil(area.getWidth() * scale));
   const int height = static_cast<int>(std::ceil(area.getHeight() * scale));
 
-  juce::Image image(juce::Image::ARGB, width, height, true,
-                    juce::SoftwareImageType());
+  // Kept from paint to paint, the image is of the system's own kind
+  // (BodyImageCache.h); JUCE's own renderer fills it either way, the same
+  // pixels.
+  const bool keeping = kept != nullptr && kept->keeping();
+  juce::Image image = keeping ? bodyimage::newImage(width, height)
+                              : juce::Image(juce::Image::ARGB, width, height, true,
+                                            juce::SoftwareImageType());
+  const auto fill = [&](juce::Graphics &ig)
   {
-    juce::Graphics ig(image);
     ig.addTransform(juce::AffineTransform::translation(
                         static_cast<float>(-area.getX()),
                         static_cast<float>(-area.getY()))
@@ -165,12 +173,25 @@ bool fillBodyAsImage(juce::Graphics &g, const juce::Path &shape,
     ig.fillPath(shape);
     if (extra)
       extra(ig);
+  };
+  if (keeping)
+  {
+    juce::LowLevelGraphicsSoftwareRenderer renderer(image);
+    juce::Graphics ig(renderer);
+    fill(ig);
+  }
+  else
+  {
+    juce::Graphics ig(image);
+    fill(ig);
   }
   // drawImage draws at the current fill's opacity: whatever was drawn last
   // (a translucent waveform, a hover shadow) would fade the note.
   juce::Graphics::ScopedSaveState state(g);
   g.setOpacity(1.0f);
-  g.drawImage(image, area.toFloat());
+  // The image kept from an earlier paint if this one is the very same:
+  // one the system has already (BodyImageCache.h).
+  g.drawImage(kept != nullptr ? kept->imageToDraw(image, area) : image, area.toFloat());
   return true;
 }
 
@@ -183,8 +204,8 @@ void fillKeptFry(juce::Graphics &g, const AudioData &audioData, const Note &note
 {
   const int sourceStart = note.getSrcStartFrame();
   const int sourceEnd = note.getSrcEndFrame();
-  const float visualStart = note.getVisualStartFrame();
-  const float visualLength = note.getVisualDurationFrames();
+  const float visualStart = note.getShownStartFrame();
+  const float visualLength = note.getShownDurationFrames();
   if (kept.empty() || bodyShape.isEmpty() || width <= 2.0f || sourceEnd <= sourceStart ||
       !(visualLength > 0.0f))
     return;
@@ -221,8 +242,16 @@ void fillKeptFry(juce::Graphics &g, const AudioData &audioData, const Note &note
 
 bool isContinuousSplitPair(const Note &left, const Note &right)
 {
-  return left.getEndFrame() == right.getStartFrame() &&
-         left.getSrcEndFrame() == right.getSrcStartFrame();
+  return NoteSplitter::continuesFrom(left, right);
+}
+
+// Where two such notes meet, in seconds: the cut, between two frames where
+// it was made there. (Until 2026-12-04 this was read off the whole frames:
+// the user saw the scissors' mark beside a cut, "莫名其妙多出一條垂直線", and
+// the hovered half's highlight reach over the other half.)
+float splitBoundarySeconds(const Note &left, const Note &right)
+{
+  return framesToSeconds(static_cast<float>(NoteSplitter::boundaryFrame(left, right)));
 }
 } // namespace
 
@@ -294,8 +323,10 @@ void NoteRenderer::draw(juce::Graphics &g, Pass pass, bool splitModeActive,
   const auto &audioData = project->getAudioData();
   // Where the recording is kept for its vocal fry (FryDetector.h): painted
   // over the bodies of the track being edited. On every repaint, so the
-  // detection is kept between calls.
-  thread_local fry::Cache fryCache;
+  // detection is kept between calls - one for each recording, as one repaint
+  // draws the other leads' notes too.
+  thread_local fry::Caches fryCaches;
+  fry::Cache &fryCache = fryCaches.of(project->getAudioData());
   const fry::Ranges keptFry =
       drawBodies && !greyscale
           ? fry::keptForDisplay(project->getNotes(), audioData.rawF0, fryCache.of(audioData))
@@ -323,15 +354,13 @@ void NoteRenderer::draw(juce::Graphics &g, Pass pass, bool splitModeActive,
     if (index > 0 && isContinuousSplitPair(*timelineNotes[index - 1], note))
     {
       leftLimit = static_cast<int>(std::lround(
-          0.5f * framesToSeconds(timelineNotes[index - 1]->getEndFrame() +
-                                  note.getStartFrame()) * pixelsPerSecond)) + 2;
+          splitBoundarySeconds(*timelineNotes[index - 1], note) * pixelsPerSecond)) + 2;
     }
     if (index + 1 < timelineNotes.size() &&
         isContinuousSplitPair(note, *timelineNotes[index + 1]))
     {
       rightLimit = static_cast<int>(std::lround(
-          0.5f * framesToSeconds(note.getEndFrame() +
-                                  timelineNotes[index + 1]->getStartFrame()) * pixelsPerSecond)) - 2;
+          splitBoundarySeconds(note, *timelineNotes[index + 1]) * pixelsPerSecond)) - 2;
     }
     return std::pair {leftLimit, rightLimit};
   };
@@ -341,6 +370,12 @@ void NoteRenderer::draw(juce::Graphics &g, Pass pass, bool splitModeActive,
           : nullptr;
   int globalTotalSamples =
       (drawBodies || drawHoverShadow) ? audioData.waveform.getNumSamples() : 0;
+  // The recording's squares summed once for all its notes, and kept for the
+  // repaints after (VisualWaveformEnvelope::BlockSums).
+  VisualWaveformEnvelope::BlockSums *sharedSums =
+      globalSamples != nullptr && VisualWaveformEnvelope::sharing()
+          ? &VisualWaveformEnvelope::sharedSums().of(globalSamples, globalTotalSamples)
+          : nullptr;
 
   auto getHighlightedShadowBounds = [&](const Note &note, float x, float y,
                                         float renderedWidth, float noteWidth,
@@ -356,10 +391,10 @@ void NoteRenderer::draw(juce::Graphics &g, Pass pass, bool splitModeActive,
     {
       const float sampleStartFrame = note.hasTimingPreview()
                                          ? static_cast<float>(note.getSrcStartFrame())
-                                         : note.getVisualStartFrame();
+                                         : note.getShownStartFrame();
       const float sampleEndFrame = note.hasTimingPreview()
                                        ? static_cast<float>(note.getSrcEndFrame())
-                                       : note.getVisualEndFrame();
+                                       : note.getShownEndFrame();
       startSample = static_cast<int>(framesToSeconds(sampleStartFrame) *
                                      audioData.sampleRate);
       endSample = static_cast<int>(framesToSeconds(sampleEndFrame) *
@@ -378,7 +413,8 @@ void NoteRenderer::draw(juce::Graphics &g, Pass pass, bool splitModeActive,
           renderedWidth, audioData.sampleRate, pixelsPerSecond, true, 1.0f,
           {},
           pitchToolController ? pitchToolController->getGainPreview(*project)
-                              : nullptr);
+                              : nullptr,
+          sharedSums);
       const float maxSample =
           shadowEnvelope.empty()
               ? 0.0f
@@ -393,16 +429,30 @@ void NoteRenderer::draw(juce::Graphics &g, Pass pass, bool splitModeActive,
 
     // As PianoRollComponent::getNoteHoverShadowBounds, which lays the
     // handles out: tall enough for the corner squares of both edges.
-    auto shadowBounds = shadowVisualBounds.expanded(4.0f, 4.0f);
+    // Its two sides on the note's own edges, not past them; above and
+    // below on whole points, as it was.
+    auto shadowBounds = shadowVisualBounds.expanded(0.0f, 4.0f);
     if (shadowBounds.getHeight() < PitchToolHandles::minHoverHeight)
       shadowBounds = shadowBounds.withSizeKeepingCentre(
           shadowBounds.getWidth(), PitchToolHandles::minHoverHeight);
-    return shadowBounds.getSmallestIntegerContainer();
+    const float top = std::floor(shadowBounds.getY());
+    return juce::Rectangle<float>(shadowBounds.getX(), top, shadowBounds.getWidth(),
+                                  std::ceil(shadowBounds.getBottom()) - top);
   };
 
   // Calculate visible time range for culling
   const double visibleStartTime = scrollX / pixelsPerSecond;
   const double visibleEndTime = (scrollX + componentWidth) / pixelsPerSecond;
+  // A body draws within its own span, its outlines a few points past it;
+  // one wholly outside the area being repainted is not worked out
+  // (PaintCulling.h). Not the overlay pass: its labels reach further.
+  const auto reachable = paintculling::reachableSpan(g, 8.0f);
+  // Up and down the same: a body reaches its waveform's height from its
+  // centre - the envelope is at most 1, the curve between its points
+  // overshoots by an eighth at most - or half a row for a plain one.
+  const auto reachableRows = paintculling::reachableRows(g, 8.0f);
+  const float bodyReach =
+      std::max(0.5f, 1.25f * 1.5f * coordMapper->getBlobHeightScale()) * pixelsPerSemitone;
 
   // What a note on Auto is rendered with (spec Q12), for its outline.
 
@@ -414,22 +464,28 @@ void NoteRenderer::draw(juce::Graphics &g, Pass pass, bool splitModeActive,
       continue;
 
     // Viewport culling: skip notes outside visible area
-    const double noteStartTime = framesToSeconds(note.getVisualStartFrame());
-    const double noteEndTime = framesToSeconds(note.getVisualEndFrame());
+    const double noteStartTime = framesToSeconds(note.getShownStartFrame());
+    const double noteEndTime = framesToSeconds(note.getShownEndFrame());
     if (noteEndTime < visibleStartTime || noteStartTime > visibleEndTime)
       continue;
 
     const float x = static_cast<float>(noteStartTime * pixelsPerSecond);
-    const float w = framesToSeconds(note.getVisualDurationFrames()) *
+    const float w = framesToSeconds(note.getShownDurationFrames()) *
                     pixelsPerSecond;
     const float h = pixelsPerSemitone;
     const float renderedWidth = std::max(w, 4.0f);
+    if (drawBodies &&
+        (x + renderedWidth < reachable.first || x > reachable.second))
+      continue;
 
     // Position at grid cell center for MIDI note, then offset by pitch adjustment
     const float baseGridCenterY =
         coordMapper->midiToY(note.getMidiNote()) + pixelsPerSemitone * 0.5f;
     const float pitchOffsetPixels = -note.getPitchOffset() * pixelsPerSemitone;
     const float y = baseGridCenterY + pitchOffsetPixels - h * 0.5f;
+    if (drawBodies && (y + h * 0.5f + bodyReach < reachableRows.first ||
+                       y + h * 0.5f - bodyReach > reachableRows.second))
+      continue;
     const bool isPreviewPlaybackNote =
         previewPlaybackActive && note.getEndFrame() > previewStartFrame &&
         note.getStartFrame() < previewEndFrame;
@@ -449,29 +505,56 @@ void NoteRenderer::draw(juce::Graphics &g, Pass pass, bool splitModeActive,
       if (shadowBounds.getWidth() < minimumHoverWidth)
       {
         const float centerX = x + renderedWidth * 0.5f;
-        shadowBounds.setX(static_cast<int>(std::floor(centerX - minimumHoverWidth * 0.5f)));
-        shadowBounds.setWidth(static_cast<int>(std::ceil(minimumHoverWidth)));
+        shadowBounds.setX(centerX - minimumHoverWidth * 0.5f);
+        shadowBounds.setWidth(minimumHoverWidth);
       }
       const auto [leftLimit, rightLimit] = getSplitHoverLimits(note);
-      shadowBounds.setX(std::max(shadowBounds.getX(), leftLimit));
-      shadowBounds.setRight(std::min(shadowBounds.getRight(), rightLimit));
+      if (leftLimit != std::numeric_limits<int>::min())
+        shadowBounds.setLeft(std::max(shadowBounds.getX(), static_cast<float>(leftLimit)));
+      if (rightLimit != std::numeric_limits<int>::max())
+        shadowBounds.setRight(std::min(shadowBounds.getRight(), static_cast<float>(rightLimit)));
       g.setColour(juce::Colours::white.withAlpha(0.08f));
-      g.fillRoundedRectangle(shadowBounds.toFloat(), 3.0f);
+      g.fillRoundedRectangle(shadowBounds, 3.0f);
       return;
     }
 
     if (drawBodies)
     {
+      // The bodies alone, or the lines alone (Parts). The note being
+      // auditioned and the notes being dragged are filled with the lines:
+      // their bodies are another at every paint.
+      const bool bodiesAlone =
+          (parts == Parts::bodies || parts == Parts::bodiesAsImages) && !drawHoveredBody;
+      const bool linesAlone = parts == Parts::lines && !drawHoveredBody;
+      // (A note shown where a stretch would put it is being dragged too.)
+      const bool withTheLines =
+          isPreviewPlaybackNote || note.hasTimingPreview() ||
+          std::find(liveNotes.begin(), liveNotes.end(), &note) != liveNotes.end();
+      if (bodiesAlone && withTheLines)
+        continue;
+      const auto synthEngine = fry::resolved(note);
+      // A note with nothing over its body has nothing to work out for the
+      // lines.
+      if (linesAlone && !withTheLines && !outlineColour.has_value() &&
+          !synthEngineColour::has(synthEngine) && !note.isSelected() && !note.isLocked())
+        continue;
+      const bool fillBodies = this->fillBodies && (!linesAlone || withTheLines);
+      const bool drawLines = !bodiesAlone;
       const auto [centreColour, sideColour] = gradientOf(note);
       const NoteGradientColours noteColours{centreColour, sideColour};
       juce::Rectangle<float> noteVisualBounds(x, y, renderedWidth, h);
       // The shape that was filled, for the pinned-track outline.
       juce::Path bodyShape;
+      // The whole shape where bodyShape left out runs off the clip, for a
+      // dashed outline (below).
+      juce::Path wholeShape;
       // The image path below hatches the body itself.
       bool bodyHatched = false;
-      // Outline-only pass: fill nothing, but build the same shapes.
+      // Outline-only pass: fill nothing, but build the same shapes. (The
+      // lines alone leave the clip as it is: their shapes are the ones the
+      // bodies were filled with, runs off the clip left out.)
       std::optional<juce::Graphics::ScopedSaveState> noFill;
-      if (!fillBodies)
+      if (!this->fillBodies)
       {
         noFill.emplace(g);
         g.reduceClipRegion(juce::Rectangle<int>());
@@ -485,10 +568,10 @@ void NoteRenderer::draw(juce::Graphics &g, Pass pass, bool splitModeActive,
       {
         const float sampleStartFrame = note.hasTimingPreview()
                                            ? static_cast<float>(note.getSrcStartFrame())
-                                           : note.getVisualStartFrame();
+                                           : note.getShownStartFrame();
         const float sampleEndFrame = note.hasTimingPreview()
                                          ? static_cast<float>(note.getSrcEndFrame())
-                                         : note.getVisualEndFrame();
+                                         : note.getShownEndFrame();
         startSample = static_cast<int>(framesToSeconds(sampleStartFrame) *
                                        audioData.sampleRate);
         endSample = static_cast<int>(framesToSeconds(sampleEndFrame) *
@@ -506,26 +589,51 @@ void NoteRenderer::draw(juce::Graphics &g, Pass pass, bool splitModeActive,
         // While a gain handle (amplitude, sibilant balance) is dragged, the
         // note at its new levels: the gain the edit will apply, smoothed
         // edges included, so a cut part comes back exactly as it will sound.
-        waveValues = VisualWaveformEnvelope::build(
-            samples, totalSamples, startSample, endSample, pointCount, w,
-            audioData.sampleRate, pixelsPerSecond, true, 1.0f, {},
-            pitchToolController ? pitchToolController->getGainPreview(*project)
-                                : nullptr);
+        const auto *gainPreview =
+            pitchToolController ? pitchToolController->getGainPreview(*project) : nullptr;
+        const auto build = [&]
+        {
+          return VisualWaveformEnvelope::build(
+              samples, totalSamples, startSample, endSample, pointCount, w,
+              audioData.sampleRate, pixelsPerSecond, true, 1.0f, {}, gainPreview,
+              sharedSums);
+        };
+        if (envelopesKept && gainPreview == nullptr)
+        {
+          // Worked out for the pass before, on the same notes (keepEnvelopes).
+          auto &kept = keptEnvelopes[&note];
+          const KeptEnvelope inputs{samples,    totalSamples, startSample,
+                                    endSample,  pointCount,   w,
+                                    pixelsPerSecond, static_cast<double>(audioData.sampleRate), {}};
+          if (kept.values.empty() || !kept.sameInputs(inputs))
+          {
+            kept = inputs;
+            kept.values = build();
+          }
+          waveValues = kept.values;
+        }
+        else
+          waveValues = build();
         if (note.hasTimingPreview())
           waveValues = layOutAsPlayed(waveValues, audioData, note);
 
         const size_t numPoints = waveValues.size();
         if (numPoints < 2)
         {
-          if (isPreviewPlaybackNote)
+          if (!fillBodies)
+          {
+            // The outline on its own: nothing to fill (the clip is empty).
+          }
+          else if (isPreviewPlaybackNote)
             g.setColour(juce::Colours::white.withAlpha(0.20f));
           else
             setNoteGradientFill(g, noteVisualBounds,
                                 noteVisualBounds.getCentreY(), noteColours);
 
-          g.fillRoundedRectangle(x, y, renderedWidth, h, 2.0f);
+          if (fillBodies)
+            g.fillRoundedRectangle(x, y, renderedWidth, h, 2.0f);
 
-          if (isPreviewPlaybackNote)
+          if (fillBodies && isPreviewPlaybackNote)
           {
             const float previewProgressX =
                 static_cast<float>(previewCurrentTime * pixelsPerSecond);
@@ -639,13 +747,14 @@ void NoteRenderer::draw(juce::Graphics &g, Pass pass, bool splitModeActive,
           // it keeps the full shape.
           const auto visible = g.getClipBounds();
           const auto clip = visible.toFloat().expanded(2.0f, 0.0f);
-          const bool cull = fillBodies && !visible.isEmpty();
+          const bool cull = this->fillBodies && !visible.isEmpty();
           const auto offscreen = [&](const juce::Point<float> &p)
           { return cull && (p.x < clip.getX() || p.x > clip.getRight()); };
           juce::Path waveformPath;
           waveformPath.preallocateSpace(
               static_cast<int>(outline.size()) * 3 + 8);
           waveformPath.startNewSubPath(outline.front());
+          bool leftOut = false;
           for (size_t i = 1; i < outline.size(); ++i)
           {
             const bool inRun = offscreen(outline[i]) &&
@@ -654,6 +763,7 @@ void NoteRenderer::draw(juce::Graphics &g, Pass pass, bool splitModeActive,
                                offscreen(outline[i + 1]);
             if (!inRun)
               waveformPath.lineTo(outline[i]);
+            leftOut = leftOut || inRun;
           }
 
           waveformPath.closeSubPath();
@@ -668,9 +778,10 @@ void NoteRenderer::draw(juce::Graphics &g, Pass pass, bool splitModeActive,
           // thicker than the note's own loudest part.
           const float noiseBandHeight =
               std::min(1.0f, outlineBounds.getHeight());
+          juce::Path bands;
           if (showBreathsAndSibilance)
           {
-            const auto bands = BreathSibilanceRenderer::noiseBands(
+            bands = BreathSibilanceRenderer::noiseBands(
                 audioData, note, x, renderedWidth, centerY, noiseBandHeight);
             waveformPath.addPath(bands);
             if (!bands.isEmpty())
@@ -678,8 +789,25 @@ void NoteRenderer::draw(juce::Graphics &g, Pass pass, bool splitModeActive,
           }
           noteVisualBounds = outlineBounds;
           bodyShape = waveformPath;
+          // (The outline on its own fills nothing below: its clip is empty.)
+          // 2026-12-03: dashes start where the path does, so a dashed
+          // outline drawn from the shortened path shifted its dashes with
+          // the clip - a repaint of part of the note (the playhead's strip,
+          // a part of a cached layer) did not meet the rest of it.
+          if (leftOut && synthEngineColour::has(fry::resolved(note)) &&
+              note.isNeutralForOriginalWaveform())
+          {
+            wholeShape.startNewSubPath(outline.front());
+            for (size_t i = 1; i < outline.size(); ++i)
+              wholeShape.lineTo(outline[i]);
+            wholeShape.closeSubPath();
+            wholeShape.addPath(bands);
+          }
 
-          if (isPreviewPlaybackNote)
+          if (!fillBodies)
+          {
+          }
+          else if (isPreviewPlaybackNote)
           {
             g.setColour(juce::Colours::white.withAlpha(0.20f));
             g.fillPath(waveformPath);
@@ -700,37 +828,46 @@ void NoteRenderer::draw(juce::Graphics &g, Pass pass, bool splitModeActive,
               g.fillPath(waveformPath);
             }
           }
-          else if (fillBodies)
+          else
           {
             const auto hatchInImage = [&](juce::Graphics &ig)
             {
               fillKeptFry(ig, audioData, note, waveformPath, x, renderedWidth, keptFry);
               if (showBreathsAndSibilance)
                 BreathSibilanceRenderer::hatchNoteBody(
-                    ig, audioData, note, waveformPath, x, renderedWidth);
+                    ig, audioData, note, waveformPath, noteVisualBounds, x, renderedWidth);
             };
-            fillBodyAsImage(g, waveformPath, noteVisualBounds, centerY,
-                            noteColours, hatchInImage);
+            if (bodiesAlone && parts == Parts::bodies)
+            {
+              // Into the picture of all the bodies (BodyLayer.h), filled by
+              // JUCE's own renderer as the image of one body is.
+              setNoteGradientFill(g, noteVisualBounds, centerY, noteColours);
+              g.fillPath(waveformPath);
+              hatchInImage(g);
+            }
+            else
+              fillBodyAsImage(g, waveformPath, noteVisualBounds, centerY,
+                              noteColours, hatchInImage, bodyImages);
             bodyHatched = true;
-          }
-          else
-          {
-            setNoteGradientFill(g, noteVisualBounds, centerY, noteColours);
-            g.fillPath(waveformPath);
           }
         }
       }
       else
       {
-        if (isPreviewPlaybackNote)
+        if (!fillBodies)
+        {
+          // The outline on its own: nothing to fill (the clip is empty).
+        }
+        else if (isPreviewPlaybackNote)
           g.setColour(juce::Colours::white.withAlpha(0.20f));
         else
           setNoteGradientFill(g, noteVisualBounds, noteVisualBounds.getCentreY(),
                               noteColours);
 
-        g.fillRoundedRectangle(x, y, renderedWidth, h, 2.0f);
+        if (fillBodies)
+          g.fillRoundedRectangle(x, y, renderedWidth, h, 2.0f);
 
-        if (isPreviewPlaybackNote)
+        if (fillBodies && isPreviewPlaybackNote)
         {
           const float previewProgressX =
               static_cast<float>(previewCurrentTime * pixelsPerSecond);
@@ -759,9 +896,11 @@ void NoteRenderer::draw(juce::Graphics &g, Pass pass, bool splitModeActive,
       // Hatch the unpitched parts (sibilants, breaths) of the body.
       if (fillBodies && showBreathsAndSibilance && !bodyHatched)
         BreathSibilanceRenderer::hatchNoteBody(g, audioData, note, bodyShape,
-                                               x, renderedWidth);
+                                               noteVisualBounds, x, renderedWidth);
 
       noFill.reset();
+      if (!drawLines)
+        continue;
       if (outlineColour.has_value() && !bodyShape.isEmpty())
       {
         g.setColour(*outlineColour);
@@ -773,7 +912,6 @@ void NoteRenderer::draw(juce::Graphics &g, Pass pass, bool splitModeActive,
       // has no outline. A note set to R3 that still plays the recording
       // (no edit of its own: R3 has nothing to shift) takes a thinner,
       // dashed outline: the choice is kept for when it is edited.
-      const auto synthEngine = fry::resolved(note);
       if (synthEngineColour::has(synthEngine) && !bodyShape.isEmpty())
       {
         g.setColour(synthEngineColour::of(synthEngine));
@@ -783,7 +921,8 @@ void NoteRenderer::draw(juce::Graphics &g, Pass pass, bool splitModeActive,
           const float dashes[] = {5.0f, 4.0f};
           juce::PathStrokeType(1.5f, juce::PathStrokeType::curved,
                                juce::PathStrokeType::butt)
-              .createDashedStroke(dashed, bodyShape, dashes, 2);
+              .createDashedStroke(dashed, wholeShape.isEmpty() ? bodyShape : wholeShape,
+                                  dashes, 2);
           g.fillPath(dashed);
         }
         else
@@ -803,7 +942,7 @@ void NoteRenderer::draw(juce::Graphics &g, Pass pass, bool splitModeActive,
       }
 
       // The lock, on the upper right corner (a note too narrow shows the grey alone).
-      if (note.isLocked() && fillBodies && noteVisualBounds.getWidth() >= 12.0f)
+      if (note.isLocked() && this->fillBodies && noteVisualBounds.getWidth() >= 12.0f)
       {
         const float lockRight = noteVisualBounds.getRight() - 2.0f;
         const float lockTop = noteVisualBounds.getY() + 1.5f;
@@ -1044,9 +1183,7 @@ void NoteRenderer::draw(juce::Graphics &g, Pass pass, bool splitModeActive,
       if (!isContinuousSplitPair(left, right))
         continue;
 
-      const float boundaryX =
-          0.5f * framesToSeconds(left.getEndFrame() + right.getStartFrame()) *
-          pixelsPerSecond;
+      const float boundaryX = splitBoundarySeconds(left, right) * pixelsPerSecond;
       if (boundaryX < static_cast<float>(scrollX) ||
           boundaryX > static_cast<float>(scrollX + componentWidth))
         continue;
@@ -1066,29 +1203,29 @@ void NoteRenderer::draw(juce::Graphics &g, Pass pass, bool splitModeActive,
         if (i > 0 && isContinuousSplitPair(*timelineNotes[i - 1], left))
         {
           firstHighlightLeft = static_cast<int>(std::lround(
-              0.5f * framesToSeconds(timelineNotes[i - 1]->getEndFrame() +
-                                      left.getStartFrame()) * pixelsPerSecond)) + 2;
+              splitBoundarySeconds(*timelineNotes[i - 1], left) * pixelsPerSecond)) + 2;
         }
         if (i + 2 < timelineNotes.size() &&
             isContinuousSplitPair(right, *timelineNotes[i + 2]))
         {
           secondHighlightRight = static_cast<int>(std::lround(
-              0.5f * framesToSeconds(right.getEndFrame() +
-                                      timelineNotes[i + 2]->getStartFrame()) * pixelsPerSecond)) - 2;
+              splitBoundarySeconds(right, *timelineNotes[i + 2]) * pixelsPerSecond)) - 2;
         }
 
         const auto highlightNote = [&](const Note &note, float noteY,
                                        int leftLimit, int rightLimit)
         {
-          const float noteX = framesToSeconds(note.getStartFrame()) * pixelsPerSecond;
-          const float noteWidth = framesToSeconds(note.getDurationFrames()) * pixelsPerSecond;
+          const float noteX = framesToSeconds(note.getEdgeStartFrame()) * pixelsPerSecond;
+          const float noteWidth = framesToSeconds(note.getEdgeDurationFrames()) * pixelsPerSecond;
           const float renderedWidth = std::max(noteWidth, 4.0f);
           auto shadowBounds = getHighlightedShadowBounds(
               note, noteX, noteY, renderedWidth, noteWidth, pixelsPerSemitone);
-          shadowBounds.setX(std::max(shadowBounds.getX(), leftLimit));
-          shadowBounds.setRight(std::min(shadowBounds.getRight(), rightLimit));
+          if (leftLimit != std::numeric_limits<int>::min())
+            shadowBounds.setLeft(std::max(shadowBounds.getX(), static_cast<float>(leftLimit)));
+          if (rightLimit != std::numeric_limits<int>::max())
+            shadowBounds.setRight(std::min(shadowBounds.getRight(), static_cast<float>(rightLimit)));
           g.setColour(juce::Colours::white.withAlpha(0.08f));
-          g.fillRoundedRectangle(shadowBounds.toFloat(), 3.0f);
+          g.fillRoundedRectangle(shadowBounds, 3.0f);
         };
 
         highlightNote(left, leftY, firstHighlightLeft, boundaryPixel);
@@ -1096,8 +1233,8 @@ void NoteRenderer::draw(juce::Graphics &g, Pass pass, bool splitModeActive,
 
         const auto drawAdjacentBoundary = [&](const Note &first, const Note &second)
         {
-          const float adjacentBoundaryX = 0.5f * framesToSeconds(
-              first.getEndFrame() + second.getStartFrame()) * pixelsPerSecond;
+          const float adjacentBoundaryX =
+              splitBoundarySeconds(first, second) * pixelsPerSecond;
           const float firstY = coordMapper->midiToY(first.getAdjustedMidiNote());
           const float secondY = coordMapper->midiToY(second.getAdjustedMidiNote());
           g.setColour(juce::Colour(0xFF9A9A9Au));
@@ -1124,10 +1261,11 @@ void NoteRenderer::draw(juce::Graphics &g, Pass pass, bool splitModeActive,
   {
     auto *guideNote = splitHandler->getSplitGuideNote();
     const float guideX = splitHandler->getSplitGuideX();
-    const int guideFrame = secondsToFrames(guideX / pixelsPerSecond);
+    const double guideFrame = static_cast<double>(guideX) / pixelsPerSecond *
+                              SAMPLE_RATE / HOP_SIZE;
 
-    if (guideFrame > guideNote->getStartFrame() &&
-        guideFrame < guideNote->getEndFrame())
+    if (guideFrame > guideNote->getExactStartFrame() &&
+        guideFrame < guideNote->getExactEndFrame())
     {
       g.setColour(juce::Colour(0xFF9A9A9Au));
       g.drawLine(guideX, splitHandler->getSplitGuideTop(), guideX,

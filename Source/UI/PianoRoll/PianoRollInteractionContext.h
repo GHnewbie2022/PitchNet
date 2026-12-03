@@ -64,6 +64,8 @@ public:
   double snapTimeToTimelineGrid(double timeSeconds) const;
   /** Snaps a timeline frame to the grid when warp snapping is on. */
   double snapWarpFrame(double frame) const;
+  // Whether snapWarpFrame moves a frame at all: Snap on, bars and beats shown.
+  bool snapsWarpFrames() const;
   double projectToTimeline(double projectSeconds) const;
   /** The part of the canvas on screen, in world coordinates. */
   juce::Rectangle<float> getVisibleWorldArea() const;

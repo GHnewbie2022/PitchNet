@@ -4,6 +4,7 @@
 #include "../../Utils/Localization.h"
 #include "../../Utils/UI/Theme.h"
 #include "AppFont.h"
+#include "../Main/PluginUiScale.h"
 #include <functional>
 #include <memory>
 
@@ -128,7 +129,9 @@ private:
     {
     public:
         StyledMessageDialog(juce::Component* parent, const juce::String& title, const juce::String& message, StyledMessageBox::IconType iconTypeValue)
-            : juce::DialogWindow(title, APP_COLOR_BACKGROUND, true)
+            // At the plug-in's interface size in the plug-in (PluginUiScale.h).
+            : juce::DialogWindow(title, APP_COLOR_BACKGROUND, true, true,
+                                 uiscale::factor(pluginuiscale::current()))
         {
             setOpaque(true);
             setUsingNativeTitleBar(false);

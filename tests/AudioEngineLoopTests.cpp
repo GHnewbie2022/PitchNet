@@ -256,6 +256,96 @@ void seekingEndsIt()
     engine.pause();
     CHECK(!engine.isPlayingRange() && !engine.isPlaying());
 }
+
+// 7. A held note let go (2026-12-03: "按住音符的 loop 試聽，聲音如果在中途放開會有
+// clicking 斷點的感覺" - the loop was cut where it stood): what the loop goes
+// on to fades out over kAuditionReleaseSeconds, with the transport paused or
+// playing after it; the audition is over for the window at once; one taken
+// up again while that fades is heard in full.
+void aHeldNoteLetGoFadesOut()
+{
+    const int length = static_cast<int>(kRate * 3);
+    juce::AudioBuffer<float> voice(1, length), held(1, static_cast<int>(kRate));
+    for (int i = 0; i < length; ++i)
+        voice.setSample(0, i, 0.25f);
+    for (int i = 0; i < held.getNumSamples(); ++i)
+        held.setSample(0, i, 0.8f);
+    const int fade = juce::roundToInt(AudioEngine::kAuditionReleaseSeconds * kRate);
+    CHECK(fade == 576);
+    // No step from a sample to the next larger than the fade's own.
+    const auto largestStep = [](const juce::AudioBuffer<float> &out, float from)
+    {
+        float worst = 0.0f, last = from;
+        for (int i = 0; i < out.getNumSamples(); ++i)
+        {
+            worst = std::max(worst, std::abs(out.getSample(0, i) - last));
+            last = out.getSample(0, i);
+        }
+        return worst;
+    };
+
+    for (const bool wasPlaying : {false, true})
+    {
+        AudioEngine engine;
+        engine.prepareToPlay(kBlock, kRate);
+        engine.loadWaveform(voice, static_cast<int>(kRate), false);
+        engine.beginAuditionLoop(held, static_cast<int>(kRate), false, 1);
+        const auto during = playBlocks(engine, 4);
+        CHECK(std::abs(during.getSample(0, 2000) - 0.8f) < 1.0e-6f && engine.isAuditioning());
+
+        // Let go, as MainComponent::finishDraggedNoteAudition does.
+        engine.endAuditionLoop();
+        if (wasPlaying)
+            engine.play();
+        else
+            engine.pause();
+        CHECK(!engine.isAuditioning()); // over, for the window
+        const auto after = playBlocks(engine, 4);
+        // Down from the note's level to silence, evenly, in the fade's time.
+        CHECK(std::abs(after.getSample(0, 0) - 0.8f) < 0.01f);
+        CHECK(std::abs(after.getSample(0, fade / 2) - 0.4f) < 0.01f);
+        CHECK(std::abs(after.getSample(0, fade - 1)) < 0.01f);
+        juce::AudioBuffer<float> faded(1, fade);
+        faded.copyFrom(0, 0, after, 0, 0, fade);
+        CHECK(largestStep(faded, 0.8f) <= 0.8f / static_cast<float>(fade) + 1.0e-5f);
+        // The rest of that block is silent; then the transport, if it plays.
+        for (int i = fade; i < 2 * kBlock; ++i)
+            CHECK(after.getSample(0, i) == 0.0f);
+        const float then = after.getSample(0, 3 * kBlock + 100);
+        CHECK(wasPlaying ? std::abs(then - 0.25f) < 1.0e-6f : then == 0.0f);
+        CHECK(engine.isPlaying() == wasPlaying);
+    }
+
+    // Taken up again while the last one fades: heard in full from its start.
+    {
+        AudioEngine engine;
+        engine.prepareToPlay(kBlock, kRate);
+        engine.loadWaveform(voice, static_cast<int>(kRate), false);
+        engine.beginAuditionLoop(held, static_cast<int>(kRate), false, 1);
+        playBlocks(engine, 2);
+        engine.endAuditionLoop();
+        engine.pause();
+        playBlocks(engine, 1); // 512 of the fade's 576
+        engine.beginAuditionLoop(held, static_cast<int>(kRate), false, 1);
+        CHECK(engine.isAuditioning());
+        const auto again = playBlocks(engine, 4);
+        CHECK(std::abs(again.getSample(0, 0) - 0.8f) < 1.0e-6f);
+        CHECK(std::abs(again.getSample(0, 2000) - 0.8f) < 1.0e-6f);
+    }
+    // Let go with nothing playing (the device stopped it): over at once.
+    {
+        AudioEngine engine;
+        engine.prepareToPlay(kBlock, kRate);
+        engine.loadWaveform(voice, static_cast<int>(kRate), false);
+        engine.beginAuditionLoop(held, static_cast<int>(kRate), false, 1);
+        engine.pause();
+        engine.endAuditionLoop();
+        CHECK(!engine.isAuditioning());
+        const auto out = playBlocks(engine, 2);
+        for (int i = 0; i < out.getNumSamples(); ++i)
+            CHECK(out.getSample(0, i) == 0.0f);
+    }
+}
 } // namespace
 
 int main()
@@ -267,6 +357,7 @@ int main()
     noClickAtTheWrap();
     aStretchPlayedOnce();
     seekingEndsIt();
+    aHeldNoteLetGoFadesOut();
     std::printf("AudioEngineLoopTests: all passed\n");
     return 0;
 }

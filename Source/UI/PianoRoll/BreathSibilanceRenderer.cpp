@@ -75,8 +75,8 @@ void forEachNoiseSpan(const AudioData &audioData, const Note &note, float x,
   const auto &labels = audioData.breathSibilance;
   const int sourceStart = note.getSrcStartFrame();
   const int sourceEnd = note.getSrcEndFrame();
-  const float visualStart = note.getVisualStartFrame();
-  const float visualLength = note.getVisualDurationFrames();
+  const float visualStart = note.getShownStartFrame();
+  const float visualLength = note.getShownDurationFrames();
   if (labels.empty() || width <= 2.0f || sourceEnd <= sourceStart ||
       !(visualLength > 0.0f))
     return;
@@ -120,8 +120,8 @@ juce::Path noiseBands(const AudioData &audioData, const Note &note, float x,
 }
 
 void hatchNoteBody(juce::Graphics &g, const AudioData &audioData,
-                   const Note &note, const juce::Path &bodyShape, float x,
-                   float width)
+                   const Note &note, const juce::Path &bodyShape,
+                   juce::Rectangle<float> wholeBounds, float x, float width)
 {
   if (bodyShape.isEmpty())
     return;
@@ -137,7 +137,7 @@ void hatchNoteBody(juce::Graphics &g, const AudioData &audioData,
                    { return breathsibilance::isNoise(label); }))
     return;
 
-  const auto bounds = bodyShape.getBounds();
+  const auto bounds = wholeBounds;
   juce::Graphics::ScopedSaveState state(g);
   g.reduceClipRegion(bodyShape);
   forEachNoiseSpan(audioData, note, x, width, [&](float left, float right) {

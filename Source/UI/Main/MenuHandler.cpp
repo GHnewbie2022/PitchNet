@@ -83,6 +83,8 @@ juce::PopupMenu MenuHandler::getMenuForIndex(int menuIndex, const juce::String& 
                 menu.addCommandItem(commandManager, CommandIDs::selectAll);
                 menu.addCommandItem(commandManager, CommandIDs::locatorsToClip);
                 menu.addCommandItem(commandManager, CommandIDs::toggleSnap);
+                menu.addCommandItem(commandManager, CommandIDs::soloEditedTrack);
+                menu.addCommandItem(commandManager, CommandIDs::muteEditedTrack);
                 menu.addSeparator();
                 menu.addCommandItem(commandManager, CommandIDs::fourierFilter);
                 menu.addSeparator();
@@ -95,6 +97,12 @@ juce::PopupMenu MenuHandler::getMenuForIndex(int menuIndex, const juce::String& 
             const char* keys[] = {"menu.note_colour_accuracy", "menu.note_colour_track", "menu.note_colour_key"};
             for (int mode = 0; mode < 3; ++mode)
                 menu.addItem(kNoteColouringBaseId + mode, TR(keys[mode]), true, mode == now);
+            // For tests: the frame monitor and its test (2026-12-03).
+            if (commandManager) {
+                menu.addSeparator();
+                menu.addCommandItem(commandManager, CommandIDs::frameMonitor);
+                menu.addCommandItem(commandManager, CommandIDs::frameRateTest);
+            }
         }
     }
 

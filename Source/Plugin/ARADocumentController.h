@@ -346,6 +346,10 @@ private:
   juce::ARAPlaybackRegion *lastPreviewRegion = nullptr;
   bool wasPreviewing = false;
   std::shared_ptr<juce::AudioBuffer<float>> lastAuditionBuffer;
+  // A held note let go: the samples its loop still fades out over, and how
+  // long the fade is (as AudioEngine::endAuditionLoop).
+  int loopReleaseRemaining = 0;
+  int loopReleaseTotal = 0;
   double sampleRate = 44100.0;
   int numChannels = 2;
 };

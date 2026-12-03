@@ -53,6 +53,7 @@
 #include "../../Source/UI/Wizard/WizardOverlay.h"
 #include "../../Source/UI/Main/ExportHelper.h"
 #include "../../Source/UI/PianoRoll/NoteSplitter.h"
+#include "../../Source/UI/PianoRoll/PaintCulling.h"
 #include "../../Source/UI/PianoRoll/PianoRollInteractionContext.h"
 
 #include "../../Source/JuceHeader.h"
@@ -3900,6 +3901,27 @@ int main(int argc, char **argv)
         high = std::max(high, note.getMidiNote());
       }
     roll.centerOnPitchRange(low - 2.0f, high + 2.0f);
+    {
+      // SHOT_VIEW=<pps>,<pixels a semitone>,<scrollX>,<scrollY>,<width>,<height>:
+      // the view as a frame-rate log has it (input_*.jsonl: pps0, ppsY0,
+      // scrollX0, scrollY0, viewW, viewH - the size of the rows' area).
+      const auto view = juce::StringArray::fromTokens(
+          juce::SystemStats::getEnvironmentVariable("SHOT_VIEW", ""), ",", "");
+      if (view.size() == 6)
+      {
+        roll.setSize(roll.getWidth() + view[4].getIntValue() - roll.getVisibleContentWidth(),
+                     roll.getHeight() + view[5].getIntValue() - roll.getVisibleContentHeight());
+        CoordinateMapper::setMinPixelsPerSecond(1.0f); // the standalone's
+        roll.setPixelsPerSecond(view[0].getFloatValue());
+        roll.setPixelsPerSemitone(view[1].getFloatValue());
+        roll.setScrollX(view[2].getDoubleValue());
+        roll.setScrollY(view[3].getDoubleValue());
+        std::printf("view %d x %d, %.4f px/s, %.4f px a semitone, at %.1f, %.1f\n",
+                    roll.getVisibleContentWidth(), roll.getVisibleContentHeight(),
+                    roll.getPixelsPerSecond(), roll.getPixelsPerSemitone(), roll.getScrollX(),
+                    roll.getScrollY());
+      }
+    }
     if (hoverIndex >= 0 && hoverIndex < static_cast<int>(project.getNotes().size()))
     {
       const auto &note = project.getNotes()[static_cast<size_t>(hoverIndex)];
@@ -3929,16 +3951,51 @@ int main(int argc, char **argv)
     {
       // How long the whole view takes to draw (20 times, the median): to
       // compare a song with changes of key against one without.
+      // SHOT_DRAWS=<n>: that many (to profile it); SHOT_STRIP=<px>: only a
+      // strip that wide down the middle, as the playhead repaints in playback.
+      // SHOT_NO_CULL=1: every layer works out all of the view even for a
+      // strip, as before 2026-12-03 (PaintCulling.h), to compare.
+      if (juce::SystemStats::getEnvironmentVariable("SHOT_NO_CULL", "0") == "1")
+        paintculling::enabled() = false;
+      // SHOT_BODIES=one: the edited lead's bodies drawn one by one, each
+      // followed by its lines, as before the evening of 2026-12-03
+      // (BodyLayer.h); =lines_last: one by one, the lines after them all;
+      // =software: from their picture, filled by JUCE's own renderer.
+      // Otherwise from their picture as in the App.
+      const auto bodiesHow = juce::SystemStats::getEnvironmentVariable("SHOT_BODIES", "");
+      if (bodiesHow == "one" || bodiesHow == "lines_last")
+        bodylayer::enabled() = false;
+      if (bodiesHow == "lines_last")
+        bodylayer::linesLast() = true;
+      if (bodiesHow == "software")
+        bodylayer::filledBySystem() = false;
+      const int draws = std::max(1, juce::SystemStats::getEnvironmentVariable("SHOT_DRAWS", "20").getIntValue());
+      const int strip = juce::SystemStats::getEnvironmentVariable("SHOT_STRIP", "0").getIntValue();
+      const auto area = strip > 0 ? roll.getLocalBounds().withSizeKeepingCentre(strip, roll.getHeight())
+                                  : roll.getLocalBounds();
       std::vector<double> times;
-      for (int k = 0; k < 20; ++k)
+      juce::Image last;
+      for (int k = 0; k < draws; ++k)
       {
         const double began = juce::Time::getMillisecondCounterHiRes();
-        const auto image = roll.createComponentSnapshot(roll.getLocalBounds(), true, 2.0f);
+        last = roll.createComponentSnapshot(area, true, 2.0f);
         times.push_back(juce::Time::getMillisecondCounterHiRes() - began);
-        juce::ignoreUnused(image);
+      }
+      if (strip > 0)
+      {
+        // The strip as drawn by itself, beside the whole view (output), to
+        // compare with that view's middle.
+        juce::FileOutputStream stream(output.withFileExtension("strip.png"));
+        if (stream.openedOk())
+        {
+          stream.setPosition(0);
+          stream.truncate();
+          juce::PNGImageFormat().writeImageToStream(last, stream);
+        }
       }
       std::sort(times.begin(), times.end());
-      std::printf("draw %.2f ms (median of 20, 1400 x 700 at 2x)\n", times[times.size() / 2]);
+      std::printf("draw %.2f ms (median of %d, %d x %d at 2x)\n", times[times.size() / 2], draws,
+                  area.getWidth(), area.getHeight());
     }
     std::printf("shot %s\n", writePng(roll, output) ? "ok" : "FAILED");
     return 0;

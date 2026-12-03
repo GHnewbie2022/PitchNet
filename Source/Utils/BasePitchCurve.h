@@ -26,6 +26,11 @@ public:
         int startFrame;
         int endFrame;
         float midiNote;
+        // Where between two frames its edges are (Note::getStartOffset): the
+        // pitch passes from a note to the next halfway between the two edges
+        // as they are, to the millisecond.
+        float startOffset = 0.0f;
+        float endOffset = 0.0f;
     };
 
     // Accessors for incremental preview utilities.
@@ -39,6 +44,12 @@ public:
 
     // Generate smoothed base pitch for multiple notes
     static std::vector<float> generateForNotes(const std::vector<NoteSegment>& notes, int totalFrames);
+
+    // (tests) generateForNotes keeps the curves it worked out last and, for
+    // notes that differ from a kept list along a short stretch, works out
+    // that stretch alone: the same curve to the bit. Off, every call works
+    // out the whole curve. Either way what was kept is let go.
+    static void keepCurves(bool keep);
 
     // Calculate delta pitch (actual F0 in MIDI - base pitch)
     static std::vector<float> calculateDeltaPitch(const std::vector<float>& f0Values,

@@ -32,9 +32,46 @@ public:
     // Source frame range (position in original waveform, fixed after detection)
     int getSrcStartFrame() const { return srcStartFrame; }
     int getSrcEndFrame() const { return srcEndFrame; }
-    void setSrcStartFrame(int frame) { srcStartFrame = frame; }
-    void setSrcEndFrame(int frame) { srcEndFrame = frame; }
+    // (Another frame is another edge: where between two frames the old one
+    // was goes with it. Code that only moves a note along keeps its offsets.)
+    void setSrcStartFrame(int frame)
+    {
+        if (frame != srcStartFrame)
+            srcStartOffset = startOffset = 0.0f;
+        srcStartFrame = frame;
+    }
+    void setSrcEndFrame(int frame)
+    {
+        if (frame != srcEndFrame)
+            srcEndOffset = endOffset = 0.0f;
+        srcEndFrame = frame;
+    }
     int getSrcDurationFrames() const { return srcEndFrame - srcStartFrame; }
+
+    // Where between two frames an edge is (2026-12-03, the user dragging an
+    // edge far in: "怎麼拖都是這五格，無法到達這五張照片之間的任意位置" -
+    // an edge was a whole frame of the analysis, 11.6 ms, 32 pixels on his
+    // screen). The frames above stay whole: the pitch is one value a frame,
+    // and a frame is the note's whose edges, rounded, hold it.
+    //
+    // The source offset is where the edge was put, in frames of the
+    // recording past the frame above (half a frame either way). The other
+    // is the same place on the timeline, past the timeline frame
+    // (warp::placeEdgeOffsets works it out; the same number where nothing
+    // is stretched): where the edge is drawn and where the base pitch
+    // passes from one note to the next.
+    float getSrcStartOffset() const { return srcStartOffset; }
+    float getSrcEndOffset() const { return srcEndOffset; }
+    void setSrcStartOffset(float frames) { srcStartOffset = frames; }
+    void setSrcEndOffset(float frames) { srcEndOffset = frames; }
+    double getExactSrcStartFrame() const { return static_cast<double>(srcStartFrame) + srcStartOffset; }
+    double getExactSrcEndFrame() const { return static_cast<double>(srcEndFrame) + srcEndOffset; }
+    float getStartOffset() const { return startOffset; }
+    float getEndOffset() const { return endOffset; }
+    void setStartOffset(float frames) { startOffset = frames; }
+    void setEndOffset(float frames) { endOffset = frames; }
+    double getExactStartFrame() const { return static_cast<double>(startFrame) + startOffset; }
+    double getExactEndFrame() const { return static_cast<double>(endFrame) + endOffset; }
 
     // The source ranges of the notes the analysis detected that this note
     // covers: one, its own, straight after analysis; several after merges;
@@ -70,6 +107,24 @@ public:
     // false (and changes nothing) without it.
     bool restoreAnalysisPitch();
 
+    // What the note was centred on (its unedited centre) each time it was
+    // cut in two, kept by both halves: gluing the two together again gives
+    // the note back where it was (NoteSplitter::mergeNotes). Without it the
+    // glued note was centred on the mean of its recorded pitch - which is
+    // not what the analysis gave a note whose edge had been dragged, so it
+    // moved and changed colour (2026-12-04, the user: "剪完再粘貼會導致音符
+    // 色塊移動或者變色"). The last entry is the last cut; two notes are the
+    // halves of one cut when their last entries are the same.
+    struct SplitMark
+    {
+        std::int64_t token = 0; // the cut (one more than any in the project)
+        float centre = 0.0f;    // the whole note's unedited centre
+        bool operator==(const SplitMark& o) const { return token == o.token && centre == o.centre; }
+        bool operator!=(const SplitMark& o) const { return !(*this == o); }
+    };
+    const std::vector<SplitMark>& getSplitMarks() const { return splitMarks; }
+    void setSplitMarks(std::vector<SplitMark> marks) { splitMarks = std::move(marks); }
+
     // Destination frame range (position in output timeline, can be changed)
     int getStartFrame() const { return startFrame; }
     int getEndFrame() const { return endFrame; }
@@ -96,6 +151,25 @@ public:
     {
         return getVisualEndFrame() - getVisualStartFrame();
     }
+    // Where the note's edges are drawn: as above, and between two frames
+    // where an edge was put (getStartOffset). What is inside the note is
+    // laid out by the frames above.
+    float getShownStartFrame() const
+    {
+        return timingPreviewStartActive ? timingPreviewStartFrame
+                                        : static_cast<float>(getExactStartFrame());
+    }
+    float getShownEndFrame() const
+    {
+        return timingPreviewEndActive ? timingPreviewEndFrame
+                                      : static_cast<float>(getExactEndFrame());
+    }
+    float getShownDurationFrames() const { return getShownEndFrame() - getShownStartFrame(); }
+    // Where the edges are, a drag in progress aside: what a click is told
+    // by.
+    float getEdgeStartFrame() const { return static_cast<float>(getExactStartFrame()); }
+    float getEdgeEndFrame() const { return static_cast<float>(getExactEndFrame()); }
+    float getEdgeDurationFrames() const { return getEdgeEndFrame() - getEdgeStartFrame(); }
     void setTimingPreviewStartFrame(float frame)
     {
         timingPreviewStartFrame = frame;
@@ -388,6 +462,10 @@ private:
     // Destination position in the output timeline
     int startFrame = 0;
     int endFrame = 0;
+    float srcStartOffset = 0.0f; // see getSrcStartOffset()
+    float srcEndOffset = 0.0f;
+    float startOffset = 0.0f;
+    float endOffset = 0.0f;
     float timingPreviewStartFrame = 0.0f;
     float timingPreviewEndFrame = 0.0f;
     bool timingPreviewStartActive = false;
@@ -425,6 +503,7 @@ private:
 
     std::vector<float> f0Values;
     std::vector<SourceSpan> analysisSpans;
+    std::vector<SplitMark> splitMarks;
     bool renderedEdit = false; // Audio for this note is present in the composite
     SynthEngine synthEngine = SynthEngine::Auto;
     bool locked = false;              // see isLocked()

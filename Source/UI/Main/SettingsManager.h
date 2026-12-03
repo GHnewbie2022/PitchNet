@@ -5,6 +5,7 @@
 #include "../../Audio/SynthesisEngineType.h"
 #include "../../Audio/Vocoder.h"
 #include "../../JuceHeader.h"
+#include "../../Models/Project.h"
 #include "ExportHelper.h"
 #include "../../Utils/PlatformPaths.h"
 #include "../../Utils/UI/UiScale.h"
@@ -103,7 +104,23 @@ public:
   }
   // The interface size the user picked: 100, 150 or 200 (UiScale.h).
   int getUiScalePercent() const { return uiScalePercent; }
-  void setUiScalePercent(int percent) { uiScalePercent = uiscale::snapped(percent); }
+  void setUiScalePercent(int percent)
+  {
+    uiScalePercent = uiscale::snapped(percent);
+    uiScaleChosenHere = true;
+  }
+  // The plug-in's, a value of its own (the user, 2026-12-03; PluginUiScale.h).
+  int getPluginUiScalePercent() const { return pluginUiScalePercent; }
+  void setPluginUiScalePercent(int percent)
+  {
+    pluginUiScalePercent = uiscale::snapped(percent);
+    pluginUiScaleChosenHere = true;
+  }
+  /** The size saved under `key`: the one chosen here, else the one in the
+   *  file now (the standalone and the plug-in's host each read the file once
+   *  and save all of it; the other may have chosen its size since), else
+   *  `mine`. */
+  static int sizeToSave(bool chosenHere, int mine, const juce::var &stored, const juce::Identifier &key);
   bool getShowBreathsAndSibilance() const { return showBreathsAndSibilance; }
   void setNoiseVisibility(bool show) { showBreathsAndSibilance = show; }
   bool getLiveAuditionEnabled() const { return liveAuditionEnabled; }
@@ -158,6 +175,10 @@ public:
   bool getShowActualF0Debug() const { return showActualF0Debug; }
   bool getShowCleanedF0Debug() const { return showCleanedF0Debug; }
   bool getShowVocoderF0Debug() const { return showVocoderF0Debug; }
+  // The right panel's settings kept for every project (EditPreferences):
+  // the grid, the ruler, the snapping, Snap (J).
+  EditPreferences getEditPreferences() const { return editPreferences; }
+  void setEditPreferences(const EditPreferences &preferences) { editPreferences = preferences; }
 
   // Callbacks
   std::function<void()> onSettingsChanged;
@@ -190,6 +211,7 @@ private:
   // ARA starts in Track mode unless the user saved a different preference.
   bool trackViewMode = true;
   bool useDawTrackColour = true;
+  EditPreferences editPreferences;
   bool showDeltaPitch = true;
   bool showBasePitch = false;
   bool showSegmentsDebug = false;
@@ -205,6 +227,9 @@ private:
   juce::String skippedUpdateVersion;
   double uiBrightnessPercent = 100.0;
   int uiScalePercent = uiscale::kDefault;
+  int pluginUiScalePercent = uiscale::kDefault;
+  bool uiScaleChosenHere = false;
+  bool pluginUiScaleChosenHere = false;
   bool showBreathsAndSibilance = true;
   bool liveAuditionEnabled = false;
   bool followPlayback = true;

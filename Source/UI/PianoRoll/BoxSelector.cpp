@@ -35,8 +35,8 @@ std::vector<Note*> BoxSelector::getNotesInRect(Project* project, CoordinateMappe
         if (note.isRest())
             continue;
 
-        float noteX = framesToSeconds(note.getStartFrame()) * mapper->getPixelsPerSecond();
-        float noteW = framesToSeconds(note.getDurationFrames()) * mapper->getPixelsPerSecond();
+        float noteX = framesToSeconds(note.getEdgeStartFrame()) * mapper->getPixelsPerSecond();
+        float noteW = framesToSeconds(note.getEdgeDurationFrames()) * mapper->getPixelsPerSecond();
         float noteY = mapper->midiToY(note.getAdjustedMidiNote());
         float noteH = mapper->getPixelsPerSemitone();
 

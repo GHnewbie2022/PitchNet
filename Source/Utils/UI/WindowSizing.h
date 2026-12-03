@@ -35,6 +35,25 @@ inline std::optional<juce::Point<int>> rememberedSizeToApply(bool pluginMode, in
   return juce::Point<int>(width, height);
 }
 
+/**
+ * The same for a track file read as one of a song's tracks (`trackOfSong`:
+ * the song has a song file, or other tracks): not given to the window.
+ * Each track file remembers the window as it was when that track was last
+ * saved, and only the tracks changed are written - so a song's tracks
+ * remember different windows, and opening the song resized the window once
+ * for each as it was read (2026-12-04, the user: "讀取每一條 track 會讓 UI
+ * 界面縮放忽大忽小" - one track remembered 640 x 689, the next 1280 x 689).
+ * The window stays as the App has it (config.json's, the size it was left
+ * at). A track file opened on its own still brings its window.
+ */
+inline std::optional<juce::Point<int>> rememberedSizeToApply(bool pluginMode, bool trackOfSong,
+                                                             int width, int height)
+{
+  if (trackOfSong)
+    return std::nullopt;
+  return rememberedSizeToApply(pluginMode, width, height);
+}
+
 const juce::Displays::Display *getPrimaryDisplay();
 const juce::Displays::Display *getDisplayForComponent(
     const juce::Component *component);

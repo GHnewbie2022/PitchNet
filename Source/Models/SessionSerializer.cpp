@@ -48,8 +48,6 @@ juce::var settingsToJson(const SongSettings& settings)
     object->setProperty("tempoBpm", settings.tempoBpm);
     object->setProperty("beatNumerator", settings.beatNumerator);
     object->setProperty("beatDenominator", settings.beatDenominator);
-    object->setProperty("gridDivision", static_cast<int>(settings.gridDivision));
-    object->setProperty("displayMode", static_cast<int>(settings.displayMode));
     return juce::var(object);
 }
 
@@ -64,18 +62,13 @@ SongSettings settingsFromJson(const juce::var& json)
     bounds.setTimelineTempoBpm(static_cast<double>(json.getProperty("tempoBpm", 120.0)));
     bounds.setTimelineBeatSignature(static_cast<int>(json.getProperty("beatNumerator", 4)),
                                     static_cast<int>(json.getProperty("beatDenominator", 4)));
-    bounds.setTimelineGridDivision(static_cast<TimelineGridDivision>(
-        static_cast<int>(json.getProperty("gridDivision", static_cast<int>(TimelineGridDivision::Quarter)))));
-    bounds.setTimelineDisplayMode(static_cast<int>(json.getProperty("displayMode", 0)) == 1
-                                      ? TimelineDisplayMode::Time
-                                      : TimelineDisplayMode::Beats);
+    // "gridDivision" and "displayMode" (before 2026-12-03) are not read:
+    // they are the user's for every project now (EditPreferences).
     settings.set = true;
     settings.pitchReferenceHz = bounds.getPitchReferenceHz();
     settings.tempoBpm = bounds.getTimelineTempoBpm();
     settings.beatNumerator = bounds.getTimelineBeatNumerator();
     settings.beatDenominator = bounds.getTimelineBeatDenominator();
-    settings.gridDivision = bounds.getTimelineGridDivision();
-    settings.displayMode = bounds.getTimelineDisplayMode();
     return settings;
 }
 

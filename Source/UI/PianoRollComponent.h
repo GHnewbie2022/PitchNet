@@ -8,6 +8,8 @@
 #include "../Utils/BasePitchPreview.h"
 #include "../Undo/UndoActions.h"
 #include "Commands.h"
+#include "PianoRoll/AdaptiveGrid.h"
+#include "PianoRoll/BodyLayer.h"
 #include "PianoRoll/BoxSelector.h"
 #include "PianoRoll/CoordinateMapper.h"
 #include "PianoRoll/GridRenderer.h"
@@ -39,6 +41,7 @@ class SelectHandler;
 class SplitHandler;
 class PitchShaperHandler;
 class WarpHandler;
+class FrameMonitor;
 
 /**
  * Piano roll component for displaying and editing notes.
@@ -61,7 +64,12 @@ public:
   // Where the notes begin: below the accompaniment's lane, when there is one
   // (CoordinateMapper::setLaneHeight).
   static inline int &headerHeight = CoordinateMapper::headerHeight;
-  static constexpr juce::int64 minDragRepaintInterval = 16; // ~60fps max
+  // A drag with the main tool repaints at most this often (ms between two):
+  // every refresh of a 120 Hz screen. (16 until 2026-12-03, "~60fps max":
+  // measured on the user's song, a note dragged up and down 51 frames a
+  // second and 92 to 94 with 7, an edge 59 and 76 to 79, no more refreshes
+  // missed. To measure: PITCHNET_DRAG_REPAINT_MS.)
+  static inline juce::int64 minDragRepaintInterval = 7;
 
   PianoRollComponent();
   ~PianoRollComponent() override;
@@ -94,6 +102,9 @@ public:
   void requestCanvasKeyboardFocus();
 
   // ScrollBar::Listener
+  // The view takes on the scroll bars' positions now, not at their next
+  // notice (before a zoom, which counts from the view).
+  void followScrollBarsNow();
   void scrollBarMoved(juce::ScrollBar *scrollBar,
                       double newRangeStart) override;
 
@@ -264,10 +275,19 @@ public:
   void setTimelineBeatSignature(int numerator, int denominator);
   void setTimelineTempoBpm(double bpm);
   void setTimelineGridDivision(TimelineGridDivision division);
+  // The adaptive grid's step at the present zoom (AdaptiveGrid.h); the
+  // grid in use when the division is Adaptive.
+  adaptiveGrid::Step getAdaptiveGridStep() const;
+  // Told, after the canvas is drawn, when the adaptive grid shown there
+  // has another step (the zoom or the tempo changed it).
+  std::function<void(adaptiveGrid::Step)> onAdaptiveGridChanged;
   // Snap (the toolbar's magnet, J): everything placed on the time grid - the
   // loop range and the warp anchors - snaps to it, as one switch (Cubase's).
   void setTimelineSnap(bool enabled);
   bool isTimelineSnapOn() const { return timelineSnap; }
+  /** The grid, the ruler's mode, the snapping and Snap (J) read again from
+   *  EditPreferences (changed outside this view). */
+  void refreshEditPreferences();
   void toggleTimelineSnap() { setTimelineSnap(!timelineSnap); }
   std::function<void(bool)> onTimelineSnapChanged;
 
@@ -281,6 +301,21 @@ public:
   // Scroll
   void setScrollX(double x);
   double getScrollX() const { return scrollX; }
+  // What the kept note bodies did since this was last asked, and what they
+  // take (tests).
+  bodyimage::Cache::Work takeBodyImageWork() { return bodyImages.takeWork(); }
+  size_t bodyImageBytes() const { return bodyImages.keptBytes(); }
+  /** What the picture of the bodies did since the roll was made (BodyLayer.h). */
+  const bodylayer::Layer::Work &bodyLayerWork() const { return bodyLayer.workInAll(); }
+  size_t bodyLayerBytes() const { return bodyLayer.keptBytes(); }
+  size_t bodyLayerTiles() const { return bodyLayer.keptTiles(); }
+  bool bodyLayerHasSnapshot() const { return bodyLayer.hasSnapshot(); }
+  // Where a scroll is going: the scroll bars' positions. The wheel moves
+  // them, and the view takes them on at their next (asynchronous) notice.
+  juce::Point<double> getScrollTarget() const
+  {
+    return {horizontalScrollBar.getCurrentRangeStart(), verticalScrollBar.getCurrentRangeStart()};
+  }
   void setScrollY(double y);
   double getScrollY() const { return scrollY; }
   // End of the scrollable timeline, in the canvas's (project) time.
@@ -306,11 +341,29 @@ public:
   int getVisibleContentHeight() const;
   void setHorizontalScrollBarVisible(bool shouldShow);
 
+  // The frame monitor (PianoRoll/FrameMonitor.h, for tests): while shown,
+  // its box sits in the view's top right corner and counts this view's
+  // paints.
+  void setFrameMonitorShown(bool shown);
+  bool isFrameMonitorShown() const { return frameMonitor != nullptr; }
+  FrameMonitor *getFrameMonitor() const { return frameMonitor.get(); }
+  // Where the notes in view are, in this component's coordinates: each
+  // body's centre, left to right. For a test that moves a pointer over them
+  // (Main/FrameRateScript.h).
+  std::vector<juce::Point<float>> noteCentresInView() const;
+  // (tests) The body's box of the widest note wholly in view, in the
+  // component's points; empty without one.
+  juce::Rectangle<float> widestNoteBoxInView() const;
+  const Note *getHoveredNote() const { return hoveredNote; }
+  // How many times a cached layer (pinned leads, inactive regions) was
+  // drawn again: a scroll inside its area only places it (tests).
+  int getLayerDraws() const { return layerDraws; }
+
   // Edit mode
   void setEditMode(EditMode mode);
 
   // The restore menu's actions (also used by tests).
-  enum class NoteRestoreMode { Pitch, Formant, Amplitude, All };
+  enum class NoteRestoreMode { Pitch, Formant, Amplitude, All, Edges };
   void resetNoteEdits(Note &note, NoteRestoreMode mode = NoteRestoreMode::Pitch);
   EditMode getEditMode() const { return editMode; }
 
@@ -523,6 +576,10 @@ private:
   std::vector<Note *> getResetTargetNotes(Note &note) const;
   // Recuts the note (and the selected notes) the way the analysis cut them.
   std::unique_ptr<UndoableAction> createRestoreSeparationAction(Note &note);
+  /** "Restore edges" for the note (the selected notes when it is one of
+   *  several): each one's ends back where the analysis put them
+   *  (NoteSplitter::restoredEdgesFor). Null when none has moved. */
+  std::unique_ptr<UndoableAction> createRestoreEdgesAction(Note &note);
   // Runs a Restore action, records it, and reports it via
   // onHistoryActionApplied so it is processed like undo/redo.
   void applyRestoreAction(std::unique_ptr<UndoableAction> action);
@@ -555,9 +612,12 @@ private:
   std::unique_ptr<PitchCurveRenderer> pitchCurveRenderer;
   std::unique_ptr<NoteRenderer> previewNoteRenderer;
   std::unique_ptr<PitchCurveRenderer> previewCurveRenderer;
+  // What a cached layer (inactive regions, pinned leads) was drawn for. Not
+  // the scroll position: the layer covers an area of the canvas around the
+  // view (LayerStrip.h), and a scroll inside it only places it elsewhere.
   struct InactiveLayerKey
   {
-    double scrollX = 0.0, scrollY = 0.0, displayOffset = 0.0;
+    double displayOffset = 0.0;
     float pixelsPerSecond = 0.0f, pixelsPerSemitone = 0.0f;
     float blobHeightScale = 1.0f;
     int width = 0, height = 0;
@@ -565,8 +625,7 @@ private:
     bool showDeltaPitch = false, showBasePitch = false;
     bool operator==(const InactiveLayerKey &o) const
     {
-      return scrollX == o.scrollX && scrollY == o.scrollY &&
-             displayOffset == o.displayOffset &&
+      return displayOffset == o.displayOffset &&
              pixelsPerSecond == o.pixelsPerSecond &&
              pixelsPerSemitone == o.pixelsPerSemitone &&
              blobHeightScale == o.blobHeightScale && width == o.width &&
@@ -602,8 +661,54 @@ private:
   void syncTrackPreviewSelection();
   InactiveLayerKey inactiveLayerKey;
   juce::Image inactiveLayer;
+  juce::Rectangle<int> inactiveLayerArea; // world pixels the image covers
+  juce::Point<double> inactiveLayerScroll; // the scroll it was drawn at
+  bool inactiveLayerStrips = false;        // drawn with strips on
   InactiveLayerKey pinnedLayerKey;
+  // This lead's note bodies, kept from paint to paint (BodyImageCache.h).
+  bodyimage::Cache bodyImages;
+  // The same bodies as one picture, a tile at a time (BodyLayer.h): what a
+  // paint draws on a screen of whole pixels a point. The images above are
+  // then for the hovered body alone, drawn again over its shadow.
+  bodylayer::Layer bodyLayer;
+  // The bodies over the rows in view from that picture, then the lines.
+  void drawNoteBodiesKept(juce::Graphics &g, bool splitModeActive);
+  float bodiesPaintedAtPixelsPerSecond = -1.0f; // the zoom of the last paint
+  float bodiesPaintedAtPixelsPerSemitone = -1.0f;
   juce::Image pinnedLayer;
+  juce::Rectangle<int> pinnedLayerArea;
+  juce::Point<double> pinnedLayerScroll;
+  bool pinnedLayerStrips = false;
+  // What of pinnedLayerArea holds the pinned leads (layerstrip::partsToDraw).
+  juce::RectangleList<int> pinnedLayerDrawn;
+  int layerDraws = 0;
+  // The pinned leads drawn into `target` - its (0, 0) at world `origin` -
+  // within `part` (target pixels): bodies dimmed, outlines on top. The
+  // renderers leave out what lies past `part` by more than `cullMargin`,
+  // `cullWidth` wide from there.
+  void drawPinnedPart(juce::Image &target, juce::Point<double> origin,
+                      juce::Rectangle<int> part, double cullMargin, int cullWidth);
+  // The rows' height in world pixels.
+  int layerContentHeight() const;
+  // How a cached layer is laid out in its image (LayerStrip.h).
+  struct LayerPlacement
+  {
+    juce::Rectangle<int> area; // world pixels it covers, placed at its corner
+    double originX = 0.0, originY = 0.0; // the world point at its (0, 0)
+    double cullMargin = 0.0; // drawn past the area, for outlines reaching in
+    int cullWidth = 0;       // the renderers' width from originX - cullMargin
+  };
+  // The view in world pixels, where paint() places the scrolled content.
+  juce::Rectangle<int> viewInWorld(const juce::Rectangle<int> &mainArea) const;
+  // The view moved off what the layer covers (or strips were switched since).
+  bool layerMovedOff(const juce::Rectangle<int> &area, juce::Point<double> drawnAt,
+                     bool drawnWithStrips, const juce::Rectangle<int> &view) const;
+  // Where to draw a layer again: the view alone for another zoom or edit
+  // (it may change again on the next step), around it when only the view
+  // moved off the last one. Strips off, the view at the scroll position
+  // itself, as before 2026-12-03.
+  LayerPlacement placeLayer(const juce::Rectangle<int> &mainArea,
+                            bool contentChanged) const;
   std::unique_ptr<ScrollZoomController> scrollZoomController;
   std::unique_ptr<PitchEditor> pitchEditor;
   std::unique_ptr<BoxSelector> boxSelector;
@@ -723,6 +828,9 @@ private:
   int &timelineBeatDenominator = viewState.timelineBeatDenominator;
   double &timelineTempoBpm = viewState.timelineTempoBpm;
   TimelineGridDivision &timelineGridDivision = viewState.timelineGridDivision;
+  // The adaptive step last told to onAdaptiveGridChanged.
+  std::optional<adaptiveGrid::Step> toldAdaptiveStep;
+  void tellAdaptiveGridStep();
   bool &timelineSnap = viewState.timelineSnap;
   bool &cycleEditEnabled = viewState.cycleEditEnabled;
   ScaleMode &selectedScaleMode = viewState.selectedScaleMode;
@@ -743,6 +851,9 @@ private:
   juce::ScrollBar horizontalScrollBar{false};
   juce::ScrollBar verticalScrollBar{true};
   bool showHorizontalScrollBar = true;
+
+  std::unique_ptr<FrameMonitor> frameMonitor;
+  void placeFrameMonitor();
 
 public:
   void invalidateWaveformCache();

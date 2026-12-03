@@ -1,6 +1,7 @@
 #include "NoteSplitter.h"
 #include "../../Undo/NoteActions.h"
 #include "../../Audio/NoteTiming.h"
+#include "../../Audio/WarpLayer.h"
 #include "../../Utils/FryDetector.h"
 #include "../../Utils/NoteAmplitude.h"
 #include "../../Utils/PitchCurveProcessor.h"
@@ -416,6 +417,8 @@ void applyResizedNoteState(Project& project,
                            const Note& originalNote,
                            int newSrcStartFrame,
                            int newSrcEndFrame,
+                           float newSrcStartOffset,
+                           float newSrcEndOffset,
                            const std::vector<float>& baseBefore)
 {
     const auto& audioData = project.getAudioData();
@@ -435,6 +438,11 @@ void applyResizedNoteState(Project& project,
     note.setSrcEndFrame(newSrcEndFrame);
     note.setStartFrame(newStart);
     note.setEndFrame(newEnd);
+    // Where between two frames each edge is now (the one not dragged: where
+    // it was).
+    note.setSrcStartOffset(newSrcStartOffset);
+    note.setSrcEndOffset(newSrcEndOffset);
+    warp::placeEdgeOffsets(map, note);
     note.clearTimingPreview();
 
     const int newSrcLen = std::max(0, newSrcEndFrame - newSrcStartFrame);
@@ -662,8 +670,8 @@ Note* NoteSplitter::findNoteAt(float x, float y) {
         if (note.isRest())
             continue;
 
-        float noteX = framesToSeconds(note.getStartFrame()) * pixelsPerSecond;
-        float noteW = framesToSeconds(note.getDurationFrames()) * pixelsPerSecond;
+        float noteX = framesToSeconds(note.getEdgeStartFrame()) * pixelsPerSecond;
+        float noteW = framesToSeconds(note.getEdgeDurationFrames()) * pixelsPerSecond;
         float noteY = coordMapper->midiToY(note.getAdjustedMidiNote());
         float noteH = pixelsPerSemitone;
 
@@ -676,6 +684,39 @@ Note* NoteSplitter::findNoteAt(float x, float y) {
 }
 
 bool NoteSplitter::splitNoteAtFrame(Note* note, int splitFrame, bool keepCentre) {
+    return splitNote(note, splitFrame, keepCentre, nullptr, 0.0f);
+}
+
+bool NoteSplitter::splitNoteAtExactFrame(Note* note, double exactFrame) {
+    if (!note || !project || note->isRest())
+        return false;
+
+    // Where on the recording the pointer is, a frame of it left on each side
+    // (as a dragged edge leaves, SelectHandler).
+    const auto& audio = project->getAudioData();
+    const double firstExact = note->getExactSrcStartFrame() + 1.0;
+    const double lastExact = note->getExactSrcEndFrame() - 1.0;
+    const int srcStart = note->getSrcStartFrame();
+    const int srcEnd = note->getSrcEndFrame();
+    if (lastExact < firstExact || srcEnd - srcStart < 2 ||
+        note->getEndFrame() - note->getStartFrame() < 2)
+        return false;
+    const auto map = notetiming::forNote(audio, *note);
+    const double srcExact =
+        std::clamp(map.sourceAt(exactFrame), firstExact, lastExact);
+    const int srcSplit = std::clamp(static_cast<int>(std::lround(srcExact)),
+                                    srcStart + 1, srcEnd - 1);
+    const float srcOffset =
+        static_cast<float>(std::clamp(srcExact - srcSplit, -0.5, 0.5));
+    // The timeline frame that recorded frame plays at.
+    const int splitFrame = std::clamp(
+        static_cast<int>(std::lround(map.destinationAt(srcSplit))),
+        note->getStartFrame() + 1, note->getEndFrame() - 1);
+    return splitNote(note, splitFrame, false, &srcSplit, srcOffset);
+}
+
+bool NoteSplitter::splitNote(Note* note, int splitFrame, bool keepCentre,
+                             const int* srcSplit, float srcOffset) {
     if (!note || !project)
         return false;
 
@@ -722,7 +763,9 @@ bool NoteSplitter::splitNoteAtFrame(Note* note, int splitFrame, bool keepCentre)
     const auto& splitAudio = project->getAudioData();
     const int sourceSplitCandidate = static_cast<int>(std::lround(
         notetiming::forNote(splitAudio, *note).sourceAt(splitFrame)));
-    const int srcSplitFrame = sourceDuration >= 2
+    const int srcSplitFrame = srcSplit != nullptr
+                                  ? *srcSplit
+                                  : sourceDuration >= 2
                                   ? std::clamp(sourceSplitCandidate,
                                                srcStartFrame + 1,
                                                srcEndFrame - 1)
@@ -730,6 +773,12 @@ bool NoteSplitter::splitNoteAtFrame(Note* note, int splitFrame, bool keepCentre)
                                                srcStartFrame, srcEndFrame);
     secondNote.setSrcStartFrame(srcSplitFrame);
     secondNote.setSrcEndFrame(srcEndFrame);
+    // The right half ends where the note ended, between two frames or not
+    // (Note::getSrcEndOffset), and starts at the cut: on a whole frame, or
+    // `srcOffset` past it (splitNoteAtExactFrame).
+    secondNote.setSrcStartOffset(srcOffset);
+    secondNote.setSrcEndOffset(note->getSrcEndOffset());
+    secondNote.setEndOffset(note->getEndOffset());
     secondNote.setMidiNote(note->getMidiNote());
     // Both halves keep the macro source and strength of the original note.
     secondNote.setLastNonMacroMidiNote(note->getLastNonMacroMidiNote());
@@ -858,9 +907,26 @@ bool NoteSplitter::splitNoteAtFrame(Note* note, int splitFrame, bool keepCentre)
     secondNote.setOriginalMidiNote(rightPitchCenter);
     secondNote.setPitchOffset(0.0f);
 
+    // Both halves remember what the whole was centred on (Note::SplitMark):
+    // glued together again, they are that note.
+    {
+        std::int64_t token = 1;
+        for (const auto& other : project->getNotes())
+            for (const auto& mark : other.getSplitMarks())
+                token = std::max(token, mark.token + 1);
+        auto marks = note->getSplitMarks();
+        marks.push_back({token, previousPitchCenter});
+        note->setSplitMarks(marks);
+        secondNote.setSplitMarks(std::move(marks));
+    }
+
     // Modify the first note (left part)
     note->setEndFrame(splitFrame);
     note->setSrcEndFrame(srcSplitFrame);
+    // Both halves meet at the cut, on the recording and on the timeline.
+    note->setSrcEndOffset(srcOffset);
+    warp::placeEdgeOffsets(audioData.warpMap, *note);
+    warp::placeEdgeOffsets(audioData.warpMap, secondNote);
     // Each half keeps the analysed notes it still overlaps.
     secondNote.setAnalysisSpans(note->getAnalysisSpans());
     note->trimAnalysisSpans();
@@ -942,12 +1008,19 @@ bool NoteSplitter::splitNoteAtX(Note* note, float x) {
     if (!note || !coordMapper)
         return false;
 
-    // Convert X coordinate to frame
+    // Where the pointer is, between two frames or not.
     float pixelsPerSecond = coordMapper->getPixelsPerSecond();
     double time = x / pixelsPerSecond;
-    int frame = static_cast<int>(time * SAMPLE_RATE / HOP_SIZE);
+    return splitNoteAtExactFrame(note, time * SAMPLE_RATE / HOP_SIZE);
+}
 
-    return splitNoteAtFrame(note, frame);
+bool NoteSplitter::continuesFrom(const Note& left, const Note& right)
+{
+    constexpr double same = 1.0e-3; // frames
+    return left.getEndFrame() == right.getStartFrame() &&
+           left.getSrcEndFrame() == right.getSrcStartFrame() &&
+           std::abs(left.getExactEndFrame() - right.getExactStartFrame()) < same &&
+           std::abs(left.getExactSrcEndFrame() - right.getExactSrcStartFrame()) < same;
 }
 
 std::pair<Note*, Note*> NoteSplitter::findMergeableNotesAt(float x, float y)
@@ -974,12 +1047,12 @@ std::pair<Note*, Note*> NoteSplitter::findMergeableNotesAt(float x, float y)
 
             // Expose merge whenever adjacent notes form a continuous timeline and
             // source frame boundary, including resized notes across chunks.
-            if (left.getEndFrame() != right.getStartFrame() ||
-                left.getSrcEndFrame() != right.getSrcStartFrame())
+            if (!continuesFrom(left, right))
                 break;
 
-            const float boundaryX = 0.5f * framesToSeconds(
-                left.getEndFrame() + right.getStartFrame()) * pixelsPerSecond;
+            // Where the cut is drawn, between two frames or not.
+            const float boundaryX = framesToSeconds(static_cast<float>(
+                boundaryFrame(left, right))) * pixelsPerSecond;
             const float lineTop = std::min(
                 coordMapper->midiToY(left.getAdjustedMidiNote()),
                 coordMapper->midiToY(right.getAdjustedMidiNote()));
@@ -1039,6 +1112,9 @@ bool NoteSplitter::mergeNotes(Note *first, Note *second)
     mergedNote.setLocked(firstNote.isLocked() || secondNote.isLocked());
     mergedNote.setEndFrame(secondNote.getEndFrame());
     mergedNote.setSrcEndFrame(secondNote.getSrcEndFrame());
+    // ...and ends where the second ended, between two frames or not.
+    mergedNote.setSrcEndOffset(secondNote.getSrcEndOffset());
+    mergedNote.setEndOffset(secondNote.getEndOffset());
     {
         auto spans = firstNote.getAnalysisSpans();
         const auto& more = secondNote.getAnalysisSpans();
@@ -1087,9 +1163,22 @@ bool NoteSplitter::mergeNotes(Note *first, Note *second)
     // Restore a single pitch center over the merged duration. Each half may
     // have been rebased when it was split, so convert its deviations through
     // the current absolute pitch before expressing them around the new center.
-    const float mergedPitchCenter = calculatePitchCenter(
-        project->getAudioData(), mergedNote.getStartFrame(),
-        mergedNote.getEndFrame(), firstNote.getAdjustedMidiNote());
+    // The two halves of one cut: the note they were, centred where it was
+    // (Note::SplitMark). Any other pair: the mean of what the two sing.
+    const bool rejoined =
+        !firstNote.getSplitMarks().empty() && !secondNote.getSplitMarks().empty() &&
+        firstNote.getSplitMarks().back() == secondNote.getSplitMarks().back();
+    {
+        auto marks = rejoined ? firstNote.getSplitMarks() : std::vector<Note::SplitMark>{};
+        if (rejoined)
+            marks.pop_back();
+        mergedNote.setSplitMarks(std::move(marks));
+    }
+    const float mergedPitchCenter =
+        rejoined ? firstNote.getSplitMarks().back().centre
+                 : calculatePitchCenter(
+                       project->getAudioData(), mergedNote.getStartFrame(),
+                       mergedNote.getEndFrame(), firstNote.getAdjustedMidiNote());
     const auto mergeDeviation = [&](
                                   const std::vector<float> &firstValues,
                                   float firstCenter,
@@ -1432,7 +1521,8 @@ bool NoteSplitter::restoreSeparation(const SeparationGroup& group,
 }
 
 bool NoteSplitter::previewResizeNote(Note* note, const Note& originalNote,
-                                     int newSrcStartFrame, int newSrcEndFrame)
+                                     int newSrcStartFrame, int newSrcEndFrame,
+                                     float newSrcStartOffset, float newSrcEndOffset)
 {
     if (!project || !note || note->isRest() || newSrcEndFrame <= newSrcStartFrame)
         return false;
@@ -1448,7 +1538,8 @@ bool NoteSplitter::previewResizeNote(Note* note, const Note& originalNote,
         return false;
 
     applyResizedNoteState(*project, *activeNote, originalNote,
-                          newSrcStartFrame, newSrcEndFrame, baseBefore);
+                          newSrcStartFrame, newSrcEndFrame,
+                          newSrcStartOffset, newSrcEndOffset, baseBefore);
     Note* resized = findResizedNote(*project, uid,
                                     project->getAudioData().warpMap.isIdentity()
                                         ? newSrcStartFrame
@@ -1469,7 +1560,9 @@ bool NoteSplitter::previewResizeNote(Note* note, const Note& originalNote,
 }
 
 bool NoteSplitter::commitResizeNote(Note* note, const Note& originalNote,
-                                    int newSrcStartFrame, int newSrcEndFrame)
+                                    int newSrcStartFrame, int newSrcEndFrame,
+                                    float newSrcStartOffset, float newSrcEndOffset,
+                                    std::unique_ptr<UndoableAction>* actionOut)
 {
     if (!project || !note || note->isRest() || newSrcEndFrame <= newSrcStartFrame)
         return false;
@@ -1509,7 +1602,8 @@ bool NoteSplitter::commitResizeNote(Note* note, const Note& originalNote,
         return false;
 
     applyResizedNoteState(*project, *activeNote, originalNote,
-                          newSrcStartFrame, newSrcEndFrame, baseBefore);
+                          newSrcStartFrame, newSrcEndFrame,
+                          newSrcStartOffset, newSrcEndOffset, baseBefore);
     activeNote = findResizedNote(*project, uid, newStart);
 
     const bool needsResynthesis =
@@ -1566,17 +1660,84 @@ bool NoteSplitter::commitResizeNote(Note* note, const Note& originalNote,
     activeNote = findResizedNote(*project, uid, newStart);
 
     const Note afterNote = activeNote ? *activeNote : originalNote;
-    if (undoManager)
+    if (actionOut || undoManager)
     {
-        undoManager->addAction(std::make_unique<NoteResizeAction>(
+        auto action = std::make_unique<NoteResizeAction>(
             project, originalNote, afterNote,
             std::move(neighbourEdits),
             std::move(curvesBefore), std::move(curvesAfter),
-            needsResynthesis, nullptr));
+            needsResynthesis, nullptr);
+        if (actionOut)
+            *actionOut = std::move(action);
+        else
+            undoManager->addAction(std::move(action));
     }
 
     project->setModified(true);
     if (onNoteSplit)
         onNoteSplit();
     return true;
+}
+
+std::optional<NoteSplitter::EdgeTarget>
+NoteSplitter::restoredEdgesFor(const Note& note) const
+{
+    const auto& spans = note.getAnalysisSpans();
+    if (!project || note.isRest() || spans.empty())
+        return std::nullopt;
+
+    double wantStart = spans.front().first;
+    double wantEnd = spans.front().second;
+    for (const auto& span : spans)
+    {
+        wantStart = std::min(wantStart, static_cast<double>(span.first));
+        wantEnd = std::max(wantEnd, static_cast<double>(span.second));
+    }
+
+    // The notes next to it stay where they are, between two frames or not.
+    const double nowStart = note.getExactSrcStartFrame();
+    const double nowEnd = note.getExactSrcEndFrame();
+    double lower = 0.0;
+    double upper = std::numeric_limits<double>::max();
+    for (const auto& other : project->getNotes())
+    {
+        if (other.isRest() || &other == &note ||
+            (note.getUid() != 0 && other.getUid() == note.getUid()))
+            continue;
+        if (other.getSrcEndFrame() <= note.getSrcStartFrame())
+            lower = std::max(lower, other.getExactSrcEndFrame());
+        else if (other.getSrcStartFrame() >= note.getSrcEndFrame())
+            upper = std::min(upper, other.getExactSrcStartFrame());
+    }
+    // An edge already past the note next to it (none is, in a project the
+    // App wrote) stays.
+    const double start = std::max(wantStart, std::min(lower, nowStart));
+    const double end = std::min(wantEnd, std::max(upper, nowEnd));
+
+    EdgeTarget target;
+    target.srcStart = static_cast<int>(std::lround(start));
+    target.srcEnd = static_cast<int>(std::lround(end));
+    target.srcStartOffset = static_cast<float>(start - target.srcStart);
+    target.srcEndOffset = static_cast<float>(end - target.srcEnd);
+    if (target.srcEnd <= target.srcStart)
+        return std::nullopt;
+
+    constexpr float same = 1.0e-4f;
+    if (target.srcStart == note.getSrcStartFrame() && target.srcEnd == note.getSrcEndFrame() &&
+        std::abs(target.srcStartOffset - note.getSrcStartOffset()) <= same &&
+        std::abs(target.srcEndOffset - note.getSrcEndOffset()) <= same)
+        return std::nullopt;
+    return target;
+}
+
+bool NoteSplitter::restoreEdges(Note* note, std::unique_ptr<UndoableAction>& action)
+{
+    if (!note)
+        return false;
+    const auto target = restoredEdgesFor(*note);
+    if (!target)
+        return false;
+    const Note original = *note;
+    return commitResizeNote(note, original, target->srcStart, target->srcEnd,
+                            target->srcStartOffset, target->srcEndOffset, &action);
 }

@@ -1,4 +1,5 @@
 #include "SettingsOverlay.h"
+#include "Main/PluginUiScale.h"
 #include "../Utils/Localization.h"
 #include "../Utils/UI/Theme.h"
 
@@ -95,7 +96,10 @@ void SettingsOverlay::closeIfPossible() {
 
 SettingsDialog::SettingsDialog(SettingsManager *settingsManager,
                                juce::AudioDeviceManager *audioDeviceManager)
-    : DialogWindow(TR("settings.title"), APP_COLOR_BACKGROUND, true) {
+    // At the plug-in's interface size in the plug-in (PluginUiScale.h; the
+    // standalone's applies to every window).
+    : DialogWindow(TR("settings.title"), APP_COLOR_BACKGROUND, true, true,
+                   uiscale::factor(pluginuiscale::current())) {
   // Set opaque before any other operations - this must be done first
   setOpaque(true);
 

@@ -126,34 +126,52 @@ bool SelectHandler::mouseDown(const juce::MouseEvent &e, float worldX,
       if (edge == ResizeEdge::Left)
       {
         int minFrame = 0;
+        double minExact = 0.0;
         for (const auto &other : project->getNotes())
         {
           if (&other == edgeNote || other.isRest())
             continue;
           if (other.getSrcEndFrame() <= edgeNote->getSrcStartFrame())
+          {
             minFrame = std::max(minFrame, other.getSrcEndFrame());
+            minExact = std::max(minExact, other.getExactSrcEndFrame());
+          }
         }
         minFrame = std::min(minFrame, edgeNote->getSrcStartFrame());
         const int maxFrame = std::max(minFrame, edgeNote->getSrcEndFrame() - 1);
         resizeMinSrcFrame = minFrame;
         resizeMaxSrcFrame = maxFrame;
         currentResizeSrcFrame = edgeNote->getSrcStartFrame();
+        // Up to the note before, wherever between two frames that one ends;
+        // a frame of the note is left.
+        resizeMinSrcExact = std::min(minExact, edgeNote->getExactSrcStartFrame());
+        resizeMaxSrcExact = std::max(resizeMinSrcExact,
+                                     edgeNote->getExactSrcEndFrame() - 1.0);
+        currentResizeSrcOffset = edgeNote->getSrcStartOffset();
       }
       else
       {
         int maxFrame = totalFrames;
+        double maxExact = totalFrames;
         for (const auto &other : project->getNotes())
         {
           if (&other == edgeNote || other.isRest())
             continue;
           if (other.getSrcStartFrame() >= edgeNote->getSrcEndFrame())
+          {
             maxFrame = std::min(maxFrame, other.getSrcStartFrame());
+            maxExact = std::min(maxExact, other.getExactSrcStartFrame());
+          }
         }
         maxFrame = std::max(maxFrame, edgeNote->getSrcEndFrame());
         const int minFrame = std::min(edgeNote->getSrcEndFrame(), edgeNote->getSrcStartFrame() + 1);
         resizeMinSrcFrame = minFrame;
         resizeMaxSrcFrame = std::max(minFrame, maxFrame);
         currentResizeSrcFrame = edgeNote->getSrcEndFrame();
+        resizeMaxSrcExact = std::max(maxExact, edgeNote->getExactSrcEndFrame());
+        resizeMinSrcExact = std::min(resizeMaxSrcExact,
+                                     edgeNote->getExactSrcStartFrame() + 1.0);
+        currentResizeSrcOffset = edgeNote->getSrcEndOffset();
       }
 
       originalResizedNote = *edgeNote;
@@ -303,27 +321,41 @@ bool SelectHandler::mouseDrag(const juce::MouseEvent &e, float worldX,
     }
 
     const double timelineSec = owner_.coordMapper->xToTime(worldX);
-    const double timelineFrame = timelineSec * SAMPLE_RATE / HOP_SIZE;
+    // With Snap on (J) the edge goes to the grid line nearest the pointer,
+    // as an anchor of the timing tool does (2026-12-04, the user: "開啟
+    // snap 時卻沒有黏在格線上"); the notes next to it still stop it.
+    const double timelineFrame =
+        owner_.snapWarpFrame(timelineSec * SAMPLE_RATE / HOP_SIZE);
     const auto &audioData = project->getAudioData();
-    const double rawSrcFrame =
+    // The edge goes where the pointer is, between two frames of the
+    // recording or not (2026-12-03, the user: "怎麼拖都是這五格" - it went
+    // frame by frame, 11.6 ms): the frame nearest, and how far past it.
+    const double rawSrcFrame = std::clamp(
         audioData.warpMap.isIdentity()
             ? timelineFrame
-            : audioData.warpMap.sourceAt(timelineFrame);
+            : audioData.warpMap.sourceAt(timelineFrame),
+        resizeMinSrcExact, resizeMaxSrcExact);
     const int clampedSrcFrame = std::clamp(
         static_cast<int>(std::lround(rawSrcFrame)),
         resizeMinSrcFrame, resizeMaxSrcFrame);
+    const float srcOffset = wholeFrameEdges()
+                                ? 0.0f
+                                : static_cast<float>(rawSrcFrame - clampedSrcFrame);
 
-    if (clampedSrcFrame != currentResizeSrcFrame)
+    if (clampedSrcFrame != currentResizeSrcFrame ||
+        srcOffset != currentResizeSrcOffset)
     {
       currentResizeSrcFrame = clampedSrcFrame;
+      currentResizeSrcOffset = srcOffset;
+      const bool left = activeResizeEdge == ResizeEdge::Left;
       const int newSrcStart =
-          (activeResizeEdge == ResizeEdge::Left)
-              ? clampedSrcFrame
-              : originalResizedNote.getSrcStartFrame();
+          left ? clampedSrcFrame : originalResizedNote.getSrcStartFrame();
       const int newSrcEnd =
-          (activeResizeEdge == ResizeEdge::Right)
-              ? clampedSrcFrame
-              : originalResizedNote.getSrcEndFrame();
+          left ? originalResizedNote.getSrcEndFrame() : clampedSrcFrame;
+      const float newSrcStartOffset =
+          left ? srcOffset : originalResizedNote.getSrcStartOffset();
+      const float newSrcEndOffset =
+          left ? originalResizedNote.getSrcEndOffset() : srcOffset;
 
       restoreResizeInitialNotes();
       note = resizedNoteRef.get();
@@ -334,14 +366,17 @@ bool SelectHandler::mouseDrag(const juce::MouseEvent &e, float worldX,
       }
 
       if (newSrcStart == originalResizedNote.getSrcStartFrame() &&
-          newSrcEnd == originalResizedNote.getSrcEndFrame())
+          newSrcEnd == originalResizedNote.getSrcEndFrame() &&
+          newSrcStartOffset == originalResizedNote.getSrcStartOffset() &&
+          newSrcEndOffset == originalResizedNote.getSrcEndOffset())
       {
         PitchCurveProcessor::rebuildBaseFromNotes(*project);
       }
       else
       {
         owner_.noteSplitter->previewResizeNote(
-            note, originalResizedNote, newSrcStart, newSrcEnd);
+            note, originalResizedNote, newSrcStart, newSrcEnd,
+            newSrcStartOffset, newSrcEndOffset);
       }
       owner_.invalidateBasePitchCache();
       owner_.updatePitchToolHandlesFromSelection();
@@ -586,18 +621,21 @@ bool SelectHandler::mouseUp(const juce::MouseEvent &e, float worldX,
   {
     restoreResizeInitialNotes();
     Note *note = resizedNoteRef.get();
+    const bool left = activeResizeEdge == ResizeEdge::Left;
     const int newSrcStart =
-        (activeResizeEdge == ResizeEdge::Left)
-            ? currentResizeSrcFrame
-            : originalResizedNote.getSrcStartFrame();
+        left ? currentResizeSrcFrame : originalResizedNote.getSrcStartFrame();
     const int newSrcEnd =
-        (activeResizeEdge == ResizeEdge::Right)
-            ? currentResizeSrcFrame
-            : originalResizedNote.getSrcEndFrame();
+        left ? originalResizedNote.getSrcEndFrame() : currentResizeSrcFrame;
+    const float newSrcStartOffset =
+        left ? currentResizeSrcOffset : originalResizedNote.getSrcStartOffset();
+    const float newSrcEndOffset =
+        left ? originalResizedNote.getSrcEndOffset() : currentResizeSrcOffset;
     const bool changed =
         note && owner_.noteSplitter &&
         (newSrcStart != originalResizedNote.getSrcStartFrame() ||
-         newSrcEnd != originalResizedNote.getSrcEndFrame());
+         newSrcEnd != originalResizedNote.getSrcEndFrame() ||
+         newSrcStartOffset != originalResizedNote.getSrcStartOffset() ||
+         newSrcEndOffset != originalResizedNote.getSrcEndOffset());
     const bool needsResynthesis =
         !originalResizedNote.isNeutralForOriginalWaveform() ||
         originalResizedNote.hasRenderedEdit() ||
@@ -606,7 +644,8 @@ bool SelectHandler::mouseUp(const juce::MouseEvent &e, float worldX,
     if (changed)
     {
       owner_.noteSplitter->commitResizeNote(
-          note, originalResizedNote, newSrcStart, newSrcEnd);
+          note, originalResizedNote, newSrcStart, newSrcEnd,
+          newSrcStartOffset, newSrcEndOffset);
       owner_.invalidateBasePitchCache();
       if (owner_.onPitchEdited)
         owner_.onPitchEdited();
@@ -979,9 +1018,9 @@ SelectHandler::findResizeEdgeAt(float worldX, float worldY) const
       continue;
 
     const float noteX =
-        owner_.coordMapper->timeToX(framesToSeconds(note.getStartFrame()));
+        owner_.coordMapper->timeToX(framesToSeconds(note.getEdgeStartFrame()));
     const float noteEndX =
-        owner_.coordMapper->timeToX(framesToSeconds(note.getEndFrame()));
+        owner_.coordMapper->timeToX(framesToSeconds(note.getEdgeEndFrame()));
     const float noteW = noteEndX - noteX;
     const float noteY =
         owner_.coordMapper->midiToY(note.getAdjustedMidiNote());

@@ -76,8 +76,13 @@ public:
   void beginAuditionLoop(const juce::AudioBuffer<float> &buffer,
                          int sampleRate, bool keepPosition = false,
                          int loopOverlapSamples = 8192);
+  // Let go: what the loop goes on to is faded out over kAuditionReleaseSeconds
+  // by the audio thread, whether or not the transport then plays (2026-12-03,
+  // the user: a held note let go half way through clicked - it was cut
+  // where it stood). The audition is over for the window at once.
   void endAuditionLoop();
-  bool isAuditioning() const { return auditionActive.load(); }
+  bool isAuditioning() const { return auditionActive.load() && auditionReleaseRemaining.load() == 0; }
+  static constexpr double kAuditionReleaseSeconds = 0.012;
 
   // Reference tracks (spec section 15, the track list): audio heard beside
   // the project's own at the same place on the transport - through a seek,
@@ -118,6 +123,11 @@ public:
   void setVoiceAudible(bool audible) { voiceAudible.store(audible); }
   bool isVoiceAudible() const { return voiceAudible.load(); }
 
+  // Everything at no level while set, the transport running as it does: the
+  // frame rate test plays without being heard (FrameRateScript.h). With
+  // PITCHNET_SILENT_OUTPUT it stays silent either way.
+  void setOutputSilenced(bool silenced);
+
   // A sound played once over the transport, from its start to its end, while
   // the transport plays: the scale a key is confirmed with (ScaleTone.h). It
   // moves no playhead, and is gone when it ends or the transport stops.
@@ -137,6 +147,10 @@ public:
   bool isPlaying() const { return playing; }
   double getPosition() const; // Returns position in seconds
   double getDuration() const;
+  /** Where playback, going on as it is, stops or turns back: the end of the
+   *  stretch played once, of the loop, or of the audio. Seconds. The window
+   *  guesses the playhead no further than this (PlayheadClock.h). */
+  double getPlaybackEnd() const;
 
   // Callbacks
   using PositionCallback = std::function<void(double)>;
@@ -214,6 +228,10 @@ private:
   std::atomic<int> auditionTransitionSamplesTotal{0};
   std::atomic<bool> playing{false};
   std::atomic<bool> auditionActive{false};
+  // Let go (endAuditionLoop): the output samples still to fade out over, and
+  // how many the fade is long. The audio thread ends the audition at 0.
+  std::atomic<int> auditionReleaseRemaining{0};
+  std::atomic<int> auditionReleaseTotal{0};
   std::atomic<bool> shouldStop{false};
 
   std::shared_ptr<PositionCallback> positionCallback;

@@ -63,9 +63,9 @@ Note *PitchEditor::findNoteAt(float x, float y)
     if (note.isRest())
       continue;
 
-    float noteX = framesToSeconds(note.getStartFrame()) *
+    float noteX = framesToSeconds(note.getEdgeStartFrame()) *
                   coordMapper->getPixelsPerSecond();
-    float noteW = framesToSeconds(note.getDurationFrames()) *
+    float noteW = framesToSeconds(note.getEdgeDurationFrames()) *
                   coordMapper->getPixelsPerSecond();
     float noteY = coordMapper->midiToY(note.getAdjustedMidiNote());
     float noteH = coordMapper->getPixelsPerSemitone();
@@ -471,9 +471,9 @@ Note *PitchEditor::findDraggedNoteAt(float x, float y) const
     if (!note || note->isRest())
       continue;
 
-    const float noteX = framesToSeconds(note->getStartFrame()) *
+    const float noteX = framesToSeconds(note->getEdgeStartFrame()) *
                         coordMapper->getPixelsPerSecond();
-    const float noteW = framesToSeconds(note->getDurationFrames()) *
+    const float noteW = framesToSeconds(note->getEdgeDurationFrames()) *
                         coordMapper->getPixelsPerSecond();
     const float noteY = coordMapper->midiToY(note->getAdjustedMidiNote());
     const float noteH = coordMapper->getPixelsPerSemitone();

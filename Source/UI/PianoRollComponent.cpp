@@ -19,6 +19,9 @@
 #include "../Undo/NoteActions.h"
 #include "../Undo/SynthChoiceAction.h"
 #include "PianoRoll/BreathSibilanceRenderer.h"
+#include "PianoRoll/PaintCulling.h"
+#include "PianoRoll/LayerStrip.h"
+#include "PianoRoll/FrameMonitor.h"
 #include "PianoRoll/PianoRollViewHelpers.h"
 #include "PianoRoll/VisualWaveformEnvelope.h"
 #include "PianoRoll/States/LoopDragHandler.h"
@@ -88,6 +91,8 @@ namespace
   {
     switch (division)
     {
+    case TimelineGridDivision::Adaptive: // see getTimelineGridSeconds
+      return 1.0;
     case TimelineGridDivision::Whole:
       return 4.0;
     case TimelineGridDivision::Half:
@@ -100,6 +105,8 @@ namespace
       return 0.25;
     case TimelineGridDivision::ThirtySecond:
       return 0.125;
+    case TimelineGridDivision::SixtyFourth:
+      return 0.0625;
     }
     return 1.0;
   }
@@ -223,6 +230,24 @@ namespace
     return current.deltaPitch != defaults.deltaPitch;
   }
 
+  // The analysed curve differs from the analysis's - and somebody changed
+  // the note's pitch. A note nobody touched (no drag, tool or drawn curve,
+  // centred where the analysis put it) sings the recording, and its curve is
+  // refitted to the recording whenever the base under it bends: a
+  // neighbour's edge dragged, a neighbour moved
+  // (PitchCurveProcessor::refitUntouchedCurves). That is not an edit of this
+  // note (2026-12-04: with a neighbour's edge dragged 4 frames away, the
+  // restore menu's Pitch lit on a note never touched - and on a note just
+  // put back with "Edges").
+  bool curveEdited(const Note& note, const NoteEditState& current,
+                   const NoteEditState& defaults)
+  {
+    if (sameCurve(current.originalDeltaPitch, defaults.originalDeltaPitch))
+      return false;
+    return !(note.isPitchUntouched() && current.midiNote == defaults.midiNote &&
+             current.originalMidiNote == defaults.originalMidiNote);
+  }
+
   bool hasPitchEdits(const Note& note)
   {
     const auto current = NoteEditState::capture(note);
@@ -239,7 +264,7 @@ namespace
            current.deltaOffset != defaults.deltaOffset ||
            current.bakedDeltaPitch != defaults.bakedDeltaPitch ||
            current.originalMidiNote != defaults.originalMidiNote ||
-           !sameCurve(current.originalDeltaPitch, defaults.originalDeltaPitch) ||
+           curveEdited(note, current, defaults) ||
            current.frozenTilt != defaults.frozenTilt ||
            hasUnrenderedDeltaEdit(note, current, defaults);
   }
@@ -273,7 +298,7 @@ namespace
     check(current.deltaOffset != defaults.deltaOffset, "deltaOffset");
     check(current.bakedDeltaPitch != defaults.bakedDeltaPitch, "bakedDeltaPitch");
     check(current.originalMidiNote != defaults.originalMidiNote, "originalMidiNote");
-    check(!sameCurve(current.originalDeltaPitch, defaults.originalDeltaPitch), "originalDeltaPitch");
+    check(curveEdited(note, current, defaults), "originalDeltaPitch");
     check(current.frozenTilt != defaults.frozenTilt, "frozenTilt");
     check(hasUnrenderedDeltaEdit(note, current, defaults), "unrenderedDelta");
     return fields;
@@ -734,7 +759,52 @@ void PianoRollComponent::setHorizontalScrollBarVisible(bool shouldShow)
 
 void PianoRollComponent::paint(juce::Graphics &g)
 {
+  // The frame monitor times this paint, every way out of it.
+  struct MonitoredPaint
+  {
+    FrameMonitor *monitor;
+    const bodyimage::Cache &bodies;
+    bodyimage::Cache::Work before;
+    const bodylayer::Layer &layer;
+    bodylayer::Layer::Work layerBefore;
+    ~MonitoredPaint()
+    {
+      if (monitor == nullptr)
+        return;
+      // The note bodies this paint drew from the images kept, and the new
+      // pictures it made (BodyImageCache.h); the same of the tiles of the
+      // bodies' one picture (BodyLayer.h).
+      const auto &after = bodies.workInAll();
+      const auto &layerAfter = layer.workInAll();
+      framestats::LayerWork work;
+      work.bodiesKept = after.reused - before.reused;
+      work.bodiesNew = after.fresh - before.fresh;
+      work.bodyPixelsNew = after.freshPixels - before.freshPixels;
+      work.noteTilesKept = layerAfter.tilesKept - layerBefore.tilesKept;
+      work.noteTilesNew = layerAfter.tilesNew - layerBefore.tilesNew;
+      work.noteSnapshots = layerAfter.snapshots - layerBefore.snapshots;
+      work.notePixelsNew = layerAfter.pixelsNew - layerBefore.pixelsNew;
+      monitor->layerWork(work);
+      monitor->paintEnded();
+    }
+  } monitoredPaint{frameMonitor.get(), bodyImages, bodyImages.workInAll(), bodyLayer,
+                   bodyLayer.workInAll()};
+  if (frameMonitor != nullptr)
+    frameMonitor->paintBegan(g.getClipBounds(), getLocalBounds());
+  // Each part's time, for the monitor's stalls (FrameStats.h).
+  const auto done = [this](framestats::Part part)
+  {
+    if (frameMonitor != nullptr)
+      frameMonitor->partDone(part);
+  };
+
   updatePitchToolHandlesFromSelection();
+  // A step of a zoom: every body is another picture (BodyImageCache.h).
+  const bool sameZoom = pixelsPerSecond == bodiesPaintedAtPixelsPerSecond &&
+                        pixelsPerSemitone == bodiesPaintedAtPixelsPerSemitone;
+  bodiesPaintedAtPixelsPerSecond = pixelsPerSecond;
+  bodiesPaintedAtPixelsPerSemitone = pixelsPerSemitone;
+  bodyImages.beginPaint(sameZoom);
 
   // Background (solid to keep grid clean)
   g.fillAll(APP_COLOR_BACKGROUND);
@@ -775,16 +845,19 @@ void PianoRollComponent::paint(juce::Graphics &g)
   {
     juce::Graphics::ScopedSaveState saveState(g);
     g.reduceClipRegion(mainArea);
+    done(framestats::Part::Frame);
     g.setOrigin(pianoKeysWidth - static_cast<int>(scrollX),
                 headerHeight - static_cast<int>(scrollY));
     drawGrid(g, true, false);
   }
+  done(framestats::Part::Rows);
 
   {
     juce::Graphics::ScopedSaveState saveState(g);
     g.reduceClipRegion(mainArea);
     drawBackgroundWaveform(g, mainArea);
   }
+  done(framestats::Part::Waveform);
 
   // Draw scrolled content (grid lines, notes, pitch curves, handles)
   {
@@ -795,8 +868,11 @@ void PianoRollComponent::paint(juce::Graphics &g)
 
     drawGrid(g, false, true);
     drawRegionPreviews(g);
+    done(framestats::Part::Lines);
     drawInactiveRegionEdits(g, mainArea);
+    done(framestats::Part::Inactive);
     drawPinnedTrackNotes(g, mainArea);
+    done(framestats::Part::Pinned);
     drawAudioSourceRegionOverlay(g);
     drawLoopOverlay(g);
 
@@ -858,6 +934,7 @@ void PianoRollComponent::paint(juce::Graphics &g)
       pitchToolHandles->draw(g);
     }
   }
+  done(framestats::Part::Notes);
 
   if (trackGestureActive && trackBoxSelecting) {
     const auto rect = juce::Rectangle<float>(trackGestureStart, trackGestureEnd);
@@ -901,6 +978,7 @@ void PianoRollComponent::paint(juce::Graphics &g)
                                       .withTrimmedBottom(horizontalScrollBarSize);
   g.setColour(juce::Colour(0xFF3C3C3Cu));
   g.drawRect(canvasBorderBounds, 1);
+  done(framestats::Part::Rest);
 }
 
 void PianoRollComponent::resized()
@@ -929,6 +1007,7 @@ void PianoRollComponent::resized()
 
   updateScrollBars();
   updatePreviewButtonBounds();
+  placeFrameMonitor();
 }
 
 void PianoRollComponent::drawBackgroundWaveform(
@@ -1010,6 +1089,7 @@ void PianoRollComponent::drawGrid(juce::Graphics &g, bool drawRowBackgrounds,
       ScaleUtils::getReferenceOffsetSemitones(pitchReferenceHz);
   params.timelineDisplayMode = timelineDisplayMode;
   params.gridSeconds = getTimelineGridSeconds();
+  tellAdaptiveGridStep();
   params.beatSeconds = getTimelineBeatSeconds();
   params.barSeconds = getTimelineBarSeconds();
   params.timelineDuration = getTimelineDuration();
@@ -1118,6 +1198,7 @@ juce::Colour PianoRollComponent::noteBodyColour(const Note &note) const { return
 void PianoRollComponent::setRegionPreviews(MainViewRegionPreviewList previews)
 {
   regionPreviews = std::move(previews);
+  VisualWaveformEnvelope::sharedSums().clear(); // other recordings, as setProject
   waveformBackgroundRenderer->setRegionPreviews(
       withoutPinnedRegions(regionPreviews));
   regionPreviewsEndSeconds = 0.0;
@@ -1172,8 +1253,8 @@ const MainViewRegionPreview* PianoRollComponent::findTrackRegionAtPointer(
         (live ? framesToSeconds(region.sourceFirstFrame) : 0.0);
     for (const auto& note : display->getNotes()) {
       if (note.isRest()) continue;
-      const double start = framesToSeconds(note.getVisualStartFrame()) + offset;
-      const double end = framesToSeconds(note.getVisualEndFrame()) + offset;
+      const double start = framesToSeconds(note.getShownStartFrame()) + offset;
+      const double end = framesToSeconds(note.getShownEndFrame()) + offset;
       const float top = coordMapper->midiToY(note.getAdjustedMidiNote());
       if (hostTime >= start && hostTime < end && worldY >= top && worldY < top + pixelsPerSemitone)
         return &region;
@@ -1214,8 +1295,6 @@ void PianoRollComponent::drawInactiveRegionEdits(
   // note gradient, then desaturate the remaining edits in the cached layer.
   // Playhead and hover repaints only blit it.
   InactiveLayerKey key;
-  key.scrollX = scrollX;
-  key.scrollY = scrollY;
   key.pixelsPerSecond = pixelsPerSecond;
   key.pixelsPerSemitone = pixelsPerSemitone;
   key.blobHeightScale = coordMapper->getBlobHeightScale();
@@ -1230,16 +1309,25 @@ void PianoRollComponent::drawInactiveRegionEdits(
   const bool updateMacro = !inactiveMacroPreviews.empty() &&
                           now - lastInactiveMacroUpdate >= 33.0;
   if (updateMacro) lastInactiveMacroUpdate = now;
-  if (!inactiveLayer.isValid() || !(key == inactiveLayerKey) || updateMacro)
+  const auto view = viewInWorld(mainArea);
+  const bool contentChanged =
+      inactiveLayer.isValid() && (!(key == inactiveLayerKey) || updateMacro);
+  if (!inactiveLayer.isValid() || contentChanged ||
+      layerMovedOff(inactiveLayerArea, inactiveLayerScroll, inactiveLayerStrips, view))
   {
     inactiveLayerKey = key;
-    inactiveLayer = juce::Image(juce::Image::ARGB, key.width, key.height, true);
+    const auto place = placeLayer(mainArea, contentChanged);
+    inactiveLayerArea = place.area;
+    inactiveLayerScroll = {scrollX, scrollY};
+    inactiveLayerStrips = layerstrip::enabled();
+    const auto area = inactiveLayerArea;
+    inactiveLayer = juce::Image(juce::Image::ARGB, area.getWidth(), area.getHeight(), true);
     juce::Graphics lg(inactiveLayer);
 
     const double visibleHostStart =
-        projectToTimeline(scrollX / pixelsPerSecond);
+        projectToTimeline(place.originX / pixelsPerSecond);
     const double visibleHostEnd = projectToTimeline(
-        (scrollX + key.width) / pixelsPerSecond);
+        (place.originX + area.getWidth()) / pixelsPerSecond);
     const float height =
         (MAX_MIDI_NOTE - MIN_MIDI_NOTE + 1) * pixelsPerSemitone;
     const double savedScrollX = coordMapper->getScrollX();
@@ -1254,12 +1342,12 @@ void PianoRollComponent::drawInactiveRegionEdits(
       // Draw the region's window as if the canvas were scrolled onto it: the
       // window project's zero sits at this canvas time.
       const double zero = timelineToProject(region.projectHostOffsetSeconds);
-      const double localScrollX = scrollX - zero * pixelsPerSecond;
-      coordMapper->setScrollX(localScrollX);
+      const double localScrollX = place.originX - zero * pixelsPerSecond;
+      coordMapper->setScrollX(localScrollX - place.cullMargin);
 
       juce::Graphics::ScopedSaveState state(lg);
       lg.addTransform(juce::AffineTransform::translation(
-          static_cast<float>(-localScrollX), static_cast<float>(-scrollY)));
+          static_cast<float>(-localScrollX), static_cast<float>(-place.originY)));
       const double windowStart =
           region.startSeconds - region.projectHostOffsetSeconds;
       const double windowEnd =
@@ -1293,7 +1381,7 @@ void PianoRollComponent::drawInactiveRegionEdits(
         previewCurveRenderer->setProject(region.project.get());
       }
       previewNoteRenderer->setProject(region.project.get());
-      previewNoteRenderer->draw(lg, NoteRenderer::Pass::Body, false, getWidth());
+      previewNoteRenderer->draw(lg, NoteRenderer::Pass::Body, false, place.cullWidth);
 
       PitchCurveRenderer::Params params;
       params.showDeltaPitch = showDeltaPitch;
@@ -1302,14 +1390,14 @@ void PianoRollComponent::drawInactiveRegionEdits(
       params.showActualF0Debug = false;
       params.showCleanedF0Debug = false;
       params.showVocoderF0Debug = false;
-      params.componentWidth = getWidth();
+      params.componentWidth = place.cullWidth;
       curveRenderer->draw(lg, params);
     }
 
     coordMapper->setScrollX(savedScrollX);
     previewNoteRenderer->setProject(nullptr);
     previewCurveRenderer->setProject(nullptr);
-
+    ++layerDraws;
   }
 
   // World coordinates: the graphics origin is already scrolled. JUCE draws
@@ -1319,8 +1407,142 @@ void PianoRollComponent::drawInactiveRegionEdits(
   constexpr float inactiveLayerOpacity = 1.0f;
   juce::Graphics::ScopedSaveState opaque(g);
   g.setOpacity(inactiveLayerOpacity);
-  g.drawImageAt(inactiveLayer, static_cast<int>(scrollX),
-                static_cast<int>(scrollY));
+  g.drawImageAt(inactiveLayer, inactiveLayerArea.getX(), inactiveLayerArea.getY());
+}
+
+juce::Rectangle<int> PianoRollComponent::viewInWorld(const juce::Rectangle<int> &mainArea) const
+{
+  return {static_cast<int>(scrollX), static_cast<int>(scrollY), mainArea.getWidth(),
+          mainArea.getHeight()};
+}
+
+bool PianoRollComponent::layerMovedOff(const juce::Rectangle<int> &area,
+                                       juce::Point<double> drawnAt, bool drawnWithStrips,
+                                       const juce::Rectangle<int> &view) const
+{
+  if (drawnWithStrips != layerstrip::enabled())
+    return true;
+  if (!layerstrip::enabled())
+    return drawnAt != juce::Point<double>(scrollX, scrollY);
+  return !area.contains(view);
+}
+
+PianoRollComponent::LayerPlacement
+PianoRollComponent::placeLayer(const juce::Rectangle<int> &mainArea,
+                               bool contentChanged) const
+{
+  LayerPlacement place;
+  const auto view = viewInWorld(mainArea);
+  if (!layerstrip::enabled())
+  {
+    // As before 2026-12-03: the view, drawn at the scroll position itself
+    // (in between pixels too) and placed at the whole pixel below it; the
+    // renderers leave out what lies off the view.
+    place.area = view;
+    place.originX = scrollX;
+    place.originY = scrollY;
+    place.cullWidth = getWidth();
+    return place;
+  }
+  place.area = contentChanged ? view : layerstrip::around(view, layerContentHeight());
+  // On whole pixels, as the canvas places the active lead's notes.
+  place.originX = place.area.getX();
+  place.originY = place.area.getY();
+  place.cullMargin = layerstrip::cullMargin;
+  place.cullWidth = place.area.getWidth() + (getWidth() - mainArea.getWidth()) +
+                    static_cast<int>(2.0 * layerstrip::cullMargin);
+  return place;
+}
+
+int PianoRollComponent::layerContentHeight() const
+{
+  return static_cast<int>(
+      std::ceil((MAX_MIDI_NOTE - MIN_MIDI_NOTE + 1) * pixelsPerSemitone));
+}
+
+void PianoRollComponent::drawPinnedPart(juce::Image &target, juce::Point<double> origin,
+                                        juce::Rectangle<int> part, double cullMargin,
+                                        int cullWidth)
+{
+  // The part's top left corner in world pixels.
+  const double partX = origin.x + part.getX();
+  const double partY = origin.y + part.getY();
+  const double visibleHostStart = projectToTimeline(partX / pixelsPerSecond);
+  const double visibleHostEnd =
+      projectToTimeline((partX + part.getWidth()) / pixelsPerSecond);
+  const float height = (MAX_MIDI_NOTE - MIN_MIDI_NOTE + 1) * pixelsPerSemitone;
+  const double savedScrollX = coordMapper->getScrollX();
+
+  // Into `image`, its (0, 0) at world (x, y), within `clip` (image pixels).
+  const auto drawPass = [&](juce::Image &image, double x, double y,
+                            juce::Rectangle<int> clip, bool outlines)
+  {
+    juce::Graphics lg(image);
+    lg.reduceClipRegion(clip);
+    for (const auto &region : *regionPreviews)
+    {
+      if (!region.pinned || region.project == nullptr ||
+          region.endSeconds <= visibleHostStart ||
+          region.startSeconds >= visibleHostEnd)
+        continue;
+
+      // Same placement as drawInactiveRegionEdits().
+      const double zero = timelineToProject(region.projectHostOffsetSeconds);
+      const double localScrollX = x - zero * pixelsPerSecond;
+      coordMapper->setScrollX(partX - zero * pixelsPerSecond - cullMargin);
+
+      juce::Graphics::ScopedSaveState state(lg);
+      lg.addTransform(juce::AffineTransform::translation(
+          static_cast<float>(-localScrollX), static_cast<float>(-y)));
+      const double windowStart =
+          region.startSeconds - region.projectHostOffsetSeconds;
+      const double windowEnd =
+          region.endSeconds - region.projectHostOffsetSeconds;
+      lg.reduceClipRegion(
+          juce::Rectangle<float>(
+              static_cast<float>(windowStart * pixelsPerSecond) - 2.0f, 0.0f,
+              static_cast<float>((windowEnd - windowStart) * pixelsPerSecond) + 4.0f,
+              height)
+              .getSmallestIntegerContainer());
+
+      previewNoteRenderer->setProject(region.project.get());
+      // Track colouring: the other leads in their own colours (the user,
+      // 2026-11-28), else grey (desaturated below).
+      previewNoteRenderer->setColouring(noteColouring == NoteRenderer::Colouring::track
+                                            ? NoteRenderer::Colouring::track
+                                            : NoteRenderer::Colouring::accuracy,
+                                        region.outlineColour);
+      previewNoteRenderer->setFillBodies(!outlines);
+      previewNoteRenderer->setOutlineColour(
+          outlines ? std::optional<juce::Colour>(region.outlineColour)
+                   : std::nullopt);
+      previewNoteRenderer->draw(lg, NoteRenderer::Pass::Body, false, cullWidth);
+    }
+  };
+
+  // Bodies first, into their own image, so they can be dimmed exactly like
+  // inactive regions; the outlines then go on top at full strength.
+  juce::Image bodies(juce::Image::ARGB, part.getWidth(), part.getHeight(), true);
+  previewNoteRenderer->keepEnvelopes(true); // the outlines take the bodies' shapes
+  drawPass(bodies, partX, partY, bodies.getBounds(), false);
+  if (noteColouring != NoteRenderer::Colouring::track)
+    bodies.desaturate();
+  {
+    // Darker than inactive regions (0.6), so pinned notes read as
+    // background reference; the outline stays at full strength.
+    constexpr float pinnedBodyOpacity = 0.35f;
+    juce::Graphics lg(target);
+    lg.setOpacity(pinnedBodyOpacity);
+    lg.drawImageAt(bodies, part.getX(), part.getY());
+  }
+  drawPass(target, origin.x, origin.y, part, true);
+  previewNoteRenderer->keepEnvelopes(false);
+
+  coordMapper->setScrollX(savedScrollX);
+  previewNoteRenderer->setProject(nullptr);
+  previewNoteRenderer->setFillBodies(true);
+  previewNoteRenderer->setOutlineColour(std::nullopt);
+  previewNoteRenderer->setColouring(NoteRenderer::Colouring::accuracy);
 }
 
 void PianoRollComponent::drawPinnedTrackNotes(
@@ -1337,8 +1559,6 @@ void PianoRollComponent::drawPinnedTrackNotes(
     return;
 
   InactiveLayerKey key;
-  key.scrollX = scrollX;
-  key.scrollY = scrollY;
   key.pixelsPerSecond = pixelsPerSecond;
   key.pixelsPerSemitone = pixelsPerSemitone;
   key.blobHeightScale = coordMapper->getBlobHeightScale();
@@ -1347,91 +1567,78 @@ void PianoRollComponent::drawPinnedTrackNotes(
   key.previews = regionPreviews.get();
   key.displayOffset = projectToTimeline(0.0);
 
-  if (!pinnedLayer.isValid() || !(key == pinnedLayerKey))
+  const auto view = viewInWorld(mainArea);
+  const bool contentChanged = pinnedLayer.isValid() && !(key == pinnedLayerKey);
+  pinnedLayerKey = key;
+  if (!layerstrip::enabled())
   {
-    pinnedLayerKey = key;
-    // Bodies first, into their own image, so they can be dimmed exactly like
-    // inactive regions; the outlines then go on top at full strength.
-    juce::Image bodies(juce::Image::ARGB, key.width, key.height, true);
-    pinnedLayer = juce::Image(juce::Image::ARGB, key.width, key.height, true);
-
-    const double visibleHostStart =
-        projectToTimeline(scrollX / pixelsPerSecond);
-    const double visibleHostEnd = projectToTimeline(
-        (scrollX + key.width) / pixelsPerSecond);
-    const float height =
-        (MAX_MIDI_NOTE - MIN_MIDI_NOTE + 1) * pixelsPerSemitone;
-    const double savedScrollX = coordMapper->getScrollX();
-
-    const auto drawPass = [&](juce::Image &target, bool outlines)
+    // As before 2026-12-03: the view alone, drawn at the scroll position
+    // itself (in between pixels too) whenever it moves.
+    if (!pinnedLayer.isValid() || contentChanged || pinnedLayerStrips ||
+        pinnedLayerScroll != juce::Point<double>(scrollX, scrollY))
     {
-      juce::Graphics lg(target);
-      for (const auto &region : *regionPreviews)
+      pinnedLayerScroll = {scrollX, scrollY};
+      pinnedLayerStrips = false;
+      pinnedLayerArea = view;
+      pinnedLayerDrawn.clear();
+      pinnedLayer = juce::Image(juce::Image::ARGB, view.getWidth(), view.getHeight(), true);
+      drawPinnedPart(pinnedLayer, {scrollX, scrollY}, pinnedLayer.getBounds(), 0.0,
+                     getWidth());
+      ++layerDraws;
+      if (frameMonitor != nullptr)
       {
-        if (!region.pinned || region.project == nullptr ||
-            region.endSeconds <= visibleHostStart ||
-            region.startSeconds >= visibleHostEnd)
-          continue;
-
-        // Same placement as drawInactiveRegionEdits().
-        const double zero = timelineToProject(region.projectHostOffsetSeconds);
-        const double localScrollX = scrollX - zero * pixelsPerSecond;
-        coordMapper->setScrollX(localScrollX);
-
-        juce::Graphics::ScopedSaveState state(lg);
-        lg.addTransform(juce::AffineTransform::translation(
-            static_cast<float>(-localScrollX), static_cast<float>(-scrollY)));
-        const double windowStart =
-            region.startSeconds - region.projectHostOffsetSeconds;
-        const double windowEnd =
-            region.endSeconds - region.projectHostOffsetSeconds;
-        lg.reduceClipRegion(
-            juce::Rectangle<float>(
-                static_cast<float>(windowStart * pixelsPerSecond) - 2.0f, 0.0f,
-                static_cast<float>((windowEnd - windowStart) * pixelsPerSecond) + 4.0f,
-                height)
-                .getSmallestIntegerContainer());
-
-        previewNoteRenderer->setProject(region.project.get());
-        // Track colouring: the other leads in their own colours (the user,
-        // 2026-11-28), else grey (desaturated below).
-        previewNoteRenderer->setColouring(noteColouring == NoteRenderer::Colouring::track
-                                              ? NoteRenderer::Colouring::track
-                                              : NoteRenderer::Colouring::accuracy,
-                                          region.outlineColour);
-        previewNoteRenderer->setFillBodies(!outlines);
-        previewNoteRenderer->setOutlineColour(
-            outlines ? std::optional<juce::Colour>(region.outlineColour)
-                     : std::nullopt);
-        previewNoteRenderer->draw(lg, NoteRenderer::Pass::Body, false,
-                                  getWidth());
+        framestats::LayerWork work;
+        work.parts = 1;
+        work.pixels = static_cast<double>(view.getWidth()) * view.getHeight();
+        work.remade = 1;
+        frameMonitor->layerWork(work);
       }
-    };
-
-    drawPass(bodies, false);
-    if (noteColouring != NoteRenderer::Colouring::track)
-      bodies.desaturate();
-    {
-      // Darker than inactive regions (0.6), so pinned notes read as
-      // background reference; the outline stays at full strength.
-      constexpr float pinnedBodyOpacity = 0.35f;
-      juce::Graphics lg(pinnedLayer);
-      lg.setOpacity(pinnedBodyOpacity);
-      lg.drawImageAt(bodies, 0, 0);
     }
-    drawPass(pinnedLayer, true);
-
-    coordMapper->setScrollX(savedScrollX);
-    previewNoteRenderer->setProject(nullptr);
-    previewNoteRenderer->setFillBodies(true);
-    previewNoteRenderer->setOutlineColour(std::nullopt);
-    previewNoteRenderer->setColouring(NoteRenderer::Colouring::accuracy);
+  }
+  else
+  {
+    // A part at a time: what the view needs and is not drawn yet
+    // (LayerStrip.h).
+    if (contentChanged || !pinnedLayerStrips)
+      pinnedLayerDrawn.clear();
+    pinnedLayerStrips = true;
+    const auto imageBefore = pinnedLayer.isValid() ? pinnedLayer.getBounds() : juce::Rectangle<int>();
+    const auto areaBefore = pinnedLayerArea;
+    const auto parts = layerstrip::partsToDraw(pinnedLayer, pinnedLayerArea, pinnedLayerDrawn,
+                                               view, layerContentHeight());
+    if (frameMonitor != nullptr)
+    {
+      // partsToDraw makes the image anew only for a new size (or none yet).
+      framestats::LayerWork work;
+      work.remade = pinnedLayer.getBounds() != imageBefore ? 1 : 0;
+      work.moved = work.remade == 0 && pinnedLayerArea != areaBefore ? 1 : 0;
+      for (const auto &part : parts)
+      {
+        ++work.parts;
+        work.pixels += static_cast<double>(part.getWidth()) * part.getHeight();
+      }
+      frameMonitor->layerWork(work);
+    }
+    for (const auto &part : parts)
+    {
+      const auto inImage = part - pinnedLayerArea.getPosition();
+      pinnedLayer.clear(inImage);
+      drawPinnedPart(pinnedLayer, pinnedLayerArea.getPosition().toDouble(), inImage,
+                     layerstrip::cullMargin,
+                     part.getWidth() + (getWidth() - mainArea.getWidth()) +
+                         static_cast<int>(2.0 * layerstrip::cullMargin));
+    }
+    if (!parts.isEmpty())
+    {
+      pinnedLayerDrawn.add(parts);
+      pinnedLayerDrawn.consolidate();
+      ++layerDraws;
+    }
   }
 
   juce::Graphics::ScopedSaveState opaque(g);
   g.setOpacity(1.0f);
-  g.drawImageAt(pinnedLayer, static_cast<int>(scrollX),
-                static_cast<int>(scrollY));
+  g.drawImageAt(pinnedLayer, pinnedLayerArea.getX(), pinnedLayerArea.getY());
 }
 
 void PianoRollComponent::drawRegionPreviews(juce::Graphics &g)
@@ -1616,8 +1823,15 @@ void PianoRollComponent::drawBreathNotes(juce::Graphics &g)
   if (!showBreathsAndSibilance || !project || !coordMapper || pixelsPerSecond <= 0.0f)
     return;
 
-  const double visibleStartSeconds = scrollX / pixelsPerSecond;
-  const double visibleEndSeconds = (scrollX + getWidth()) / pixelsPerSecond;
+  // Only the breaths that can reach the area being repainted
+  // (PaintCulling.h); a dragged one's level label reaches about 50 points
+  // past it.
+  const auto reachable = paintculling::reachableSpan(g, 100.0f);
+  const double visibleStartSeconds =
+      std::max(scrollX, static_cast<double>(reachable.first)) / pixelsPerSecond;
+  const double visibleEndSeconds =
+      std::min(scrollX + getWidth(), static_cast<double>(reachable.second)) /
+      pixelsPerSecond;
   BreathSibilanceRenderer::BreathView view;
   view.noteColour = [this](const Note &note)
   { return noteRenderer ? noteRenderer->bodyColour(note) : juce::Colours::white; };
@@ -2037,6 +2251,7 @@ void PianoRollComponent::drawTimeline(juce::Graphics &g)
   params.beatNumerator = timelineBeatNumerator;
   params.beatSeconds = getTimelineBeatSeconds();
   params.barSeconds = getTimelineBarSeconds();
+  params.gridSeconds = getTimelineGridSeconds();
   params.componentWidth = getWidth();
   timelineRenderer->drawTimeline(g, params);
 }
@@ -2048,6 +2263,7 @@ void PianoRollComponent::drawLoopTimeline(juce::Graphics &g)
   params.beatNumerator = timelineBeatNumerator;
   params.beatSeconds = getTimelineBeatSeconds();
   params.barSeconds = getTimelineBarSeconds();
+  params.gridSeconds = getTimelineGridSeconds();
   params.componentWidth = getWidth();
   params.loopStartSeconds = 0.0;
   params.loopEndSeconds = 0.0;
@@ -2089,7 +2305,89 @@ void PianoRollComponent::drawNotes(juce::Graphics &g, NoteRenderPass pass)
                                         previewPlaybackStartFrame,
                                         previewPlaybackEndFrame,
                                         previewPlaybackCurrentTime);
-  noteRenderer->draw(g, rendererPass, splitModeActive, getWidth());
+  // The notes under the pointer's drag - an edge, or up and down - are
+  // another body at every step: out of the bodies' one picture, each drawn
+  // on its own with the lines.
+  std::vector<const Note *> dragged;
+  if (bodylayer::liveNotesApart())
+  {
+    if (selectHandler_)
+    {
+      if (const auto *note = selectHandler_->getResizedNote())
+        dragged.push_back(note);
+      if (selectHandler_->isSingleNoteDragging())
+        if (const auto *note = selectHandler_->getDraggedNote())
+          dragged.push_back(note);
+    }
+    if (pitchEditor)
+    {
+      if (pitchEditor->isDraggingNote())
+        if (const auto *note = pitchEditor->getDraggedNote())
+          dragged.push_back(note);
+      if (pitchEditor->isDraggingMultiNotes())
+        dragged.insert(dragged.end(), pitchEditor->getDraggedNotes().begin(),
+                       pitchEditor->getDraggedNotes().end());
+    }
+  }
+  noteRenderer->setLiveNotes(std::move(dragged));
+  // The bodies from their one picture, the lines over it (BodyLayer.h).
+  if (pass == NoteRenderPass::Body && bodylayer::enabled() &&
+      bodylayer::wholePixels(g.getInternalContext().getPhysicalPixelScaleFactor()))
+  {
+    drawNoteBodiesKept(g, splitModeActive);
+    return;
+  }
+  // (The cached layers draw other notes through the same renderer, into
+  // images of their own: not from the bodies kept.)
+  noteRenderer->setBodyImageCache(&bodyImages);
+  if (pass == NoteRenderPass::Body && bodylayer::linesLast())
+  {
+    // (tests) The bodies as without the layer, the lines after them all.
+    noteRenderer->setParts(NoteRenderer::Parts::bodiesAsImages);
+    noteRenderer->draw(g, rendererPass, splitModeActive, getWidth());
+    noteRenderer->setParts(NoteRenderer::Parts::lines);
+    noteRenderer->draw(g, rendererPass, splitModeActive, getWidth());
+    noteRenderer->setParts(NoteRenderer::Parts::whole);
+  }
+  else
+    noteRenderer->draw(g, rendererPass, splitModeActive, getWidth());
+  noteRenderer->setBodyImageCache(nullptr);
+}
+
+void PianoRollComponent::drawNoteBodiesKept(juce::Graphics &g, bool splitModeActive)
+{
+  // The rows in view, in the canvas's own points (paint() has moved the
+  // origin there).
+  const juce::Rectangle<int> view(static_cast<int>(scrollX), static_cast<int>(scrollY),
+                                  getVisibleContentWidth(), getVisibleContentHeight());
+  // The waveform shape worked out for a note is used by all that follows in
+  // this paint: the digest, the tiles filled, the lines.
+  noteRenderer->keepEnvelopes(true);
+  const double savedScrollX = coordMapper->getScrollX();
+  bodyLayer.paint(g, view, [&](juce::Graphics &target, juce::Rectangle<int> area)
+  {
+    // The notes that reach `area`: the renderer leaves out what lies off
+    // its scroll position and width.
+    coordMapper->setScrollX(area.getX() - layerstrip::cullMargin);
+    // Into a picture, each body as it was drawn into the window (an image
+    // of its own for a wide one); for the digest, the calls that make it.
+    const bool asBefore = bodylayer::filledBySystem() && !drawingdigest::counting(target);
+    noteRenderer->setParts(asBefore ? NoteRenderer::Parts::bodiesAsImages
+                                    : NoteRenderer::Parts::bodies);
+    noteRenderer->draw(target, NoteRenderer::Pass::Body, splitModeActive,
+                       area.getWidth() + static_cast<int>(2.0 * layerstrip::cullMargin));
+    noteRenderer->setParts(NoteRenderer::Parts::whole);
+    coordMapper->setScrollX(savedScrollX);
+  });
+  coordMapper->setScrollX(savedScrollX);
+  // (The body of a note being dragged: its image the one kept while the
+  // pointer rests between two steps.)
+  noteRenderer->setBodyImageCache(&bodyImages);
+  noteRenderer->setParts(NoteRenderer::Parts::lines);
+  noteRenderer->draw(g, NoteRenderer::Pass::Body, splitModeActive, getWidth());
+  noteRenderer->setParts(NoteRenderer::Parts::whole);
+  noteRenderer->setBodyImageCache(nullptr);
+  noteRenderer->keepEnvelopes(false);
 }
 
 void PianoRollComponent::drawPitchCurves(juce::Graphics &g)
@@ -2189,8 +2487,34 @@ double PianoRollComponent::getTimelineBarSeconds() const
 
 double PianoRollComponent::getTimelineGridSeconds() const
 {
+  if (timelineGridDivision == TimelineGridDivision::Adaptive)
+    return getTimelineQuarterNoteSeconds() * getAdaptiveGridStep().quarterNotes;
   const double quarterNotes = gridDivisionToQuarterNotes(timelineGridDivision);
   return getTimelineQuarterNoteSeconds() * quarterNotes;
+}
+
+adaptiveGrid::Step PianoRollComponent::getAdaptiveGridStep() const
+{
+  const double quarter = getTimelineQuarterNoteSeconds();
+  return adaptiveGrid::choose(quarter * static_cast<double>(pixelsPerSecond),
+                              getTimelineBarSeconds() / quarter);
+}
+
+void PianoRollComponent::tellAdaptiveGridStep()
+{
+  if (timelineGridDivision != TimelineGridDivision::Adaptive)
+    return;
+  const auto step = getAdaptiveGridStep();
+  if (toldAdaptiveStep == step)
+    return;
+  toldAdaptiveStep = step;
+  // After this paint, not in it: the panel's button repaints itself.
+  juce::Component::SafePointer<PianoRollComponent> safeThis(this);
+  juce::MessageManager::callAsync([safeThis, step]
+  {
+    if (safeThis != nullptr && safeThis->onAdaptiveGridChanged)
+      safeThis->onAdaptiveGridChanged(step);
+  });
 }
 
 bool PianoRollComponent::shouldSnapCycleToGrid() const
@@ -2329,8 +2653,8 @@ std::vector<juce::Rectangle<float>> PianoRollComponent::trackNoteBounds(const No
   for (const auto& region : *regionPreviews) {
     if (region.pinned || region.sourceProject != &owner) continue;
     const double offset = region.projectHostOffsetSeconds - framesToSeconds(region.sourceFirstFrame);
-    const double start = framesToSeconds(note.getVisualStartFrame()) + offset;
-    const double end = framesToSeconds(note.getVisualEndFrame()) + offset;
+    const double start = framesToSeconds(note.getShownStartFrame()) + offset;
+    const double end = framesToSeconds(note.getShownEndFrame()) + offset;
     if (end <= region.startSeconds || start >= region.endSeconds) continue;
     const float left = pianoKeysWidth + timeToX(timelineToProject(std::max(start, region.startSeconds))) - scrollX;
     const float right = pianoKeysWidth + timeToX(timelineToProject(std::min(end, region.endSeconds))) - scrollX;
@@ -2501,8 +2825,35 @@ void PianoRollComponent::finishTrackGesture()
   if (undoManager) undoManager->addAction(std::make_unique<TrackDragAction>(apply));
 }
 
+namespace
+{
+// The frame monitor's record of a press, drag or release of the mouse the
+// roll handles (FrameMonitor::editHandled), made as the handler is left:
+// how long the main thread was on it.
+class MonitoredEdit
+{
+public:
+  explicit MonitoredEdit(const PianoRollComponent &rollHandling)
+      : roll(rollHandling), beganMs(rollHandling.getFrameMonitor() != nullptr ? FrameMonitor::nowMs() : 0.0)
+  {
+  }
+
+  ~MonitoredEdit()
+  {
+    if (beganMs > 0.0)
+      if (auto *monitor = roll.getFrameMonitor())
+        monitor->editHandled(beganMs, FrameMonitor::nowMs());
+  }
+
+private:
+  const PianoRollComponent &roll;
+  const double beganMs;
+};
+} // namespace
+
 void PianoRollComponent::mouseDown(const juce::MouseEvent &e)
 {
+  const MonitoredEdit monitored(*this);
   swallowGestureUntilMouseUp = false;
   playheadDragActive = false;
   keyFlagDragIndex = -1;
@@ -2724,6 +3075,7 @@ void PianoRollComponent::mouseDown(const juce::MouseEvent &e)
 
 void PianoRollComponent::mouseDrag(const juce::MouseEvent &e)
 {
+  const MonitoredEdit monitored(*this);
   if (trackGestureActive) { updateTrackGesture(e); return; }
   if (e.mods.isPopupMenu())
     return;
@@ -2795,6 +3147,7 @@ void PianoRollComponent::mouseDrag(const juce::MouseEvent &e)
 
 void PianoRollComponent::mouseUp(const juce::MouseEvent &e)
 {
+  const MonitoredEdit monitored(*this);
   if (trackGestureActive) { finishTrackGesture(); return; }
   if (e.mods.isPopupMenu())
     return;
@@ -3215,9 +3568,106 @@ void PianoRollComponent::mouseDoubleClick(const juce::MouseEvent &e)
     currentHandler_->mouseDoubleClick(e, adjustedX, adjustedY);
 }
 
+namespace
+{
+// The frame monitor's record of a wheel or pinch event the roll handles
+// (FrameMonitor::inputHandled), made as the handler is left - every way out
+// of it: its time, and what it did to the view.
+class MonitoredInput
+{
+public:
+  MonitoredInput(const PianoRollComponent &rollHandling, const juce::MouseEvent &e,
+                 bool isPinch, bool isInertial, juce::DynamicObject::Ptr eventDetails)
+      : roll(rollHandling), monitor(rollHandling.getFrameMonitor()), pinch(isPinch),
+        inertial(isInertial), details(std::move(eventDetails))
+  {
+    if (monitor == nullptr)
+      return;
+    beganMs = FrameMonitor::nowMs();
+    target = roll.getScrollTarget();
+    pps = roll.getPixelsPerSecond();
+    ppsY = roll.getPixelsPerSemitone();
+    details->setProperty("x", juce::roundToInt(e.position.x));
+    details->setProperty("y", juce::roundToInt(e.position.y));
+    juce::StringArray held;
+    if (e.mods.isShiftDown()) held.add("shift");
+    if (e.mods.isAltDown()) held.add("alt");
+    if (e.mods.isCommandDown()) held.add("cmd");
+    if (e.mods.isCtrlDown()) held.add("ctrl");
+    details->setProperty("mods", held.joinIntoString("+"));
+    // The view before the event (2026-12-03: a replay that did not know it
+    // began each part from wherever the part before had left the view, and
+    // drifted to where there were no notes). To a ten-thousandth: it is set
+    // again from these.
+    const auto round4 = [](double value) { return std::round(value * 10000.0) / 10000.0; };
+    details->setProperty("pps0", round4(pps));
+    details->setProperty("ppsY0", round4(ppsY));
+    details->setProperty("scrollX0", round4(target.x));
+    details->setProperty("scrollY0", round4(target.y));
+    // And how large the view was: a replay in a window of another size is
+    // not the same moves over the same notes, and says so.
+    details->setProperty("viewW", roll.getVisibleContentWidth());
+    details->setProperty("viewH", roll.getVisibleContentHeight());
+  }
+
+  ~MonitoredInput()
+  {
+    if (monitor == nullptr)
+      return;
+    framestats::Input input;
+    input.beganMs = beganMs;
+    input.endedMs = FrameMonitor::nowMs();
+    input.pinch = pinch;
+    input.inertial = inertial;
+    input.zoomed = roll.getPixelsPerSecond() != pps || roll.getPixelsPerSemitone() != ppsY;
+    // The view follows the scroll bars a message later.
+    const auto moved = roll.getScrollTarget() - target;
+    const double movedX = moved.x;
+    const double movedY = moved.y;
+    input.scrolledPoints = input.zoomed ? 0.0 : std::hypot(movedX, movedY);
+    const auto round2 = [](double value) { return std::round(value * 100.0) / 100.0; };
+    details->setProperty("scrolledX", round2(movedX));
+    details->setProperty("scrolledY", round2(movedY));
+    details->setProperty("pps", round2(roll.getPixelsPerSecond()));
+    details->setProperty("ppsY", round2(roll.getPixelsPerSemitone()));
+    details->setProperty("handledMs", round2(input.endedMs - input.beganMs));
+    monitor->inputHandled(input, juce::var(details.get()));
+  }
+
+private:
+  const PianoRollComponent &roll;
+  FrameMonitor *monitor;
+  bool pinch;
+  bool inertial;
+  juce::DynamicObject::Ptr details;
+  double beganMs = 0.0;
+  juce::Point<double> target;
+  float pps = 0.0f;
+  float ppsY = 0.0f;
+
+  JUCE_DECLARE_NON_COPYABLE(MonitoredInput)
+};
+
+juce::DynamicObject::Ptr wheelDetails(const PianoRollComponent &roll,
+                                      const juce::MouseWheelDetails &wheel)
+{
+  if (roll.getFrameMonitor() == nullptr)
+    return nullptr;
+  juce::DynamicObject::Ptr details = new juce::DynamicObject();
+  details->setProperty("kind", "wheel");
+  details->setProperty("dx", wheel.deltaX);
+  details->setProperty("dy", wheel.deltaY);
+  details->setProperty("smooth", wheel.isSmooth);
+  details->setProperty("inertial", wheel.isInertial);
+  details->setProperty("reversed", wheel.isReversed);
+  return details;
+}
+} // namespace
+
 void PianoRollComponent::mouseWheelMove(const juce::MouseEvent &e,
                                         const juce::MouseWheelDetails &wheel)
 {
+  const MonitoredInput monitored(*this, e, false, wheel.isInertial, wheelDetails(*this, wheel));
   float scrollMultiplier = wheel.isSmooth ? 200.0f : 80.0f;
   const int visibleHeight = getVisibleContentHeight();
   const int visibleWidth = getVisibleContentWidth();
@@ -3235,6 +3685,12 @@ void PianoRollComponent::mouseWheelMove(const juce::MouseEvent &e,
 
   bool isOverPianoKeys = e.x < pianoKeysWidth;
   bool isOverTimeline = e.y < headerHeight;
+
+  // A zoom keeps the point under the pointer where it is, counted from the
+  // view: a scroll the view has not followed yet is followed first, or the
+  // zoom would undo it.
+  if (e.mods.isCommandDown() || e.mods.isCtrlDown() || isOverPianoKeys || isOverTimeline)
+    followScrollBarsNow();
 
   // Hover-based zoom (no modifier keys needed)
   if (!e.mods.isCommandDown() && !e.mods.isCtrlDown())
@@ -3294,16 +3750,25 @@ void PianoRollComponent::mouseWheelMove(const juce::MouseEvent &e,
       deltaY = 0.0f;
     }
 
+    // From where the scroll is going (the scroll bars), not from where the
+    // view is: the view takes a bar's position on a message later, and a
+    // Magic Mouse sends up to 119 events a second, 2 to 5 of them at once.
+    // Counted from the view, an event that came before the view followed
+    // the one before it replaced it: the view scrolled 10 to 32 % short of
+    // the finger and stepped back 3 to 14 times a second (the user's log,
+    // 2026-12-03).
+    const auto target = getScrollTarget();
+
     if (std::abs(deltaX) > 0.001f)
     {
-      double newScrollX = scrollX - deltaX * scrollMultiplier;
+      double newScrollX = target.x - deltaX * scrollMultiplier;
       newScrollX = clampScrollX(newScrollX);
       horizontalScrollBar.setCurrentRangeStart(newScrollX);
     }
 
     if (std::abs(deltaY) > 0.001f)
     {
-      double newScrollY = scrollY - deltaY * scrollMultiplier;
+      double newScrollY = target.y - deltaY * scrollMultiplier;
       verticalScrollBar.setCurrentRangeStart(newScrollY);
     }
     return;
@@ -3360,6 +3825,15 @@ void PianoRollComponent::mouseWheelMove(const juce::MouseEvent &e,
 void PianoRollComponent::mouseMagnify(const juce::MouseEvent &e,
                                       float scaleFactor)
 {
+  juce::DynamicObject::Ptr details;
+  if (frameMonitor != nullptr)
+  {
+    details = new juce::DynamicObject();
+    details->setProperty("kind", "pinch");
+    details->setProperty("scale", scaleFactor);
+  }
+  const MonitoredInput monitored(*this, e, true, false, details);
+  followScrollBarsNow(); // as the wheel's zooms
   // Pinch-to-zoom on trackpad - horizontal zoom, center on mouse position
   const int visibleWidth = getVisibleContentWidth();
   const double totalTime = getTimelineLength();
@@ -3387,6 +3861,12 @@ void PianoRollComponent::mouseMagnify(const juce::MouseEvent &e,
 
   if (onZoomChanged)
     onZoomChanged(pixelsPerSecond);
+}
+
+void PianoRollComponent::followScrollBarsNow()
+{
+  horizontalScrollBar.handleUpdateNowIfNeeded();
+  verticalScrollBar.handleUpdateNowIfNeeded();
 }
 
 void PianoRollComponent::scrollBarMoved(juce::ScrollBar *scrollBar,
@@ -3423,6 +3903,10 @@ void PianoRollComponent::setProject(Project *proj)
       onPlayheadChanged(playheadTime);
   }
   project = proj;
+  // Another project may hold a recording that differs from the last one's
+  // by a few samples at the same address (the recording changed outside the
+  // App and opened again): its squares are summed afresh.
+  VisualWaveformEnvelope::sharedSums().clear();
   hoveredNote = nullptr;
   hoveredBreath = -1;
   breathDragging = false;
@@ -3433,23 +3917,21 @@ void PianoRollComponent::setProject(Project *proj)
       project != nullptr ? project->getScaleMode() : ScaleMode::Chromatic;
   selectedScaleRootNote = project != nullptr ? project->getScaleRootNote() : 0;
   pitchReferenceHz = project != nullptr ? project->getPitchReferenceHz() : 440;
-  snapToSemitoneDrag = project != nullptr ? project->getSnapToSemitones() : false;
-  dragSnapMode = project != nullptr
-                     ? project->getDragSnapMode()
-                     : DragSnapMode::Chromatic;
-  timelineDisplayMode = project != nullptr
-                            ? project->getTimelineDisplayMode()
-                            : TimelineDisplayMode::Beats;
+  // The grid, the ruler's mode, the snapping and Snap (J): the user's, the
+  // same with or without a project (EditPreferences).
+  const auto preferences = EditPreferences::current();
+  snapToSemitoneDrag = preferences.snapToSemitones;
+  dragSnapMode = preferences.dragSnapMode;
+  timelineDisplayMode = preferences.displayMode;
   timelineBeatNumerator = project != nullptr ? project->getTimelineBeatNumerator() : 4;
   timelineBeatDenominator =
       project != nullptr ? project->getTimelineBeatDenominator() : 4;
   timelineTempoBpm = project != nullptr ? project->getTimelineTempoBpm() : 120.0;
-  timelineGridDivision = project != nullptr
-                             ? project->getTimelineGridDivision()
-                             : TimelineGridDivision::Quarter;
-  timelineSnap = project != nullptr ? project->getTimelineSnap() : false;
+  timelineGridDivision = preferences.grid;
+  toldAdaptiveStep.reset(); // the panel shows the step again
+  timelineSnap = preferences.timelineSnap;
   if (onTimelineSnapChanged)
-    onTimelineSnapChanged(timelineSnap); // the toolbar's Snap shows this project's
+    onTimelineSnapChanged(timelineSnap); // the toolbar's Snap shows it
   previewScaleRootNote.reset();
   previewScaleMode.reset();
 
@@ -3579,8 +4061,7 @@ void PianoRollComponent::setSnapToSemitoneDrag(bool enabled)
     return;
 
   snapToSemitoneDrag = enabled;
-  if (project != nullptr)
-    project->setSnapToSemitones(enabled);
+  EditPreferences::setSnapToSemitones(enabled);
   pitchEditor->setSnapToSemitoneDragEnabled(enabled);
   repaint();
 }
@@ -3591,8 +4072,7 @@ void PianoRollComponent::setDragSnapMode(DragSnapMode mode)
     return;
 
   dragSnapMode = mode;
-  if (project != nullptr)
-    project->setDragSnapMode(mode);
+  EditPreferences::setDragSnapMode(mode);
   pitchEditor->setDragSnapMode(mode);
   repaint();
 }
@@ -3616,8 +4096,7 @@ void PianoRollComponent::setTimelineDisplayMode(TimelineDisplayMode mode)
     return;
 
   timelineDisplayMode = mode;
-  if (project != nullptr)
-    project->setTimelineDisplayMode(mode);
+  EditPreferences::setDisplayMode(mode);
   repaint();
 }
 
@@ -3654,8 +4133,8 @@ void PianoRollComponent::setTimelineGridDivision(TimelineGridDivision division)
     return;
 
   timelineGridDivision = division;
-  if (project != nullptr)
-    project->setTimelineGridDivision(division);
+  toldAdaptiveStep.reset();
+  EditPreferences::setGrid(division);
   repaint();
 }
 
@@ -3665,10 +4144,31 @@ void PianoRollComponent::setTimelineSnap(bool enabled)
     return;
 
   timelineSnap = enabled;
-  if (project != nullptr)
-    project->setTimelineSnap(enabled);
+  EditPreferences::setTimelineSnap(enabled);
   if (onTimelineSnapChanged)
     onTimelineSnapChanged(enabled);
+}
+
+void PianoRollComponent::refreshEditPreferences()
+{
+  // Changed elsewhere - another lead's view, another plug-in instance, the
+  // panel - or the same values again: shown as they are now.
+  const auto preferences = EditPreferences::current();
+  snapToSemitoneDrag = preferences.snapToSemitones;
+  dragSnapMode = preferences.dragSnapMode;
+  timelineDisplayMode = preferences.displayMode;
+  if (timelineGridDivision != preferences.grid)
+    toldAdaptiveStep.reset();
+  timelineGridDivision = preferences.grid;
+  pitchEditor->setSnapToSemitoneDragEnabled(snapToSemitoneDrag);
+  pitchEditor->setDragSnapMode(dragSnapMode);
+  if (timelineSnap != preferences.timelineSnap)
+  {
+    timelineSnap = preferences.timelineSnap;
+    if (onTimelineSnapChanged)
+      onTimelineSnapChanged(timelineSnap);
+  }
+  repaint();
 }
 
 void PianoRollComponent::setLoopEditEnabled(bool enabled)
@@ -4088,7 +4588,9 @@ bool PianoRollComponent::canRestore(Note &note) const
 {
   for (const auto *target : getResetTargetNotes(note))
     if (target != nullptr &&
-        (editsOf(*target).any() || (noteSplitter && noteSplitter->canRestoreSeparation(*target))))
+        (editsOf(*target).any() ||
+         (noteSplitter && (noteSplitter->canRestoreSeparation(*target) ||
+                           noteSplitter->canRestoreEdges(*target)))))
       return true;
   return false;
 }
@@ -4662,10 +5164,22 @@ PitchToolHandles::KeepMarks PianoRollComponent::keepMarksFor(const Note &note) c
   const auto shown =
       fry::shownRange(note, project->getNotes(), audioData.rawF0, found.of(audioData));
   const auto map = notetiming::forNoteOnScreen(audioData, note);
+  // What is inside the note is laid out by its whole frames; its two ends
+  // are where its edges are drawn (Note::getShownStartFrame), which an edge
+  // put between two frames moves off them. So a square at the note's end is
+  // on the corner, and none is outside the note.
+  const float shownStart = note.getShownStartFrame();
+  const float shownEnd = std::max(shownStart, note.getShownEndFrame());
   const auto xAt = [&](int sourceFrame)
   {
-    return framesToSeconds(static_cast<float>(map.destinationAt(sourceFrame))) *
-           pixelsPerSecond;
+    const float frame =
+        sourceFrame <= note.getSrcStartFrame()
+            ? shownStart
+            : sourceFrame >= note.getSrcEndFrame()
+                  ? shownEnd
+                  : std::clamp(static_cast<float>(map.destinationAt(sourceFrame)),
+                               shownStart, shownEnd);
+    return framesToSeconds(frame) * pixelsPerSecond;
   };
   return {true, xAt(shown.headUntil), xAt(shown.tailFrom)};
 }
@@ -4679,8 +5193,8 @@ Note *PianoRollComponent::findNoteForSplitAt(float x, float y, float *top,
   {
     if (note.isRest())
       continue;
-    const float noteX = framesToSeconds(note.getStartFrame()) * pixelsPerSecond;
-    const float noteW = framesToSeconds(note.getDurationFrames()) * pixelsPerSecond;
+    const float noteX = framesToSeconds(note.getEdgeStartFrame()) * pixelsPerSecond;
+    const float noteW = framesToSeconds(note.getEdgeDurationFrames()) * pixelsPerSecond;
     if (x < noteX || x >= noteX + noteW)
       continue;
     const float rowY = midiToY(note.getAdjustedMidiNote());
@@ -4698,6 +5212,90 @@ Note *PianoRollComponent::findNoteForSplitAt(float x, float y, float *top,
   return nullptr;
 }
 
+void PianoRollComponent::setFrameMonitorShown(bool shown)
+{
+  if (shown == (frameMonitor != nullptr))
+    return;
+  if (!shown)
+  {
+    frameMonitor.reset();
+    return;
+  }
+  frameMonitor = std::make_unique<FrameMonitor>(*this);
+  frameMonitor->visibleSeconds = [this]
+  {
+    return pixelsPerSecond > 0.0f
+               ? static_cast<double>(getVisibleContentWidth()) / pixelsPerSecond
+               : 0.0;
+  };
+  addAndMakeVisible(*frameMonitor);
+  placeFrameMonitor();
+}
+
+void PianoRollComponent::placeFrameMonitor()
+{
+  if (frameMonitor == nullptr)
+    return;
+  frameMonitor->setBounds(getWidth() - APP_SCROLLBAR_THICKNESS - FrameMonitor::boxWidth - 6,
+                          headerHeight + 6, FrameMonitor::boxWidth,
+                          FrameMonitor::boxHeight);
+}
+
+std::vector<juce::Point<float>> PianoRollComponent::noteCentresInView() const
+{
+  std::vector<juce::Point<float>> centres;
+  if (!project)
+    return centres;
+  const auto view = getLocalBounds()
+                        .withTrimmedLeft(pianoKeysWidth)
+                        .withTrimmedTop(headerHeight)
+                        .withTrimmedRight(APP_SCROLLBAR_THICKNESS)
+                        .withTrimmedBottom(showHorizontalScrollBar ? APP_SCROLLBAR_THICKNESS : 0)
+                        .toFloat();
+  // The same body findNoteAt finds a note by.
+  for (const auto &note : project->getNotes())
+  {
+    if (note.isRest())
+      continue;
+    const float x = framesToSeconds(note.getEdgeStartFrame()) * pixelsPerSecond;
+    const float w = framesToSeconds(note.getEdgeDurationFrames()) * pixelsPerSecond;
+    const float y = midiToY(note.getAdjustedMidiNote());
+    const juce::Point<float> centre(
+        x + w * 0.5f + pianoKeysWidth - static_cast<float>(scrollX),
+        y + pixelsPerSemitone * 0.5f + headerHeight - static_cast<float>(scrollY));
+    if (view.contains(centre))
+      centres.push_back(centre);
+  }
+  std::sort(centres.begin(), centres.end(),
+            [](const auto &a, const auto &b) { return a.x < b.x; });
+  return centres;
+}
+
+juce::Rectangle<float> PianoRollComponent::widestNoteBoxInView() const
+{
+  juce::Rectangle<float> widest;
+  if (!project)
+    return widest;
+  const auto view = getLocalBounds()
+                        .withTrimmedLeft(pianoKeysWidth)
+                        .withTrimmedTop(headerHeight)
+                        .withTrimmedRight(APP_SCROLLBAR_THICKNESS)
+                        .withTrimmedBottom(showHorizontalScrollBar ? APP_SCROLLBAR_THICKNESS : 0)
+                        .toFloat();
+  for (const auto &note : project->getNotes())
+  {
+    if (note.isRest())
+      continue;
+    const juce::Rectangle<float> box(
+        framesToSeconds(note.getEdgeStartFrame()) * pixelsPerSecond + pianoKeysWidth - static_cast<float>(scrollX),
+        midiToY(note.getAdjustedMidiNote()) + headerHeight - static_cast<float>(scrollY),
+        framesToSeconds(note.getEdgeDurationFrames()) * pixelsPerSecond, pixelsPerSemitone);
+    if (view.contains(box) && box.getWidth() > widest.getWidth())
+      widest = box;
+  }
+  return widest;
+}
+
 Note *PianoRollComponent::findNoteAt(float x, float y)
 {
   if (!project)
@@ -4709,8 +5307,8 @@ Note *PianoRollComponent::findNoteAt(float x, float y)
     if (note.isRest())
       continue;
 
-    float noteX = framesToSeconds(note.getStartFrame()) * pixelsPerSecond;
-    float noteW = framesToSeconds(note.getDurationFrames()) * pixelsPerSecond;
+    float noteX = framesToSeconds(note.getEdgeStartFrame()) * pixelsPerSecond;
+    float noteW = framesToSeconds(note.getEdgeDurationFrames()) * pixelsPerSecond;
     float noteY = midiToY(note.getAdjustedMidiNote());
     float noteH = pixelsPerSemitone;
 
@@ -4730,8 +5328,8 @@ PianoRollComponent::getNoteHoverShadowBounds(const Note &note) const
     return {};
 
   const auto &audioData = project->getAudioData();
-  const float noteStartTime = static_cast<float>(framesToSeconds(note.getStartFrame()));
-  const float noteEndTime = static_cast<float>(framesToSeconds(note.getEndFrame()));
+  const float noteStartTime = static_cast<float>(framesToSeconds(note.getEdgeStartFrame()));
+  const float noteEndTime = static_cast<float>(framesToSeconds(note.getEdgeEndFrame()));
   const float x = noteStartTime * pixelsPerSecond;
   const float w = (noteEndTime - noteStartTime) * pixelsPerSecond;
   const float renderedWidth = std::max(w, 4.0f);
@@ -4774,7 +5372,9 @@ PianoRollComponent::getNoteHoverShadowBounds(const Note &note) const
                                           renderedWidth, maxSample * waveHeight);
   }
 
-  shadowBounds = shadowBounds.expanded(4.0f, 4.0f);
+  // Its two sides on the note's own edges (the user, 2026-12-04: the frame
+  // stood out past them); above and below, a little past the blob.
+  shadowBounds = shadowBounds.expanded(0.0f, 4.0f);
   if (shadowBounds.getWidth() < PitchToolHandles::buttonGroupWidth)
   {
     const float centreX = shadowBounds.getCentreX();
@@ -4811,9 +5411,9 @@ juce::Rectangle<float>
 PianoRollComponent::getPreviewHoverBounds(const Note &note) const
 {
   const float noteStartTime =
-      static_cast<float>(framesToSeconds(note.getStartFrame()));
+      static_cast<float>(framesToSeconds(note.getEdgeStartFrame()));
   const float noteEndTime =
-      static_cast<float>(framesToSeconds(note.getEndFrame()));
+      static_cast<float>(framesToSeconds(note.getEdgeEndFrame()));
   const float noteX = noteStartTime * pixelsPerSecond;
   const float noteW = std::max((noteEndTime - noteStartTime) * pixelsPerSecond,
                                4.0f);
@@ -4968,6 +5568,12 @@ void PianoRollComponent::resetNoteEdits(Note &note, NoteRestoreMode mode)
   if (!project)
     return;
 
+  if (mode == NoteRestoreMode::Edges)
+  {
+    applyRestoreAction(createRestoreEdgesAction(note));
+    return;
+  }
+
   const auto targets = getResetTargetNotes(note);
   if (mode == NoteRestoreMode::Amplitude)
   {
@@ -4992,33 +5598,68 @@ void PianoRollComponent::resetNoteEdits(Note &note, NoteRestoreMode mode)
     // first, then restore everything on the notes those cuts give. Timing is
     // not restored here: it belongs to the warp layer and its tool (an
     // anchor is removed with Alt-click there).
+    // The edges before the cuts (2026-12-04): pieces of a note that a
+    // dragged edge pulled apart touch again, which the recut needs, and a
+    // note back on its analysed range gets its analysed pitch from the
+    // reset. Each step is made on the notes the one before leaves and taken
+    // back again; applyRestoreAction() then applies them as one.
+    // The notes are found again by what they were made of: the steps move
+    // them in the list and the recut replaces them.
+    std::vector<std::uint64_t> uids;
+    for (const auto *target : targets)
+      uids.push_back(target->getUid());
+    const auto targetsNow = [this, &uids]()
+    {
+      std::vector<Note *> now;
+      for (auto &candidate : project->getNotes())
+        if (!candidate.isRest() &&
+            std::find(uids.begin(), uids.end(), candidate.getUid()) != uids.end())
+          now.push_back(&candidate);
+      return now;
+    };
+    const auto anchorNow = [&]() -> Note *
+    {
+      for (auto &candidate : project->getNotes())
+        if (candidate.getUid() == uids.front())
+          return &candidate;
+      return nullptr;
+    };
+
+    std::vector<std::unique_ptr<UndoableAction>> steps;
+    if (auto edges = createRestoreEdgesAction(note))
+    {
+      edges->redo();
+      steps.push_back(std::move(edges));
+    }
     int first = std::numeric_limits<int>::max();
     int last = std::numeric_limits<int>::min();
-    for (const auto *target : targets)
+    for (const auto *target : targetsNow())
     {
       first = std::min(first, target->getStartFrame());
       last = std::max(last, target->getEndFrame());
     }
-    if (auto separation = createRestoreSeparationAction(note))
-    {
-      separation->redo();
-      std::vector<Note *> recut;
-      for (auto &candidate : project->getNotes())
-        if (!candidate.isRest() && candidate.getStartFrame() < last &&
-            candidate.getEndFrame() > first)
-          recut.push_back(&candidate);
-      auto reset = std::make_unique<ResetNoteEditsAction>(
-          *project, recut, true, true, true, "Restore All Edits");
-      separation->undo();
-      std::vector<std::unique_ptr<UndoableAction>> steps;
-      steps.push_back(std::move(separation));
-      steps.push_back(std::move(reset));
+    std::vector<Note *> resetTargets = targetsNow();
+    if (Note *anchor = anchorNow())
+      if (auto separation = createRestoreSeparationAction(*anchor))
+      {
+        separation->redo();
+        resetTargets.clear();
+        for (auto &candidate : project->getNotes())
+          if (!candidate.isRest() && candidate.getStartFrame() < last &&
+              candidate.getEndFrame() > first)
+            resetTargets.push_back(&candidate);
+        steps.push_back(std::move(separation));
+      }
+    steps.push_back(std::make_unique<ResetNoteEditsAction>(
+        *project, resetTargets, true, true, true, "Restore All Edits"));
+    // Back to where it started (the reset has not been applied).
+    for (auto it = steps.rbegin() + 1; it != steps.rend(); ++it)
+      (*it)->undo();
+    if (steps.size() == 1)
+      applyRestoreAction(std::move(steps.front()));
+    else
       applyRestoreAction(std::make_unique<SequenceAction>(std::move(steps),
                                                           "Restore All Edits"));
-      return;
-    }
-    applyRestoreAction(std::make_unique<ResetNoteEditsAction>(
-        *project, targets, true, true, true, "Restore All Edits"));
     return;
   }
   applyRestoreAction(std::make_unique<ResetNoteEditsAction>(
@@ -5086,8 +5727,12 @@ void PianoRollComponent::showResetMenu(Note &note)
       noteSplitter &&
       std::any_of(targets.begin(), targets.end(), [this](const Note* n)
                   { return n && noteSplitter->canRestoreSeparation(*n); });
+  const bool edgesChanged =
+      noteSplitter &&
+      std::any_of(targets.begin(), targets.end(), [this](const Note* n)
+                  { return n && noteSplitter->canRestoreEdges(*n); });
   const bool anyChanged = pitchChanged || formantChanged || amplitudeChanged ||
-                          separationChanged;
+                          separationChanged || edgesChanged;
 
   const auto addItem = [&menu](int id, const juce::String& label, bool enabled)
   {
@@ -5102,6 +5747,7 @@ void PianoRollComponent::showResetMenu(Note &note)
   addItem(3, TR("restore.formant"), formantChanged);
   addItem(4, TR("restore.amplitude"), amplitudeChanged);
   addItem(6, TR("restore.separation"), separationChanged);
+  addItem(7, TR("restore.edges"), edgesChanged);
   menu.addSeparator();
   addItem(5, TR("restore.all"), anyChanged);
 
@@ -5128,6 +5774,8 @@ void PianoRollComponent::showResetMenu(Note &note)
     else if (result == 6)
       safeThis->applyRestoreAction(
           safeThis->createRestoreSeparationAction(*notePtr));
+    else if (result == 7)
+      safeThis->resetNoteEdits(*notePtr, NoteRestoreMode::Edges);
   });
 }
 
@@ -5287,6 +5935,61 @@ PianoRollComponent::createRestoreSeparationAction(Note &note)
     }
     action->setNeighbourEdits(std::move(neighbourEdits));
   }
+  action->undo();
+  setHoveredNote(nullptr);
+  return action;
+}
+
+std::unique_ptr<UndoableAction>
+PianoRollComponent::createRestoreEdgesAction(Note &note)
+{
+  if (!project || !noteSplitter)
+    return {};
+
+  // By uid: each note put back is sorted into place again, and the next one
+  // is clamped by where the one before ended up.
+  std::vector<std::uint64_t> uids;
+  bool any = false;
+  for (const auto *target : getResetTargetNotes(note))
+    if (target && !target->isRest())
+    {
+      uids.push_back(target->getUid());
+      any = any || noteSplitter->canRestoreEdges(*target);
+    }
+  if (!any)
+    return {};
+
+  // One edit: no history entries or callbacks from the steps.
+  const auto savedCallback = noteSplitter->onNoteSplit;
+  noteSplitter->onNoteSplit = nullptr;
+  std::vector<std::unique_ptr<UndoableAction>> steps;
+  // Again while something moved: of two notes pushed into each other's
+  // place, the one stopped by the other goes the rest of the way once the
+  // other is back (whichever comes first in the list).
+  for (bool moved = true; moved && steps.size() < 4 * uids.size();)
+  {
+    moved = false;
+    for (const auto uid : uids)
+    {
+      Note *target = nullptr;
+      for (auto &candidate : project->getNotes())
+        if (!candidate.isRest() && candidate.getUid() == uid)
+          target = &candidate;
+      std::unique_ptr<UndoableAction> step;
+      if (target && noteSplitter->restoreEdges(target, step) && step)
+      {
+        steps.push_back(std::move(step));
+        moved = true;
+      }
+    }
+  }
+  noteSplitter->onNoteSplit = savedCallback;
+  if (steps.empty())
+    return {};
+
+  // Put the notes back as they were: applyRestoreAction() applies the action
+  // (redo), so the edit and its history entry happen together.
+  auto action = std::make_unique<SequenceAction>(std::move(steps), "Restore Note Edges");
   action->undo();
   setHoveredNote(nullptr);
   return action;

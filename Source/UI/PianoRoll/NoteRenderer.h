@@ -2,11 +2,14 @@
 
 #include <functional>
 #include <optional>
+#include <unordered_map>
 #include <utility>
+#include <vector>
 
 #include "../../JuceHeader.h"
 #include "../../Models/Project.h"
 #include "../../Utils/FryDetector.h"
+#include "BodyImageCache.h"
 #include "CoordinateMapper.h"
 
 // Forward declarations to avoid header cycles. Implementations include the
@@ -77,6 +80,55 @@ public:
   // setFillBodies(false) to draw the outline on its own.
   void setOutlineColour(std::optional<juce::Colour> colour) { outlineColour = colour; }
   void setFillBodies(bool shouldFill) { fillBodies = shouldFill; }
+  // A cached layer draws the same notes twice in a row, bodies and then
+  // outlines (PianoRollComponent::drawPinnedPart): while this is on, the
+  // waveform envelope worked out for a note is kept for the next pass, and
+  // switching it off lets them go. Not while a gain handle is dragged.
+  void keepEnvelopes(bool keep)
+  {
+    envelopesKept = keep;
+    if (!keep)
+      keptEnvelopes.clear();
+  }
+  /**
+   * What of the notes the Body pass draws (2026-12-03, BodyLayer.h: the
+   * edited lead's bodies are kept as one picture, and its lines drawn over
+   * that picture at every paint).
+   * - whole: each note's body and then its lines, note after note.
+   * - bodies: the bodies alone - the fill, the kept fry and the hatch of the
+   *   noise parts - straight into the graphics given (no image of its own
+   *   for a body). Not the note being auditioned nor the notes being dragged
+   *   (setLiveNotes): their bodies change at every paint, and are drawn with
+   *   the lines.
+   * - lines: what lies over the bodies - the outline in the track's colour,
+   *   Rubber Band's yellow outline, the selection's box, the lock - and the
+   *   bodies of the note being auditioned and of the notes being dragged.
+   * - bodiesAsImages: the bodies alone, each filled as in `whole` (an image
+   *   of its own). For tests: with `lines` after it, the picture of `whole`
+   *   but for the order - what changing the order alone does.
+   */
+  enum class Parts
+  {
+    whole,
+    bodies,
+    lines,
+    bodiesAsImages
+  };
+  void setParts(Parts what) { parts = what; }
+  /**
+   * The notes being dragged - an edge, or up and down (2026-12-03, the user,
+   * 1.2 s in view, dragging a note's edge: at every step the note, some
+   * twenty tiles wide and tall, was another picture of the whole view, 5.4
+   * million pixels, and three refreshes went by). Left out of `bodies` and
+   * filled with `lines`, each from an image of its own as before the bodies
+   * were one picture.
+   */
+  void setLiveNotes(std::vector<const Note *> notes) { liveNotes = std::move(notes); }
+
+  // The view's own notes: a body's image is drawn from the one kept at an
+  // earlier paint when it is the very same (BodyImageCache.h). None for
+  // what is drawn into an image of its own (the cached layers).
+  void setBodyImageCache(bodyimage::Cache *cache) { bodyImages = cache; }
   void setPreviewPlaybackState(bool active, int startFrame, int endFrame,
                                double currentTime)
   {
@@ -111,6 +163,25 @@ private:
   std::function<bool(const Note &)> inKeyOf;
   std::optional<juce::Colour> outlineColour;
   bool fillBodies = true;
+  Parts parts = Parts::whole;
+  std::vector<const Note *> liveNotes;
+  struct KeptEnvelope
+  {
+    const float *samples = nullptr;
+    int totalSamples = 0, start = 0, end = 0, points = 0;
+    float width = 0.0f, pixelsPerSecond = 0.0f;
+    double sampleRate = 0.0;
+    std::vector<float> values;
+    bool sameInputs(const KeptEnvelope &o) const
+    {
+      return samples == o.samples && totalSamples == o.totalSamples && start == o.start &&
+             end == o.end && points == o.points && width == o.width &&
+             pixelsPerSecond == o.pixelsPerSecond && sampleRate == o.sampleRate;
+    }
+  };
+  bodyimage::Cache *bodyImages = nullptr;
+  bool envelopesKept = false;
+  std::unordered_map<const Note *, KeptEnvelope> keptEnvelopes;
   bool previewPlaybackActive = false;
   int previewStartFrame = 0;
   int previewEndFrame = 0;

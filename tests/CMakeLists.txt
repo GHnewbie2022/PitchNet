@@ -47,6 +47,7 @@ set(PITCHNET_TEST_SOURCES
     SongKeyTests.cpp
     AccompanimentPickTests.cpp
     DropSortTests.cpp
+    EditPreferencesTests.cpp
     TailPadTests.cpp
     TiltPivotTests.cpp
     TimelineCoordinateTests.cpp
@@ -54,6 +55,9 @@ set(PITCHNET_TEST_SOURCES
     SourceAudioTests.cpp
     SpliceAlignmentTests.cpp
     VisualWaveformEnvelopeTests.cpp
+    PlayheadClockTests.cpp
+    BasePitchCurveTests.cpp
+    NoteNeighboursTests.cpp
     WarpLayerTests.cpp
     WizardModelTests.cpp)
 
@@ -149,6 +153,36 @@ target_link_libraries(PinnedLeadTests PRIVATE pitchnet_ui)
 target_compile_features(PinnedLeadTests PRIVATE cxx_std_17)
 add_test(NAME PinnedLeadTests COMMAND PinnedLeadTests)
 
+add_executable(PaintCullingTests PaintCullingTests.cpp)
+target_link_libraries(PaintCullingTests PRIVATE pitchnet_ui)
+target_compile_features(PaintCullingTests PRIVATE cxx_std_17)
+add_test(NAME PaintCullingTests COMMAND PaintCullingTests)
+
+add_executable(LayerStripTests LayerStripTests.cpp)
+target_link_libraries(LayerStripTests PRIVATE pitchnet_ui)
+target_compile_features(LayerStripTests PRIVATE cxx_std_17)
+add_test(NAME LayerStripTests COMMAND LayerStripTests)
+
+add_executable(BodyImageCacheTests BodyImageCacheTests.cpp)
+target_link_libraries(BodyImageCacheTests PRIVATE pitchnet_ui)
+target_compile_features(BodyImageCacheTests PRIVATE cxx_std_17)
+add_test(NAME BodyImageCacheTests COMMAND BodyImageCacheTests)
+
+add_executable(BodyLayerTests BodyLayerTests.cpp)
+target_link_libraries(BodyLayerTests PRIVATE pitchnet_ui)
+target_compile_features(BodyLayerTests PRIVATE cxx_std_17)
+add_test(NAME BodyLayerTests COMMAND BodyLayerTests)
+
+add_executable(SharedSumsTests SharedSumsTests.cpp)
+target_link_libraries(SharedSumsTests PRIVATE pitchnet_ui)
+target_compile_features(SharedSumsTests PRIVATE cxx_std_17)
+add_test(NAME SharedSumsTests COMMAND SharedSumsTests)
+
+add_executable(FrameMonitorTests FrameMonitorTests.cpp)
+target_link_libraries(FrameMonitorTests PRIVATE pitchnet_ui)
+target_compile_features(FrameMonitorTests PRIVATE cxx_std_17)
+add_test(NAME FrameMonitorTests COMMAND FrameMonitorTests)
+
 add_executable(LocatorTests LocatorTests.cpp)
 target_link_libraries(LocatorTests PRIVATE pitchnet_ui)
 target_compile_features(LocatorTests PRIVATE cxx_std_17)
@@ -193,6 +227,11 @@ add_executable(TooltipTests TooltipTests.cpp)
 target_link_libraries(TooltipTests PRIVATE pitchnet_ui)
 target_compile_features(TooltipTests PRIVATE cxx_std_17)
 add_test(NAME TooltipTests COMMAND TooltipTests)
+
+add_executable(LanguageTests LanguageTests.cpp)
+target_link_libraries(LanguageTests PRIVATE pitchnet_ui)
+target_compile_features(LanguageTests PRIVATE cxx_std_17)
+add_test(NAME LanguageTests COMMAND LanguageTests)
 
 # Offline warp-layer render check (not a CTest test): PitchNet's own analysis
 # and synthesis on a file, written to WAV. See tools/warp_render/WarpRender.cpp.

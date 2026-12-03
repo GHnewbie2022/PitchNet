@@ -48,7 +48,7 @@ struct PianoRollViewState
   int timelineBeatNumerator = 4;
   int timelineBeatDenominator = 4;
   double timelineTempoBpm = 120.0;
-  TimelineGridDivision timelineGridDivision = TimelineGridDivision::Quarter;
+  TimelineGridDivision timelineGridDivision = TimelineGridDivision::Adaptive;
   // Snap (J): the loop range and the warp anchors to the timeline grid.
   bool timelineSnap = false;
 

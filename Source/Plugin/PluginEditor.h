@@ -11,6 +11,7 @@
 #include <utility>
 #include <vector>
 #include "PluginProcessor.h"
+#include "../UI/Main/PluginUiScale.h"
 
 class PitchNetAudioProcessorEditor : public juce::AudioProcessorEditor
     , private juce::Timer
@@ -127,6 +128,11 @@ private:
     int regionListRefreshCountdown = 0;
 #endif
     bool lunaSoftwareRendererApplied = false;
+    // The plug-in's interface size (PluginUiScale.h): the main view drawn
+    // that much larger in the window the host gives; changed in any
+    // PitchNet window, taken by all.
+    int uiScalePercent = uiscale::kDefault;
+    std::unique_ptr<pluginuiscale::Subscription> uiScaleWatch;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(PitchNetAudioProcessorEditor)
 };

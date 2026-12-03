@@ -41,8 +41,25 @@ void syncNotes(Project &project)
       end = std::max(end, start + 1);
     note.setStartFrame(start);
     note.setEndFrame(end);
+    placeEdgeOffsets(map, note);
     note.clearTimingPreview();
   }
+}
+
+void placeEdgeOffsets(const WarpMap &map, Note &note)
+{
+  const auto past = [&map](int sourceFrame, float sourceOffset, int frame)
+  {
+    if (sourceOffset == 0.0f)
+      return 0.0f;
+    const double exact = static_cast<double>(sourceFrame) + sourceOffset;
+    return static_cast<float>((map.isIdentity() ? exact : map.destinationAt(exact)) -
+                              static_cast<double>(frame));
+  };
+  note.setStartOffset(past(note.getSrcStartFrame(), note.getSrcStartOffset(),
+                           note.getStartFrame()));
+  note.setEndOffset(past(note.getSrcEndFrame(), note.getSrcEndOffset(),
+                         note.getEndFrame()));
 }
 
 void rememberCompositeMap(AudioData &audioData)

@@ -4,6 +4,7 @@
 #include "../Models/Project.h"
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 #include <utility>
 #include <vector>
 
@@ -325,6 +326,7 @@ public:
         if (!valid || sum != pitchSum || audioData.rawF0.size() != frames || samples != length)
         {
             found = find(audioData);
+            ++found_;
             pitchSum = sum;
             frames = audioData.rawF0.size();
             length = samples;
@@ -333,12 +335,48 @@ public:
         return found;
     }
 
+    // How many times find() ran (tests).
+    int finds() const { return found_; }
+
 private:
     Found found;
     double pitchSum = 0.0;
     size_t frames = 0;
     int length = 0;
     bool valid = false;
+    int found_ = 0;
+};
+
+/**
+ * A Cache for each of a few recordings, the one used last kept longest: a
+ * repaint draws the notes of every lead on the canvas (the other leads' faint
+ * ones, PianoRollComponent::drawPinnedTrackNotes), and with one Cache shared
+ * by them each found the last one's recording there and searched its own
+ * again - on every step of a scroll (2026-12-03, a third of the repaint with
+ * four leads). Each Cache still checks the recording it is handed, so one
+ * let go and another at the same address is searched afresh.
+ */
+class Caches
+{
+public:
+    Cache& of(const AudioData& audioData)
+    {
+        for (auto it = slots.begin(); it != slots.end(); ++it)
+            if (it->first == &audioData)
+            {
+                if (it != slots.begin())
+                    std::rotate(slots.begin(), it, std::next(it)); // most recent first
+                return slots.front().second;
+            }
+        if (slots.size() >= kSlots)
+            slots.pop_back();
+        slots.emplace(slots.begin(), &audioData, Cache{});
+        return slots.front().second;
+    }
+
+private:
+    static constexpr size_t kSlots = 8;
+    std::vector<std::pair<const AudioData*, Cache>> slots;
 };
 
 /** The note's stretch of the recording holds kMinFrames or more of fry. */

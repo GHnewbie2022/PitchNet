@@ -7,6 +7,7 @@
 #include "../Source/UI/ToolbarComponent.h"
 #include "../Source/Models/SongLocators.h"
 #include "../Source/UI/PianoRoll/PianoRollInteractionContext.h"
+#include "../Source/UI/PianoRoll/RulerMarks.h"
 #include "../Source/Undo/KeyFlagEdits.h"
 #include "../Source/Undo/PitchUndoManager.h"
 #include "../Source/Utils/PitchCurveProcessor.h"
@@ -16,6 +17,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <map>
+#include <vector>
 
 namespace
 {
@@ -400,6 +403,8 @@ void oneSnapForTheGrid(PianoRollComponent &roll)
   fill(project);
   PitchUndoManager history;
   show(roll, project, history);
+  // A fixed grid here (the adaptive one, the default: theAdaptiveGrid).
+  roll.setTimelineGridDivision(TimelineGridDivision::Quarter);
   roll.setLoopEditEnabled(false);
   roll.setLocatorsFreeOfCycle(false);
   project.setLoopRange(secondsOf(40), secondsOf(200));
@@ -438,19 +443,282 @@ void oneSnapForTheGrid(PianoRollComponent &roll)
   roll.setTimelineSnap(false); // no change, not told
   CHECK(told == 2);
 
-  // Saved with the project; a project opened shows its own on the toolbar.
+  // The user's for every project (EditPreferences, 2026-12-03; saved with
+  // each project before): not in the file; any project opened shows the Snap
+  // in force, and the toolbar is told.
   roll.setTimelineSnap(true);
-  Project reopened;
-  CHECK(ProjectSerializer::fromJson(reopened, ProjectSerializer::toJson(project)));
-  CHECK(reopened.getTimelineSnap());
+  CHECK(!juce::JSON::toString(ProjectSerializer::toJson(project)).contains("timelineSnap"));
   Project fresh;
   fill(fresh);
   told = 0;
   show(roll, fresh, history);
-  CHECK(!roll.isTimelineSnapOn() && told >= 1 && !toldOn);
-  show(roll, reopened, history);
-  CHECK(roll.isTimelineSnapOn() && toldOn);
+  CHECK(roll.isTimelineSnapOn() && fresh.getTimelineSnap() && told >= 1 && toldOn);
+  roll.setTimelineSnap(false);
   roll.onTimelineSnapChanged = nullptr;
+  roll.setProject(nullptr);
+}
+
+// 2026-12-03: the grid adapts to the zoom, as Cubase's Adapt to Zoom, and
+// is the default (the user: "放大愈多，切得越細"; "預設就要自適應"). The
+// finest step whose lines stay 16 points apart - 1/64 to 1/2 when it fits
+// the bar, then 1, 2, 4 bars - and Snap follows the lines shown.
+// (1/64 since 2026-12-04, the user: 1/32 is not fine enough.)
+void theAdaptiveGrid(PianoRollComponent &roll)
+{
+  using adaptiveGrid::Step;
+  const auto choose = [](double points, double bar) { return adaptiveGrid::choose(points, bar); };
+  // 4/4: 1/32 at 16 points a 32nd (128 a quarter), coarser below.
+  CHECK(choose(128.0, 4.0) == (Step{0, 0.125}) && choose(127.0, 4.0) == (Step{0, 0.25}));
+  // 1/64 at 16 points a 64th, and nothing finer however far in.
+  CHECK(choose(256.0, 4.0) == (Step{0, 0.0625}) && choose(255.0, 4.0) == (Step{0, 0.125}));
+  CHECK(choose(100000.0, 4.0) == (Step{0, 0.0625}));
+  CHECK(choose(50.0, 4.0) == (Step{0, 0.5}) && choose(20.0, 4.0) == (Step{0, 1.0}));
+  CHECK(choose(10.0, 4.0) == (Step{0, 2.0}) && choose(5.0, 4.0) == (Step{1, 4.0}));
+  CHECK(choose(3.0, 4.0) == (Step{2, 8.0}) && choose(1.0, 4.0) == (Step{4, 16.0}));
+  CHECK(choose(0.01, 4.0) == (Step{4, 16.0})); // 4 bars at the most
+  // Only values that fit the bar: no 1/2 in 3/4; no 1/4 in 7/8.
+  CHECK(choose(10.0, 3.0) == (Step{1, 3.0}) && choose(20.0, 3.0) == (Step{0, 1.0}));
+  CHECK(choose(20.0, 3.5) == (Step{1, 3.5}) && choose(40.0, 3.5) == (Step{0, 0.5}));
+  // Zooming in never makes it coarser; every step keeps its lines apart.
+  double last = 1.0e9;
+  for (double points = 0.5; points < 400.0; points *= 1.07)
+  {
+    const auto step = choose(points, 4.0);
+    CHECK(step.quarterNotes <= last + 1.0e-9);
+    CHECK(step.quarterNotes * points >= adaptiveGrid::kMinSpacing || step.bars == 4);
+    last = step.quarterNotes;
+  }
+
+  // In the piano roll. The grid is the user's for every project
+  // (EditPreferences): a new project shows the one in force (1/4, from
+  // oneSnapForTheGrid); the adaptive one is the default of a new install.
+  CHECK(EditPreferences{}.grid == TimelineGridDivision::Adaptive);
+  Project project;
+  fill(project);
+  CHECK(project.getTimelineGridDivision() == TimelineGridDivision::Quarter);
+  PitchUndoManager history;
+  roll.setSize(240, 400); // narrow, so the roll zooms out far enough
+  show(roll, project, history);
+  project.setModified(false);
+  roll.setTimelineGridDivision(TimelineGridDivision::Adaptive);
+  CHECK(project.getTimelineGridDivision() == TimelineGridDivision::Adaptive && !project.isModified());
+  std::vector<Step> told;
+  roll.onAdaptiveGridChanged = [&](Step step) { told.push_back(step); };
+  const auto &context = roll.getInteractionContext();
+  const auto snapped = [&](int frame)
+  { return context.snapWarpFrame(frame) * HOP_SIZE / static_cast<double>(SAMPLE_RATE); };
+  roll.setTimelineSnap(true); // 120 BPM: a quarter is 0.5 s
+
+  roll.setPixelsPerSecond(MAX_PIXELS_PER_SECOND);
+  const auto fine = roll.getAdaptiveGridStep();
+  CHECK(fine == (Step{0, 0.0625}));
+  CHECK(std::abs(snapped(60) - 0.6875) < 1.0e-6); // 0.697 s to the 64th
+  CHECK(std::abs(snapped(61) - 0.71875) < 1.0e-6); // 0.708 s: a 32nd would be 0.6875
+  picture(roll);
+  juce::MessageManager::getInstance()->runDispatchLoopUntil(20);
+  CHECK(!told.empty() && told.back() == fine);
+
+  roll.setPixelsPerSecond(1.0f); // as far out as this roll goes
+  const auto coarse = roll.getAdaptiveGridStep();
+  std::printf("  adaptive grid: %.3f quarter notes at %.0f points a second\n",
+              coarse.quarterNotes, roll.getPixelsPerSecond());
+  CHECK(coarse.quarterNotes > fine.quarterNotes);
+  CHECK(coarse == choose(0.5 * roll.getPixelsPerSecond(), 4.0));
+  const double interval = 0.5 * coarse.quarterNotes;
+  CHECK(std::abs(snapped(60) - std::round(secondsOf(60) / interval) * interval) < 1.0e-6);
+  const auto toldBefore = told.size();
+  picture(roll);
+  juce::MessageManager::getInstance()->runDispatchLoopUntil(20);
+  CHECK(told.size() == toldBefore + 1 && told.back() == coarse);
+  picture(roll); // the same step: not told again
+  juce::MessageManager::getInstance()->runDispatchLoopUntil(20);
+  CHECK(told.size() == toldBefore + 1);
+
+  // A fixed grid stays as chosen whatever the zoom. Not in the project file:
+  // a project saved with 1/8 opens with the grid in force.
+  roll.setTimelineGridDivision(TimelineGridDivision::Eighth);
+  CHECK(std::abs(snapped(60) - 0.75) < 1.0e-6);
+  const auto saved = ProjectSerializer::toJson(project);
+  roll.setTimelineGridDivision(TimelineGridDivision::Adaptive);
+  Project reopened;
+  CHECK(ProjectSerializer::fromJson(reopened, saved));
+  CHECK(reopened.getTimelineGridDivision() == TimelineGridDivision::Adaptive);
+  CHECK(roll.getAdaptiveGridStep() == coarse);
+  roll.setTimelineSnap(false);
+  roll.onAdaptiveGridChanged = nullptr;
+  roll.setProject(nullptr);
+  roll.setSize(1100, 400);
+}
+
+// 2026-12-03, the user (result 18, T2): zoomed in, the ruler's divisions
+// and the canvas's grid did not keep together - the ruler had its own rule
+// (a beat at the finest, steps 20 points apart), the grid its own (1/32 at
+// the finest, 16 points). The user chose the ruler follows the grid: a tick
+// on the loop strip at every grid line, adaptive or fixed (a bar longest, a
+// beat half, finer a quarter); bar numbers every 1, 2, 4... bars, on grid
+// lines; in time the same lines on both (the canvas kept 20 s below 10
+// points a second, the ruler 30 s, 60 s...). Read off the picture: the
+// columns with a tick are the columns with a grid line.
+void theRulerFollowsTheGrid(PianoRollComponent &roll)
+{
+  // The rules.
+  CHECK(rulerMarks::timeLineSeconds(300.0) == 1.0 && rulerMarks::timeLineSeconds(150.0) == 2.0);
+  CHECK(rulerMarks::timeLineSeconds(60.0) == 4.0 && rulerMarks::timeLineSeconds(30.0) == 10.0);
+  CHECK(rulerMarks::timeLineSeconds(12.0) == 20.0 && rulerMarks::timeLineSeconds(5.0) == 30.0);
+  CHECK(rulerMarks::timeLineSeconds(1.5) == 60.0 && rulerMarks::timeLineSeconds(0.5) == 120.0);
+  CHECK(rulerMarks::timeLineSeconds(0.01) == 1200.0);
+  CHECK(rulerMarks::barLabelStep(100.0, 30.0) == 1 && rulerMarks::barLabelStep(24.0, 31.0) == 2);
+  CHECK(rulerMarks::barLabelStep(10.0, 31.0) == 4 && rulerMarks::barLabelStep(10.0, 31.0, 2) == 4);
+  CHECK(rulerMarks::barLabelStep(100.0, 30.0, 2) == 2); // on the lines of a 2-bar grid
+  CHECK(rulerMarks::barLabelStep(0.001, 40.0) >= 32768);
+
+  const auto preferences = EditPreferences::current(); // put back after
+  Project project;
+  fill(project);
+  PitchUndoManager history;
+  roll.setSize(1100, 400);
+  show(roll, project, history);
+  project.setLoopEnabled(false);
+  CoordinateMapper::setMinPixelsPerSecond(1.0f); // the standalone's
+  const juce::Colour tickColour(0xFF0D0B0Bu);
+  const int left = PianoRollComponent::pianoKeysWidth + 3; // past the keys' edge and bar 1
+  const int right = roll.getWidth() - 12;                  // before the scroll bar
+  const int stripRow = PianoRollComponent::loopStripBottom - 2;
+  struct Columns
+  {
+    std::vector<int> ticks, lines, numbers;
+    int barTicks = 0, beatTicks = 0;
+  };
+  const auto read = [&]
+  {
+    const auto image = picture(roll);
+    // A canvas row in the middle of a semitone's, near the bottom (58 to 66
+    // in view): below the notes and the curve, no pitch line.
+    const float perSemitone = roll.getPixelsPerSemitone();
+    const double canvasY = roll.getScrollY() + 0.95 * roll.getVisibleContentHeight();
+    const float midi = std::floor(static_cast<float>(MAX_MIDI_NOTE - canvasY / perSemitone));
+    const int y = PianoRollComponent::headerHeight +
+                  static_cast<int>((MAX_MIDI_NOTE - midi - 0.5f) * perSemitone) -
+                  static_cast<int>(roll.getScrollY());
+    if (!(midi < 59.0f))
+      std::printf("  canvas row: MIDI %.1f, %.1f points a semitone, scrolled %.1f, %d high\n", midi,
+                  perSemitone, roll.getScrollY(), roll.getVisibleContentHeight());
+    CHECK(midi < 59.0f);
+    CHECK(y > PianoRollComponent::headerHeight + 2 && y < roll.getHeight() - 12);
+    std::map<juce::uint32, int> counts; // the row's own colour: most columns'
+    for (int x = left; x < right; ++x)
+      ++counts[image.getPixelAt(x, y).getARGB()];
+    juce::uint32 background = 0;
+    int most = 0;
+    for (const auto &[argb, n] : counts)
+      if (n > most)
+      {
+        most = n;
+        background = argb;
+      }
+    Columns c;
+    for (int x = left; x < right; ++x)
+    {
+      if (image.getPixelAt(x, stripRow) == tickColour)
+      {
+        c.ticks.push_back(x);
+        c.barTicks += image.getPixelAt(x, PianoRollComponent::timelineHeight + 1) == tickColour;
+        c.beatTicks += image.getPixelAt(x, PianoRollComponent::timelineHeight + 9) == tickColour;
+      }
+      if (image.getPixelAt(x, y).getARGB() != background)
+        c.lines.push_back(x);
+      if (image.getPixelAt(x, 1) == tickColour)
+        c.numbers.push_back(x);
+    }
+    return c;
+  };
+  const auto has = [](const std::vector<int> &columns, int x)
+  { return std::find(columns.begin(), columns.end(), x) != columns.end(); };
+  // Every tick on a grid line; every grid line (a bar's is 2 points wide,
+  // so up to 3 columns) with its tick.
+  const auto together = [&](const Columns &c)
+  {
+    bool same = !c.ticks.empty();
+    for (const int x : c.ticks)
+      same = same && has(c.lines, x);
+    for (size_t i = 0; i < c.lines.size();)
+    {
+      size_t end = i + 1;
+      while (end < c.lines.size() && c.lines[end] == c.lines[end - 1] + 1)
+        ++end;
+      bool ticked = false;
+      for (size_t k = i; k < end; ++k)
+        ticked = ticked || has(c.ticks, c.lines[k]);
+      same = same && ticked;
+      i = end;
+    }
+    return same;
+  };
+
+  struct Case
+  {
+    TimelineDisplayMode mode;
+    TimelineGridDivision grid;
+    float pointsPerSecond;
+    int ticksAtLeast;
+  };
+  using Mode = TimelineDisplayMode;
+  using Grid = TimelineGridDivision;
+  for (const auto &each : std::initializer_list<Case>{
+           {Mode::Beats, Grid::Adaptive, 2000.0f, 12}, // 1/64, 62.5 points apart
+           {Mode::Beats, Grid::SixtyFourth, 300.0f, 80}, // fixed 1/64, 9.4 apart
+           {Mode::Beats, Grid::Adaptive, 300.0f, 40},  // 1/32, 19
+           {Mode::Beats, Grid::Adaptive, 100.0f, 30},  // 1/8, 25 (the ruler had beats, 50)
+           {Mode::Beats, Grid::Adaptive, 40.0f, 40},   // 1/4, 20
+           {Mode::Beats, Grid::Adaptive, 12.0f, 30},   // 1 bar, 24 (the ruler had 2 beats)
+           {Mode::Beats, Grid::Adaptive, 5.0f, 40},    // 2 bars, 20 (the ruler had 4 beats)
+           {Mode::Beats, Grid::Adaptive, 1.5f, 40},    // 4 bars, 12
+           {Mode::Beats, Grid::Quarter, 300.0f, 6},    // fixed: 150 apart (the ruler had every beat)
+           {Mode::Beats, Grid::Quarter, 40.0f, 40},
+           {Mode::Beats, Grid::Sixteenth, 100.0f, 70}, // 12.5 apart (the ruler had beats)
+           {Mode::Beats, Grid::Whole, 12.0f, 30},
+           {Mode::Time, Grid::Adaptive, 300.0f, 3},    // 1 s
+           {Mode::Time, Grid::Adaptive, 60.0f, 3},     // 4 s
+           {Mode::Time, Grid::Adaptive, 12.0f, 3},     // 20 s
+           {Mode::Time, Grid::Adaptive, 5.0f, 5},      // 30 s (the canvas had 20 s)
+           {Mode::Time, Grid::Adaptive, 1.5f, 5}})     // 60 s (the canvas had 20 s)
+  {
+    roll.setTimelineDisplayMode(each.mode);
+    roll.setTimelineGridDivision(each.grid);
+    roll.setPixelsPerSecond(each.pointsPerSecond);
+    CHECK(std::abs(roll.getPixelsPerSecond() - each.pointsPerSecond) < 0.01f);
+    const auto c = read();
+    std::printf("  ruler %s %d at %.1f: %d ticks, %d grid columns, %d numbers\n",
+                each.mode == Mode::Beats ? "beats" : "time", static_cast<int>(each.grid),
+                each.pointsPerSecond, static_cast<int>(c.ticks.size()),
+                static_cast<int>(c.lines.size()), static_cast<int>(c.numbers.size()));
+    CHECK(static_cast<int>(c.ticks.size()) >= each.ticksAtLeast);
+    CHECK(together(c));
+    // The labelled lines above: on ticks, never closer than a number needs
+    // (time: one at each tick).
+    CHECK(!c.numbers.empty() || each.pointsPerSecond > 1000.0f); // 2000: no bar past 1 in view
+    for (size_t i = 0; i < c.numbers.size(); ++i)
+    {
+      CHECK(has(c.ticks, c.numbers[i]));
+      if (i > 0)
+        CHECK(c.numbers[i] - c.numbers[i - 1] >= 20);
+    }
+    if (each.mode == Mode::Time)
+      CHECK(c.numbers == c.ticks && c.barTicks == static_cast<int>(c.ticks.size()));
+  }
+
+  // Three lengths: at 1/32 (300 points a second) the bars' reach the top of
+  // the strip, the beats' its middle, the rest a quarter of it.
+  roll.setTimelineDisplayMode(TimelineDisplayMode::Beats);
+  roll.setTimelineGridDivision(TimelineGridDivision::Adaptive);
+  roll.setPixelsPerSecond(300.0f);
+  const auto fine = read();
+  CHECK(fine.barTicks >= 1 && fine.beatTicks > fine.barTicks &&
+        static_cast<int>(fine.ticks.size()) > fine.beatTicks);
+  CHECK(fine.beatTicks <= 8 && fine.barTicks <= 2); // 3.5 s in view: 7 beats, 2 bars
+
+  EditPreferences::set(preferences);
+  CoordinateMapper::setMinPixelsPerSecond(MIN_PIXELS_PER_SECOND);
   roll.setProject(nullptr);
 }
 
@@ -710,6 +978,8 @@ int main()
     pTakesTheSelectedNotes(roll);
     aClickSelectsAHoldIsHeard(roll);
     oneSnapForTheGrid(roll);
+    theAdaptiveGrid(roll);
+    theRulerFollowsTheGrid(roll);
     notShown(roll);
     theAccompanimentLane(roll);
     zoomToTheWholeSong(roll);

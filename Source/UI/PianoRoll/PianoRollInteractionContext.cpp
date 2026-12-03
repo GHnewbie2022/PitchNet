@@ -69,6 +69,11 @@ double PianoRollInteractionContext::snapWarpFrame(double frame) const
   return component.snapWarpFrameToGrid(frame);
 }
 
+bool PianoRollInteractionContext::snapsWarpFrames() const
+{
+  return component.shouldSnapWarpToGrid();
+}
+
 double PianoRollInteractionContext::projectToTimeline(
     double projectSeconds) const
 {

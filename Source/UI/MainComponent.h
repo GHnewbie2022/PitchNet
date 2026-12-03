@@ -19,7 +19,10 @@
 #include "Commands.h"
 #include "Components/AppFont.h"
 #include "Main/MenuHandler.h"
+#include "Main/FrameRateScript.h"
 #include "Main/SettingsManager.h"
+#include "Main/PluginUiScale.h"
+#include "Main/PlayheadClock.h"
 #include "ParameterPanel.h"
 #include "TrackListPanel.h"
 #include "MixerPanel.h"
@@ -385,6 +388,9 @@ private:
   void applyUiScale(int percent);
   // The user picked a size (parameter panel or welcome screen): remembered, then applied.
   void chooseUiScale(int percent);
+  /** The interface size the pickers show: the plug-in's own in the plug-in. */
+  int shownUiScalePercent() const;
+  void showUiScale(int percent);
   // Welcome screen, "Clear": the list of recent files, emptied everywhere it shows.
   void clearRecentFiles();
 
@@ -476,6 +482,11 @@ private:
   Project *debugJournalProject = nullptr; // the project the journal last saw opened
   int lastJournalSwapCount = 0;          // AudioEngine swaps already recorded
   void markDebugJournal();
+  // The frame rate test (Main/FrameRateScript.h), the standalone's.
+  std::unique_ptr<FrameRateScript> frameRateScript;
+  void startFrameRateTest();
+  // PITCHNET_FPS_SCRIPT's wait for a project with notes (it calls itself).
+  std::shared_ptr<std::function<void(int)>> frameRateTestWait;
   PitchUndoManager *undoManager = nullptr;
   std::unique_ptr<juce::ApplicationCommandManager> commandManager;
   bool toolGroupEnabled = true;
@@ -508,6 +519,13 @@ private:
   std::unique_ptr<AudioFileManager> fileManager;
   std::unique_ptr<MenuHandler> menuHandler;
   std::unique_ptr<SettingsManager> settingsManager;
+  // The right panel's settings kept for every project (EditPreferences):
+  // saved to config.json and shown again whenever they change, here or in
+  // another plug-in instance.
+  std::unique_ptr<EditPreferences::Subscription> editPreferencesWatch;
+  // The plug-in: its interface size, shown when another window changes it.
+  std::unique_ptr<pluginuiscale::Subscription> pluginUiScaleWatch;
+  void editPreferencesChanged();
 
   const bool enableAudioDeviceFlag;
 
@@ -645,6 +663,23 @@ private:
   // project is open, that stretch auditioned as the headphones do, with a
   // cursor position from before it left waiting past its end.
   void runAuditionScript();
+  // UI tests only: PITCHNET_PLAYHEAD_CHECK=1 (Main/PlayheadCheck.cpp): the
+  // playhead through playing, jumps, a pause, a loop, a stop, an audition,
+  // the end of the song and new audio swapped in, each verdict to the log.
+  void runPlayheadScript();
+  // Every position the cursor (and an audition's progress) was put on while
+  // that check watches.
+  struct PlayheadSeen
+  {
+    bool any = false;
+    double least = 0.0, most = 0.0, last = 0.0;
+    int moves = 0, back = 0;
+    double biggestStep = 0.0;
+    double backFromLeast = 1.0e300, backToMost = -1.0e300;
+    void see(double position);
+  };
+  PlayheadSeen playheadSeen, previewSeen;
+  bool playheadWatched = false;
   // A note's audition still playing in the engine (standalone).
   bool previewStillPlaying() const;
   int leadScriptTicks = 0;
@@ -695,6 +730,9 @@ private:
   void setLocatorTyped(bool right, double seconds); // the toolbar's locator typed
   void refreshToolbarLocators();
   void refreshMixerPanel();
+  // The track being edited soloed (or muted) or not, as a click on its S
+  // (or M) in the track list.
+  void toggleEditedTrack(bool solo);
   void trackColoursChanged(); // a track's colour chosen: the list, the lane, the leads' notes
   void applyNoteColouring();
   // The plug-in's tracks as the host gave them last, and the colour of the
@@ -829,6 +867,23 @@ private:
   // Cursor update throttling
   std::atomic<double> pendingCursorTime{0.0};
   std::atomic<bool> hasPendingCursorUpdate{false};
+  // While it plays, the cursor is moved at every refresh of the screen to
+  // where playback is at that moment: the last position the audio (the
+  // engine, the host) reported, and the time since (PlayheadClock.h). Not
+  // playing, it is put where it is told, by the timer as before.
+  playhead::Clock playheadClock;
+  std::unique_ptr<juce::VBlankAttachment> playheadFrames;
+  double lastScreenRefreshMs = 0.0; // the timer moves it when none come
+  // The engine is playing (the standalone), or the host (the plug-in).
+  bool transportRunning() const;
+  // A position from the audio: the engine's callback, the host's.
+  void heardPosition(double seconds);
+  // A refresh of the screen (and the timer, when none come).
+  void playheadFrame();
+  // The cursor and what follows it put on the pending position. True when
+  // an audition ended or showed its progress instead (the timer's tick ends
+  // there, as it did).
+  bool applyCursorUpdate();
 
   bool hasCachedHostTimelineState = false;
   // ARA musical-context tempo; overrides the playhead tempo while set.

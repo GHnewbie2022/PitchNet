@@ -62,6 +62,16 @@ public:
     return hoveredEdge != ResizeEdge::None && hoveredEdgeNote != nullptr;
   }
   bool isResizingNoteEdge() const { return isResizingNote; }
+  /** The note whose edge is being dragged (nullptr when none is). */
+  Note *getResizedNote() { return isResizingNote ? resizedNoteRef.get() : nullptr; }
+  /** Off in the App. On (PITCHNET_WHOLE_FRAME_EDGES), a dragged edge goes
+   *  frame by frame as until 2026-12-03: what following the pointer is
+   *  compared with. */
+  static bool &wholeFrameEdges()
+  {
+    static bool on = false;
+    return on;
+  }
   bool hitsResizeEdge(float worldX, float worldY) const;
   void clearEdgeHover()
   {
@@ -141,6 +151,12 @@ private:
   int resizeMinSrcFrame = 0;
   int resizeMaxSrcFrame = 0;
   int currentResizeSrcFrame = 0;
+  // The same in the recording's time between two frames (the edge follows
+  // the pointer, not the frames: Note::getSrcStartOffset): how far the edge
+  // may go, and where between two frames it is.
+  double resizeMinSrcExact = 0.0;
+  double resizeMaxSrcExact = 0.0;
+  float currentResizeSrcOffset = 0.0f;
 
   // The press that may become an audition (kHoldToAuditionMs).
   void armAudition();

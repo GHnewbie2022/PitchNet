@@ -413,21 +413,14 @@ juce::var ProjectSerializer::toJson(const Project& project,
     if (project.isKeyConfirmed())
         obj->setProperty("keyConfirmed", true);
     obj->setProperty("pitchReferenceHz", project.getPitchReferenceHz());
-    obj->setProperty("snapToSemitones", project.getSnapToSemitones());
-    obj->setProperty("dragSnapMode",
-                     static_cast<int>(project.getDragSnapMode()));
-    obj->setProperty("doubleClickSnapMode",
-                     static_cast<int>(project.getDoubleClickSnapMode()));
     if (const auto& reference = project.getMidiReference(); reference.guide)
         obj->setProperty("midiReference", writeMidiReference(reference));
-    obj->setProperty("timelineDisplayMode",
-                     static_cast<int>(project.getTimelineDisplayMode()));
     obj->setProperty("timelineBeatNumerator", project.getTimelineBeatNumerator());
     obj->setProperty("timelineBeatDenominator", project.getTimelineBeatDenominator());
     obj->setProperty("timelineTempoBpm", project.getTimelineTempoBpm());
-    obj->setProperty("timelineGridDivision",
-                     static_cast<int>(project.getTimelineGridDivision()));
-    obj->setProperty("timelineSnap", project.getTimelineSnap());
+    // The grid, the ruler's mode, the snapping and Snap (J) are the user's
+    // for every project (EditPreferences, config.json): not written, and a
+    // file that has them (before 2026-12-03) does not change them.
 
     // Loop range
     const auto& loopRange = project.getLoopRange();
@@ -709,61 +702,12 @@ bool ProjectSerializer::fromJson(Project& project, const juce::var& json) {
         project.setKeyConfirmed(static_cast<bool>(json.getProperty("keyConfirmed", false)));
     }
     project.setPitchReferenceHz(static_cast<int>(json.getProperty("pitchReferenceHz", 440)));
-    project.setSnapToSemitones(static_cast<bool>(
-        json.getProperty("snapToSemitones", false)));
-    {
-        const int dragSnapModeValue = static_cast<int>(json.getProperty(
-            "dragSnapMode", static_cast<int>(DragSnapMode::Chromatic)));
-        if (dragSnapModeValue >= static_cast<int>(DragSnapMode::Chromatic) &&
-            dragSnapModeValue <= static_cast<int>(DragSnapMode::Scale))
-            project.setDragSnapMode(
-                static_cast<DragSnapMode>(dragSnapModeValue));
-        else
-            project.setDragSnapMode(DragSnapMode::Chromatic);
-    }
-    {
-        const int mode = static_cast<int>(json.getProperty("doubleClickSnapMode", 0));
-        if (mode >= static_cast<int>(DoubleClickSnapMode::PitchCenter) &&
-            mode <= static_cast<int>(DoubleClickSnapMode::MidiReference))
-            project.setDoubleClickSnapMode(static_cast<DoubleClickSnapMode>(mode));
-        else
-            project.setDoubleClickSnapMode(DoubleClickSnapMode::PitchCenter);
-    }
     project.setMidiReference(readMidiReference(json.getProperty("midiReference", {})));
-    {
-        const int modeValue = static_cast<int>(json.getProperty(
-            "timelineDisplayMode", static_cast<int>(TimelineDisplayMode::Beats)));
-        if (modeValue >= static_cast<int>(TimelineDisplayMode::Beats) &&
-            modeValue <= static_cast<int>(TimelineDisplayMode::Time))
-            project.setTimelineDisplayMode(static_cast<TimelineDisplayMode>(modeValue));
-        else
-            project.setTimelineDisplayMode(TimelineDisplayMode::Beats);
-    }
     project.setTimelineBeatSignature(
         static_cast<int>(json.getProperty("timelineBeatNumerator", 4)),
         static_cast<int>(json.getProperty("timelineBeatDenominator", 4)));
     project.setTimelineTempoBpm(
         static_cast<double>(json.getProperty("timelineTempoBpm", 120.0)));
-    {
-        const int gridValue = static_cast<int>(json.getProperty(
-            "timelineGridDivision", static_cast<int>(TimelineGridDivision::Quarter)));
-        switch (gridValue)
-        {
-            case static_cast<int>(TimelineGridDivision::Whole):
-            case static_cast<int>(TimelineGridDivision::Half):
-            case static_cast<int>(TimelineGridDivision::Quarter):
-            case static_cast<int>(TimelineGridDivision::Eighth):
-            case static_cast<int>(TimelineGridDivision::Sixteenth):
-            case static_cast<int>(TimelineGridDivision::ThirtySecond):
-                project.setTimelineGridDivision(static_cast<TimelineGridDivision>(gridValue));
-                break;
-            default:
-                project.setTimelineGridDivision(TimelineGridDivision::Quarter);
-                break;
-        }
-    }
-    project.setTimelineSnap(static_cast<bool>(
-        json.getProperty("timelineSnap", false)));
 
     // Loop range
     project.getDebugJournal().fromJson(json.getProperty("debugJournal", juce::var()));
@@ -1244,6 +1188,18 @@ juce::var ProjectSerializer::noteToJson(const Note& note,
     obj->setProperty("endFrame", note.getEndFrame());
     obj->setProperty("srcStartFrame", note.getSrcStartFrame());
     obj->setProperty("srcEndFrame", note.getSrcEndFrame());
+    // Where between two frames an edge was put (Note::getStartOffset); not
+    // written for an edge on its frame, as every edge was before.
+    if (note.getSrcStartOffset() != 0.0f)
+    {
+        obj->setProperty("srcStartOffset", note.getSrcStartOffset());
+        obj->setProperty("startOffset", note.getStartOffset());
+    }
+    if (note.getSrcEndOffset() != 0.0f)
+    {
+        obj->setProperty("srcEndOffset", note.getSrcEndOffset());
+        obj->setProperty("endOffset", note.getEndOffset());
+    }
     if (!note.getAnalysisSpans().empty()) {
         juce::Array<juce::var> spans;
         for (const auto& span : note.getAnalysisSpans())
@@ -1259,6 +1215,13 @@ juce::var ProjectSerializer::noteToJson(const Note& note,
             spans.add(entry);
         }
         obj->setProperty("analysisSpans", spans);
+    }
+    // What the note was centred on when it was cut in two (Note::SplitMark).
+    if (!note.getSplitMarks().empty()) {
+        juce::Array<juce::var> marks;
+        for (const auto& mark : note.getSplitMarks())
+            marks.add(juce::Array<juce::var>{static_cast<juce::int64>(mark.token), mark.centre});
+        obj->setProperty("splitMarks", marks);
     }
     obj->setProperty("midiNote", note.getMidiNote());
     obj->setProperty("lastNonMacroMidiNote", note.getLastNonMacroMidiNote());
@@ -1343,6 +1306,10 @@ bool ProjectSerializer::noteFromJson(Note& note, const juce::var& json,
     // Backward compat: if srcStartFrame/srcEndFrame not in file, default to startFrame/endFrame
     note.setSrcStartFrame(static_cast<int>(json.getProperty("srcStartFrame", startFrame)));
     note.setSrcEndFrame(static_cast<int>(json.getProperty("srcEndFrame", endFrame)));
+    note.setSrcStartOffset(static_cast<float>(static_cast<double>(json.getProperty("srcStartOffset", 0.0))));
+    note.setSrcEndOffset(static_cast<float>(static_cast<double>(json.getProperty("srcEndOffset", 0.0))));
+    note.setStartOffset(static_cast<float>(static_cast<double>(json.getProperty("startOffset", 0.0))));
+    note.setEndOffset(static_cast<float>(static_cast<double>(json.getProperty("endOffset", 0.0))));
     // The analysed notes this one covers ("Restore note separation"). Absent
     // in projects saved before it was kept.
     if (const auto* spans = json.getProperty("analysisSpans", juce::var()).getArray()) {
@@ -1359,6 +1326,14 @@ bool ProjectSerializer::noteFromJson(Note& note, const juce::var& json,
                 loaded.push_back(std::move(entry));
             }
         note.setAnalysisSpans(std::move(loaded));
+    }
+    if (const auto* marks = json.getProperty("splitMarks", juce::var()).getArray()) {
+        std::vector<Note::SplitMark> loaded;
+        for (const auto& mark : *marks)
+            if (mark.isArray() && mark.size() >= 2)
+                loaded.push_back({static_cast<std::int64_t>(static_cast<juce::int64>(mark[0])),
+                                  static_cast<float>(static_cast<double>(mark[1]))});
+        note.setSplitMarks(std::move(loaded));
     }
     const float midiNote =
         static_cast<float>(json.getProperty("midiNote", 60.0));

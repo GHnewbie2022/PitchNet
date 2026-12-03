@@ -28,6 +28,13 @@ void fitToProject(AudioData &audioData);
 /** Derives every note's timeline frames from its source frames. */
 void syncNotes(Project &project);
 
+/** Where between two timeline frames a note's edges are, from where between
+ *  two recorded frames they were put (Note::getSrcStartOffset): the place
+ *  the map takes that point of the recording to, past the note's timeline
+ *  frame. An edge on a whole recorded frame stays on its whole timeline
+ *  frame, as every edge was. */
+void placeEdgeOffsets(const WarpMap &map, Note &note);
+
 /** Records which map the composite is laid out for, the first time the map
  *  is about to change (until then the composite matches warpMap). Call
  *  before writing warpMap. */

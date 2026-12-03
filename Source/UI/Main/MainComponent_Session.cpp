@@ -790,6 +790,21 @@ void MainComponent::applyNoteColouring() {
   toolbar.setNoteColour(settingsManager->getNoteColouring(), colour);
 }
 
+void MainComponent::toggleEditedTrack(bool solo)
+{
+  const auto id = leadTracks.activeId();
+  const auto *track = isPluginMode() ? nullptr : session.find(id);
+  if (track == nullptr)
+    return;
+  if (solo)
+    sessionMixer.setSolo(id, !track->solo);
+  else
+    sessionMixer.setMuted(id, !track->muted);
+  refreshMixerPanel();
+  if (commandManager)
+    commandManager->commandStatusChanged(); // the menu's tick
+}
+
 void MainComponent::refreshMixerPanel() {
   if (isPluginMode())
     return;

@@ -20,6 +20,7 @@ public:
     int beatNumerator;
     double beatSeconds;
     double barSeconds;
+    double gridSeconds = 0.0; // the canvas's grid lines (beats): numbers sit on them
     int componentWidth;
   };
 
@@ -29,6 +30,7 @@ public:
     int beatNumerator;
     double beatSeconds;
     double barSeconds;
+    double gridSeconds = 0.0; // the canvas's grid lines (beats): a tick at each
     int componentWidth;
     bool loopEnabled;
     double loopStartSeconds;

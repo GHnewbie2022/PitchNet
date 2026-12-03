@@ -503,6 +503,170 @@ void theSquaresAreDragged(PianoRollComponent &roll)
   CHECK(other.getSynthEngine() == kKeepsFry && !other.hasKeptRange());
   roll.setProject(nullptr);
 }
+
+// The frame around the note under the pointer ends on the note's own two
+// edges (the user, 2026-12-04: with the selection tool it stood out a little
+// past them, and the buttons with it). The squares of its four corners are
+// centred on the edges, also on a note whose edges are between two frames;
+// under a note too short for the three buttons the frame is as wide as the
+// buttons, and the squares are inside its corners.
+void theFrameEndsOnTheNotesEdges(PianoRollComponent &roll)
+{
+  using Type = PitchToolHandles::HandleType;
+  Project project;
+  fill(project);
+  project.addNote(Note(5, 8, 60.0f));
+  PitchCurveProcessor::rebuildBaseFromNotes(project);
+  PitchCurveProcessor::refitUntouchedCurves(project, 0, 120);
+  PitchUndoManager history;
+  roll.setProject(&project);
+  roll.setUndoManager(&history);
+  roll.setTrackViewMode(false);
+  roll.setEditMode(EditMode::Select);
+  roll.setPixelsPerSecond(8.0f * SAMPLE_RATE / HOP_SIZE); // 8 px a frame
+  roll.setScrollX(0.0);
+  roll.centerOnPitchRange(58.0f, 62.0f);
+  project.deselectAllNotes();
+  Roll at{roll, project};
+  auto &context = roll.getInteractionContext();
+  Note &note = *noteAt(project, 20);
+  const float rowTop = context.midiToY(note.getAdjustedMidiNote());
+  const float rowMiddle = rowTop + roll.getPixelsPerSemitone() * 0.5f;
+  CHECK(roll.getPixelsPerSemitone() > 2.0f * PitchToolHandles::cornerSize + 6.0f);
+
+  const auto away = [&]
+  { roll.mouseMove(mouse(roll, at.onScreen({8.0f, context.midiToY(63.0f) + 10.0f}), 0)); };
+  const auto picture = [&]
+  { return roll.createComponentSnapshot(roll.getLocalBounds(), true, 1.0f); };
+  // The columns of one row of the roll that the frame, lit body and handles
+  // change, as x of the roll's world.
+  const auto changed = [&](const juce::Image &bare, const juce::Image &lit, float worldY)
+  {
+    std::vector<float> columns;
+    const int y = static_cast<int>(at.onScreen({0.0f, worldY}).y);
+    const int origin = static_cast<int>(at.onScreen({0.0f, 0.0f}).x);
+    for (int x = origin; x < bare.getWidth(); ++x)
+      if (bare.getPixelAt(x, y) != lit.getPixelAt(x, y))
+        columns.push_back(static_cast<float>(x - origin));
+    return columns;
+  };
+  const auto checkFrame = [&](float left, float right)
+  {
+    at.hover(note);
+    const auto *drift = at.square(Type::PitchDrift);
+    const auto *formant = at.square(Type::Formant);
+    const auto *tiltLeft = at.square(Type::TiltLeft);
+    const auto *tiltRight = at.square(Type::TiltRight);
+    const auto *head = at.square(Type::KeepHead);
+    const auto *tail = at.square(Type::KeepTail);
+    CHECK(drift && formant && tiltLeft && tiltRight && head && tail);
+    if (!(drift && formant && tiltLeft && tiltRight && head && tail))
+      return;
+    // The two rows of buttons span the frame: its sides are the edges.
+    if (std::abs(drift->bounds.getX() - left) > 0.05f ||
+        std::abs(formant->bounds.getRight() - right) > 0.05f)
+      std::cerr << "the frame: " << drift->bounds.getX() << ".." << formant->bounds.getRight()
+                << ", the note " << left << ".." << right << "\n";
+    CHECK(std::abs(drift->bounds.getX() - left) < 0.05f);
+    CHECK(std::abs(formant->bounds.getRight() - right) < 0.05f);
+    CHECK(std::abs(at.square(Type::SibilantBalance)->bounds.getX() - left) < 0.05f);
+    // Each square centred on its edge, the green one under the grey one.
+    CHECK(std::abs(tiltLeft->bounds.getCentreX() - left) < 0.05f);
+    CHECK(std::abs(tiltRight->bounds.getCentreX() - right) < 0.05f);
+    if (std::abs(head->bounds.getCentreX() - left) > 0.05f ||
+        std::abs(tail->bounds.getCentreX() - right) > 0.05f)
+      std::cerr << "the green squares: " << head->bounds.getCentreX() << ", "
+                << tail->bounds.getCentreX() << ", the note " << left << ".." << right << "\n";
+    CHECK(std::abs(head->bounds.getCentreX() - left) < 0.05f);
+    CHECK(std::abs(tail->bounds.getCentreX() - right) < 0.05f);
+
+    // As drawn. Along the middle of the row (between the squares of the
+    // corners) nothing changes outside the note: the frame is not there.
+    away();
+    const auto bare = picture();
+    at.hover(note);
+    const auto lit = picture();
+    // KEPT_RANGE_SHOTS=<folder>: the picture with the frame, to look at.
+    const auto folder = juce::SystemStats::getEnvironmentVariable("KEPT_RANGE_SHOTS", {});
+    if (folder.isNotEmpty())
+    {
+      const auto file = juce::File(folder).getChildFile(
+          "frame_" + juce::String(left, 1) + "_" + juce::String(right, 1) + ".png");
+      file.deleteFile();
+      juce::FileOutputStream stream(file);
+      if (stream.openedOk())
+        juce::PNGImageFormat().writeImageToStream(
+            roll.createComponentSnapshot(roll.getLocalBounds(), true, 2.0f), stream);
+    }
+    const auto middle = changed(bare, lit, rowMiddle);
+    for (const float x : middle)
+      if (x < left - 1.5f || x > right + 1.5f)
+      {
+        std::cerr << "the frame is drawn at " << x << ", the note is " << left << ".." << right
+                  << "\n";
+        CHECK(false);
+        break;
+      }
+    // Just above the row it is there, from one square to the other.
+    const auto above = changed(bare, lit, rowTop - 2.0f);
+    const auto has = [&](float x)
+    { return std::find_if(above.begin(), above.end(), [&](float c)
+                          { return std::abs(c - x) < 0.6f; }) != above.end(); };
+    CHECK(has(left + 8.0f) && has((left + right) * 0.5f) && has(right - 8.0f));
+    CHECK(!has(left - 8.0f) && !has(right + 8.0f));
+    away();
+  };
+
+  // Whole frames: [20, 50) at 8 px a frame.
+  checkFrame(160.0f, 400.0f);
+
+  // Edges between two frames (dragged with Snap off): the frame and the
+  // squares on them. The left one 0.4 of a frame later, the right one 0.3
+  // earlier.
+  note.setStartOffset(0.4f);
+  note.setSrcStartOffset(0.4f);
+  note.setEndOffset(-0.3f);
+  note.setSrcEndOffset(-0.3f);
+  roll.repaint();
+  checkFrame(20.4f * 8.0f, 49.7f * 8.0f);
+  // A click on a green square there still changes nothing, and a drag is
+  // counted from where the note's frames are: 6 to the right keeps [20, 26).
+  at.drag(note, Type::KeepHead, 0.0f);
+  CHECK(!note.hasKeptRange() && note.getSynthEngine() == Note::SynthEngine::Auto);
+  CHECK(!history.canUndo());
+  at.drag(note, Type::KeepHead, 6.0f);
+  CHECK(note.hasKeptRange() && note.getKeptHeadUntil() == 26 && note.getKeptTailFrom() == kNone);
+  at.hover(note);
+  CHECK(std::abs(at.square(Type::KeepHead)->bounds.getCentreX() - 26 * 8.0f) < 0.6f);
+  CHECK(std::abs(at.square(Type::KeepTail)->bounds.getCentreX() - 49.7f * 8.0f) < 0.05f);
+  history.undo();
+  // The other way: earlier on the left, later on the right. No square is
+  // outside the note's corners.
+  note.setStartOffset(-0.4f);
+  note.setSrcStartOffset(-0.4f);
+  note.setEndOffset(0.3f);
+  note.setSrcEndOffset(0.3f);
+  roll.repaint();
+  checkFrame(19.6f * 8.0f, 50.3f * 8.0f);
+
+  // 3 frames (24 px), shorter than the three buttons: the frame is as wide
+  // as the buttons, about the note's middle, and the squares are inside its
+  // corners.
+  Note &brief = *noteAt(project, 5);
+  at.hover(brief);
+  CHECK(at.square(Type::PitchDrift) != nullptr && at.square(Type::TiltLeft) != nullptr);
+  if (at.square(Type::PitchDrift) != nullptr && at.square(Type::TiltLeft) != nullptr)
+  {
+    const float left = at.square(Type::PitchDrift)->bounds.getX();
+    const float right = at.square(Type::Formant)->bounds.getRight();
+    CHECK(std::abs((right - left) - PitchToolHandles::buttonGroupWidth) < 0.05f);
+    CHECK(std::abs((left + right) * 0.5f - 6.5f * 8.0f) < 0.05f);
+    CHECK(std::abs(at.square(Type::TiltLeft)->bounds.getX() - left) < 0.05f);
+    CHECK(std::abs(at.square(Type::TiltRight)->bounds.getRight() - right) < 0.05f);
+  }
+  away();
+  roll.setProject(nullptr);
+}
 } // namespace
 
 // The voiced and VAD marks of a whole song read back as saved, and soon:
@@ -569,11 +733,19 @@ void anUneditedNoteHasNothingToRestore(PianoRollComponent &roll)
   CHECK(!PianoRollComponent::editsOf(note).any());
   CHECK(!roll.canRestore(note));
 
-  // A real change to the curve, the pitch, or the level: there is something.
+  // A curve that differs on a note nobody touched is not an edit either
+  // (2026-12-04): such a note sings the recording, and its curve is refitted
+  // to it whenever the base under it bends - a neighbour's edge dragged, a
+  // neighbour moved. Counted, the menu's Pitch lit on a note never touched,
+  // and restoring it changed nothing (the refit wrote the same curve again).
   auto changed = saved;
   changed[3] += 0.01f;
   note.setOriginalDeltaPitch(changed);
+  CHECK(!PianoRollComponent::editsOf(note).any() && !roll.canRestore(note));
+  // A real change to the pitch or the level: there is something.
+  note.setBakedDeltaPitch(changed); // a drawn curve
   CHECK(PianoRollComponent::editsOf(note).pitch && roll.canRestore(note));
+  note.setBakedDeltaPitch({});
   note.setOriginalDeltaPitch(saved);
   note.setPitchOffset(0.5f);
   CHECK(PianoRollComponent::editsOf(note).pitch);
@@ -637,6 +809,7 @@ int main()
     theMenuAndTheMarksShareAStep(roll);
     aWholeNoteSingsWhatWasRecordedAtOnce(roll);
     theSquaresAreDragged(roll);
+    theFrameEndsOnTheNotesEdges(roll);
     anUneditedNoteHasNothingToRestore(roll);
   }
   std::printf("KeptRangeTests passed\n");

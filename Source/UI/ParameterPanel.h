@@ -13,6 +13,7 @@
 #include "Sliders.h"
 #include "Components/MidiDragButton.h"
 #include "Components/UiScaleChoice.h"
+#include "PianoRoll/AdaptiveGrid.h"
 #include "Workspace/PanelContent.h"
 #include <optional>
 #include <vector>
@@ -32,6 +33,11 @@ public:
 
     void setProject(Project* proj);
     void setPluginMode(bool pluginMode);
+    /** The adaptive grid's step the canvas shows: the grid button reads
+     *  "自適應（1/8）" while the grid is adaptive. */
+    void setAdaptiveGridStep(adaptiveGrid::Step step);
+    /** The grid button's text (for the tests too). */
+    juce::String getGridButtonText() const { return timelineGridButton.getButtonText(); }
     /**
      * The standalone's (the user, 2026-11-28) and the plug-in's (the user,
      * 2026-11-29: the plug-in too; the window turns them on for both): the tempo, the A4 reference and the brightness take no
@@ -136,6 +142,8 @@ private:
     void setTimelineBeatSignatureInternal(int numerator, int denominator, bool notify);
     void setTimelineTempoBpmInternal(double bpm, bool notify);
     void setTimelineGridDivisionInternal(TimelineGridDivision division, bool notify);
+    juce::String gridButtonText() const;
+    int gridButtonWidth() const;
 
     Project* project = nullptr;
     Note* selectedNote = nullptr;
@@ -211,7 +219,6 @@ private:
     // Interface size: standalone only (the plug-in's window belongs to the host).
     juce::Label uiScaleLabel;
     UiScaleChoice uiScaleChoice;
-    bool uiScaleRowVisible = true;
     StyledToggleButton showBreathsAndSibilanceToggle;
     // Debug recording (DebugJournal.h): the project's journal on or off.
     StyledToggleButton debugRecordingToggle;
@@ -226,7 +233,8 @@ private:
     int timelineBeatNumerator = 4;
     int timelineBeatDenominator = 4;
     double timelineTempoBpm = 120.0;
-    TimelineGridDivision timelineGridDivision = TimelineGridDivision::Quarter;
+    TimelineGridDivision timelineGridDivision = TimelineGridDivision::Adaptive;
+    adaptiveGrid::Step adaptiveStep{0, 1.0};
     double uiBrightnessPercent = 100.0;
     SynthesisEngineType synthesisEngine = defaultSynthesisEngineType();
     bool aiResynthesisAvailable = true;

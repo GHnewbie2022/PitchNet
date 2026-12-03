@@ -796,8 +796,6 @@ void MainComponent::loadAudioFile(const juce::File &file,
         }
         if (loadingParameters)
           project->setMidiReference(loadingParameters->midiReference);
-        if (!safeThis->isPluginMode())
-          project->setTimelineDisplayMode(TimelineDisplayMode::Time);
 
         // Update UI
         safeThis->pianoRoll.setProject(project);
@@ -875,6 +873,8 @@ void MainComponent::clearProjectForNewLoad(std::optional<MidiReference::State> r
   isPlaying = false;
   pendingCursorTime.store(0.0);
   hasPendingCursorUpdate.store(false);
+  playheadClock.hold();
+  playheadClock.moveTo(0.0, juce::Time::getMillisecondCounterHiRes());
 
   if (undoManager)
     undoManager->clear();
@@ -891,8 +891,6 @@ void MainComponent::clearProjectForNewLoad(std::optional<MidiReference::State> r
       reference = getProject()->getMidiReference();
     if (reference)
       emptyProject->setMidiReference(std::move(*reference));
-    if (!isPluginMode())
-      emptyProject->setTimelineDisplayMode(TimelineDisplayMode::Time);
     editorController->setProject(std::move(emptyProject));
   }
 

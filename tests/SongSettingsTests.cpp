@@ -1,7 +1,9 @@
-// The song's A4 reference, tempo, time signature and grid (multi-lead
-// plan, section 2.11): one for every lead, kept in the session file, each
-// lead with a copy - set on the lead on the canvas, the others follow; what
-// stays each lead's own does not. The rig of LeadTracksTests.
+// The song's A4 reference, tempo and time signature (multi-lead plan,
+// section 2.11): one for every lead, kept in the session file, each lead
+// with a copy - set on the lead on the canvas, the others follow; what stays
+// each lead's own does not. The grid, the ruler's mode and the snapping were
+// here until 2026-12-03 and are the user's for every project now
+// (EditPreferences, EditPreferencesTests). The rig of LeadTracksTests.
 #include "../Source/UI/Main/LeadTracks.h"
 #include "../Source/Models/SessionSave.h"
 #include "../Source/Undo/SongKeyEdits.h"
@@ -123,16 +125,21 @@ void setOnTheCanvas()
     a.setTimelineTempoBpm(96.5);
     a.setTimelineBeatSignature(6, 8);
     a.setPitchReferenceHz(442);
-    a.setTimelineGridDivision(TimelineGridDivision::Eighth);
-    a.setTimelineDisplayMode(TimelineDisplayMode::Time);
     CHECK(rig.leads.syncSettingsFromCanvas());
     const auto& song = rig.session.getSettings();
     CHECK(song.tempoBpm == 96.5 && song.beatNumerator == 6 && song.beatDenominator == 8);
-    CHECK(song.pitchReferenceHz == 442 && song.gridDivision == TimelineGridDivision::Eighth);
+    CHECK(song.pitchReferenceHz == 442);
     const auto* b = rig.leads.projectOf(rig.b);
     CHECK(b->getTimelineTempoBpm() == 96.5 && b->getTimelineBeatNumerator() == 6 && b->getPitchReferenceHz() == 442);
+    // The grid and the ruler's mode are the user's: B has A's without a sync,
+    // and the song is not changed by them.
+    a.setTimelineGridDivision(TimelineGridDivision::Eighth);
+    a.setTimelineDisplayMode(TimelineDisplayMode::Time);
     CHECK(b->getTimelineGridDivision() == TimelineGridDivision::Eighth &&
           b->getTimelineDisplayMode() == TimelineDisplayMode::Time);
+    CHECK(!rig.leads.syncSettingsFromCanvas());
+    a.setTimelineGridDivision(TimelineGridDivision::Adaptive);
+    a.setTimelineDisplayMode(TimelineDisplayMode::Beats);
     CHECK(!rig.leads.syncSettingsFromCanvas()); // nothing new
     // B shown: the same.
     rig.leads.activate(rig.b);
@@ -151,7 +158,9 @@ void twice()
     CHECK(!project->isModified());
 }
 
-// 3. What is each lead's own is not carried: snapping, the grid's shading.
+// 3. What is each lead's own is not carried: the grid's shading. The
+// snapping was each lead's until 2026-12-03; it is the user's now, the same
+// for every lead.
 void ownStaysOwn()
 {
     Rig rig;
@@ -162,7 +171,8 @@ void ownStaysOwn()
     rig.canvas.project->setScaleMode(bShading == ScaleMode::Chromatic ? ScaleMode::Major : ScaleMode::Chromatic);
     rig.canvas.project->setTimelineTempoBpm(140.0);
     rig.leads.syncSettingsFromCanvas();
-    CHECK(rig.leads.projectOf(rig.b)->getSnapToSemitones() == bSnap);
+    CHECK(rig.leads.projectOf(rig.b)->getSnapToSemitones() == !bSnap);
+    rig.canvas.project->setSnapToSemitones(bSnap);
     CHECK(rig.leads.projectOf(rig.b)->getScaleMode() == bShading);
     CHECK(rig.leads.projectOf(rig.b)->getTimelineTempoBpm() == 140.0);
 }
@@ -179,12 +189,23 @@ void theFile()
     settings.tempoBpm = 72.25;
     settings.beatNumerator = 3;
     settings.beatDenominator = 4;
-    settings.gridDivision = TimelineGridDivision::Sixteenth;
-    settings.displayMode = TimelineDisplayMode::Time;
     session.setSettings(settings);
     Session read;
-    CHECK(SessionSerializer::fromJson(read, SessionSerializer::toJson(session, {}), {}));
+    const auto json = SessionSerializer::toJson(session, {});
+    CHECK(SessionSerializer::fromJson(read, json, {}));
     CHECK(read.getSettings() == settings && read.sameContentAs(session));
+    // No grid or ruler mode in the file; one written before 2026-12-03 does
+    // not change the user's.
+    const auto text = juce::JSON::toString(json);
+    CHECK(!text.contains("gridDivision") && !text.contains("displayMode"));
+    EditPreferences::setGrid(TimelineGridDivision::Eighth);
+    Session older;
+    CHECK(SessionSerializer::fromJson(
+        older, juce::JSON::parse(text.replace("\"beatDenominator\"", "\"gridDivision\": 16, \"displayMode\": 1, \"beatDenominator\"")), {}));
+    CHECK(EditPreferences::current().grid == TimelineGridDivision::Eighth &&
+          EditPreferences::current().displayMode == TimelineDisplayMode::Beats);
+    CHECK(older.getSettings() == settings);
+    EditPreferences::setGrid(TimelineGridDivision::Adaptive);
 
     auto project = lead(220.0);
     CHECK(songsettings::adopt(read, *project));

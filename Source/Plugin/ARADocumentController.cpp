@@ -702,6 +702,7 @@ void PitchNetEditorRenderer::prepareToPlay(
   lastPreviewRegion = nullptr;
   lastPreviewRenderProducedAudio = false;
   wasPreviewing = false;
+  loopReleaseRemaining = 0;
   if (auto *docCtrl = getDocController())
     docCtrl->getPreviewState().editorRendererSampleRate.store(sampleRate);
   previewLoopRange = {};
@@ -1178,6 +1179,7 @@ bool PitchNetEditorRenderer::processBlock(
         buffer.clear();
         return true;
       }
+      loopReleaseRemaining = 0; // taken up again while the last one faded
       if (audition != lastAuditionBuffer) {
         // Allocated storage is not necessarily rendered audio. Only crossfade
         // from a preview that is still playing, never the initial scratch
@@ -1229,7 +1231,32 @@ bool PitchNetEditorRenderer::processBlock(
     }();
 
     if (!previewRegion || !previewRegionIsAssigned) {
-      buffer.clear();
+      // A held note let go (stopPreview): what its loop goes on to, faded
+      // out over 12 ms, as the standalone's engine does
+      // (AudioEngine::endAuditionLoop; 2026-12-03, the user: let go half
+      // way through a note it clicked - the loop was cut where it stood).
+      if (wasPreviewing && previewBuffer != nullptr && previewBuffer == lastAuditionBuffer &&
+          !previewLoopRange.isEmpty()) {
+        loopReleaseTotal = std::max(1, juce::roundToInt(0.012 * sampleRate));
+        loopReleaseRemaining = loopReleaseTotal;
+        wasPreviewing = false;
+      }
+      if (loopReleaseRemaining > 0 && previewBuffer != nullptr && !previewLoopRange.isEmpty()) {
+        writePreviewLoop(buffer);
+        for (int sample = 0; sample < buffer.getNumSamples(); ++sample) {
+          const float gain = static_cast<float>(loopReleaseRemaining) /
+                             static_cast<float>(loopReleaseTotal);
+          for (int ch = 0; ch < buffer.getNumChannels(); ++ch)
+            buffer.setSample(ch, sample, buffer.getSample(ch, sample) * gain);
+          loopReleaseRemaining = std::max(0, loopReleaseRemaining - 1);
+        }
+        if (loopReleaseRemaining > 0)
+          return true; // the rest of it in the next block
+      } else {
+        buffer.clear();
+      }
+      loopReleaseRemaining = 0;
+      lastAuditionBuffer.reset();
       lastPreviewStartTime = -1.0;
       lastPreviewEndTime = -1.0;
       lastPreviewRegion = nullptr;
@@ -1302,6 +1329,7 @@ bool PitchNetEditorRenderer::processBlock(
   previewLoopRange = {};
   previewLoopPosition = 0;
   wasPreviewing = false;
+  loopReleaseRemaining = 0;
   return true;
 }
 

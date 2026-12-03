@@ -9,6 +9,7 @@
 #include "DrawnCurve.h"
 #include "RecordingFingerprint.h"
 #include <cstdint>
+#include <functional>
 #include <vector>
 #include <memory>
 #include <utility>
@@ -193,16 +194,84 @@ enum class TimelineDisplayMode : int
 };
 
 /**
- * Beat-grid subdivision expressed as note denominator (1/x).
+ * Beat-grid subdivision expressed as note denominator (1/x), or Adaptive:
+ * finer the more the view is zoomed in, as Cubase's Adapt to Zoom (the
+ * user, 2026-12-03, also the default; see UI/PianoRoll/AdaptiveGrid.h).
  */
 enum class TimelineGridDivision : int
 {
+    Adaptive = 0,
     Whole = 1,
     Half = 2,
     Quarter = 4,
     Eighth = 8,
     Sixteenth = 16,
-    ThirtySecond = 32
+    ThirtySecond = 32,
+    SixtyFourth = 64 // 2026-12-04, the user: 1/32 is not fine enough
+};
+
+/**
+ * The right panel's settings the user keeps for every project (the user,
+ * 2026-12-03: "右側面板的參數尤其是格線應該是要 global 才對" - a grid changed
+ * in a project and not saved came back as the file's 1/4): the grid, the
+ * ruler in time or beats, drag snapping and its mode, double-click snapping
+ * and Snap (J). One set in the process - every lead, every project, every
+ * plug-in instance - kept in config.json by the UI (SettingsManager), shared
+ * by the App and the plug-in; not in project or session files. Changing one
+ * marks no project modified. Project's accessors for them read and write
+ * this set. The song's own settings (tempo, signature, A4, key) stay in the
+ * project.
+ */
+struct EditPreferences
+{
+    TimelineGridDivision grid = TimelineGridDivision::Adaptive;
+    TimelineDisplayMode displayMode = TimelineDisplayMode::Beats;
+    bool snapToSemitones = false;
+    DragSnapMode dragSnapMode = DragSnapMode::Chromatic;
+    DoubleClickSnapMode doubleClickSnapMode = DoubleClickSnapMode::PitchCenter;
+    bool timelineSnap = false;
+
+    bool operator==(const EditPreferences& other) const
+    {
+        return grid == other.grid && displayMode == other.displayMode &&
+               snapToSemitones == other.snapToSemitones && dragSnapMode == other.dragSnapMode &&
+               doubleClickSnapMode == other.doubleClickSnapMode && timelineSnap == other.timelineSnap;
+    }
+    bool operator!=(const EditPreferences& other) const { return !(*this == other); }
+
+    /** Each value in its range (an unknown grid is the adaptive one). */
+    EditPreferences normalised() const;
+
+    /** The set now in force. */
+    static EditPreferences current();
+    /** Puts `next` (normalised) in force; tells the subscriptions when it
+     *  changed anything. */
+    static void set(const EditPreferences& next);
+    static void setGrid(TimelineGridDivision division);
+    static void setDisplayMode(TimelineDisplayMode mode);
+    static void setSnapToSemitones(bool enabled);
+    static void setDragSnapMode(DragSnapMode mode);
+    static void setDoubleClickSnapMode(DoubleClickSnapMode mode);
+    static void setTimelineSnap(bool enabled);
+
+    /** As config.json keeps it, and back (missing or unknown values: the
+     *  defaults). */
+    juce::var toJson() const;
+    static EditPreferences fromJson(const juce::var& json);
+
+    /** Told after each change, on the thread that made it, while it lives
+     *  (MainComponent: saves config.json and shows the change). */
+    class Subscription
+    {
+    public:
+        explicit Subscription(std::function<void()> told);
+        ~Subscription();
+        Subscription(const Subscription&) = delete;
+        Subscription& operator=(const Subscription&) = delete;
+
+    private:
+        int id = 0;
+    };
 };
 
 /**
@@ -255,18 +324,12 @@ struct MacroParameters
     ScaleMode projectKeyMode = ScaleMode::Major;
     bool projectKeyInitialized = false;
     int pitchReferenceHz = 440;
-    bool snapToSemitones = false;
-    DragSnapMode dragSnapMode = DragSnapMode::Chromatic;
-    DoubleClickSnapMode doubleClickSnapMode = DoubleClickSnapMode::PitchCenter;
     MidiReference::State midiReference;
-    TimelineDisplayMode timelineDisplayMode = TimelineDisplayMode::Beats;
     int timelineBeatNumerator = 4;
     int timelineBeatDenominator = 4;
     double timelineTempoBpm = 120.0;
-    TimelineGridDivision timelineGridDivision = TimelineGridDivision::Quarter;
-    // One Snap for everything placed on the time grid - the loop range and
-    // the warp anchors (the toolbar's Snap, J; the user, 2026-12-02).
-    bool timelineSnap = false;
+    // The grid, the ruler's mode, the snapping and Snap (J) are not here:
+    // they are the user's for every project (EditPreferences).
 };
 
 /**
@@ -456,27 +519,30 @@ public:
 
     int getPitchReferenceHz() const { return macroParameters->pitchReferenceHz; }
     void setPitchReferenceHz(int hz);
-    bool getSnapToSemitones() const { return macroParameters->snapToSemitones; }
-    void setSnapToSemitones(bool enabled);
-    DragSnapMode getDragSnapMode() const { return macroParameters->dragSnapMode; }
-    void setDragSnapMode(DragSnapMode mode);
-    DoubleClickSnapMode getDoubleClickSnapMode() const { return macroParameters->doubleClickSnapMode; }
-    void setDoubleClickSnapMode(DoubleClickSnapMode mode);
+    // The snapping is the user's for every project (EditPreferences).
+    bool getSnapToSemitones() const { return EditPreferences::current().snapToSemitones; }
+    void setSnapToSemitones(bool enabled) { EditPreferences::setSnapToSemitones(enabled); }
+    DragSnapMode getDragSnapMode() const { return EditPreferences::current().dragSnapMode; }
+    void setDragSnapMode(DragSnapMode mode) { EditPreferences::setDragSnapMode(mode); }
+    DoubleClickSnapMode getDoubleClickSnapMode() const { return EditPreferences::current().doubleClickSnapMode; }
+    void setDoubleClickSnapMode(DoubleClickSnapMode mode) { EditPreferences::setDoubleClickSnapMode(mode); }
     const MidiReference::State& getMidiReference() const { return macroParameters->midiReference; }
     bool setMidiReference(MidiReference::State state);
 
     // Timeline/grid settings
-    TimelineDisplayMode getTimelineDisplayMode() const { return macroParameters->timelineDisplayMode; }
-    void setTimelineDisplayMode(TimelineDisplayMode mode);
+    // The ruler's mode, the grid and Snap (J) are the user's for every
+    // project (EditPreferences); the signature and tempo are the song's.
+    TimelineDisplayMode getTimelineDisplayMode() const { return EditPreferences::current().displayMode; }
+    void setTimelineDisplayMode(TimelineDisplayMode mode) { EditPreferences::setDisplayMode(mode); }
     int getTimelineBeatNumerator() const { return macroParameters->timelineBeatNumerator; }
     int getTimelineBeatDenominator() const { return macroParameters->timelineBeatDenominator; }
     void setTimelineBeatSignature(int numerator, int denominator);
     double getTimelineTempoBpm() const { return macroParameters->timelineTempoBpm; }
     void setTimelineTempoBpm(double bpm);
-    TimelineGridDivision getTimelineGridDivision() const { return macroParameters->timelineGridDivision; }
-    void setTimelineGridDivision(TimelineGridDivision division);
-    bool getTimelineSnap() const { return macroParameters->timelineSnap; }
-    void setTimelineSnap(bool enabled);
+    TimelineGridDivision getTimelineGridDivision() const { return EditPreferences::current().grid; }
+    void setTimelineGridDivision(TimelineGridDivision division) { EditPreferences::setGrid(division); }
+    bool getTimelineSnap() const { return EditPreferences::current().timelineSnap; }
+    void setTimelineSnap(bool enabled) { EditPreferences::setTimelineSnap(enabled); }
 
     // Debug recording (DebugJournal.h): shared by copies of the project, so
     // the render worker's copy writes into the one that is saved.

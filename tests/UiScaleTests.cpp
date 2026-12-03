@@ -3,6 +3,7 @@
 // clicked, and that the setting comes back from config.json's value.
 #include "../Source/UI/Components/UiScaleChoice.h"
 #include "../Source/UI/Main/SettingsManager.h"
+#include "../Source/UI/Main/PluginUiScale.h"
 #include "../Source/UI/ParameterPanel.h"
 #include "../Source/UI/Main/SharedControls.h"
 #include "../Source/UI/IMainView.h"
@@ -11,6 +12,7 @@
 #include "../Source/Utils/UI/WindowSizing.h"
 #include "../Source/UI/ToolbarComponent.h"
 #include "../Source/Utils/Localization.h"
+#include "../Source/UI/Components/AppFont.h"
 #include "TestAssert.h"
 
 #include <cstdio>
@@ -122,13 +124,74 @@ void inThePanel()
     panel.setUiScale(150);
     CHECK(picker->getPercent() == 150 && heard.size() == 1);
 
-    // The plug-in has no such row, and the panel is that much shorter.
+    // The plug-in has the row too (the user, 2026-12-03: its own size;
+    // until then it had none), in the same place.
     const int withRow = panel.getPreferredHeight();
+    const auto where = picker->getBounds();
     panel.setPluginMode(true);
-    CHECK(!picker->isVisible());
-    CHECK(panel.getPreferredHeight() < withRow);
+    CHECK(picker->isVisible() && panel.getPreferredHeight() == withRow && picker->getBounds() == where);
     panel.setPluginMode(false);
     CHECK(picker->isVisible() && panel.getPreferredHeight() == withRow);
+}
+
+// The plug-in's own interface size (the user, 2026-12-03: "加，外掛自己一個
+// 值"; Main/PluginUiScale.h): one for every PitchNet window in the host,
+// told to each; the window stays the host's size and the view inside is
+// drawn larger; saved apart from the standalone's, neither writing back an
+// older value of the other's.
+void thePluginsOwnSize()
+{
+    CHECK(pluginuiscale::current() == 100);
+    int told = 0;
+    {
+        pluginuiscale::Subscription a([&told] { ++told; });
+        pluginuiscale::Subscription b([&told] { told += 10; });
+        pluginuiscale::set(150);
+        CHECK(pluginuiscale::current() == 150 && told == 11);
+        pluginuiscale::set(150);
+        pluginuiscale::set(140); // the nearest choice: the same
+        CHECK(told == 11);
+        pluginuiscale::set(260);
+        CHECK(pluginuiscale::current() == 200 && told == 22);
+    }
+    pluginuiscale::set(100);
+    CHECK(told == 22); // gone with the subscriptions
+
+    // Drawn larger in the same space: the host's 1000 x 628 holds 667 x 419
+    // points at 150 %, reaching every edge; a click lands where it shows.
+    juce::Component window, view;
+    window.setSize(1000, 628);
+    window.addAndMakeVisible(view);
+    pluginuiscale::fit(view, window.getLocalBounds(), 150);
+    CHECK(view.getWidth() == 667 && view.getHeight() == 419);
+    CHECK(view.getBoundsInParent().contains(window.getLocalBounds()));
+    CHECK(view.getLocalPoint(&window, juce::Point<int>(300, 150)) == juce::Point<int>(200, 100));
+    pluginuiscale::fit(view, window.getLocalBounds(), 200);
+    CHECK(view.getWidth() == 500 && view.getHeight() == 314);
+    CHECK(view.getBoundsInParent() == window.getLocalBounds());
+    window.setSize(1001, 629); // odd: rounded up, never short of the edge
+    pluginuiscale::fit(view, window.getLocalBounds(), 200);
+    CHECK(view.getWidth() == 501 && view.getHeight() == 315);
+    CHECK(view.getBoundsInParent().contains(window.getLocalBounds()));
+    pluginuiscale::fit(view, window.getLocalBounds(), 100);
+    CHECK(!view.isTransformed() && view.getBounds() == window.getLocalBounds());
+
+    // Kept apart from the standalone's.
+    SettingsManager settings; // as config.json has them: read, never saved here
+    const int standalones = settings.getUiScalePercent();
+    settings.setPluginUiScalePercent(standalones == 150 ? 200 : 150);
+    CHECK(settings.getPluginUiScalePercent() == (standalones == 150 ? 200 : 150) &&
+          settings.getUiScalePercent() == standalones);
+    settings.setPluginUiScalePercent(230);
+    CHECK(settings.getPluginUiScalePercent() == 200);
+    // On saving: the one chosen here; else the file's - the other App may
+    // have chosen it since this one read the file - else this one's.
+    const auto stored = juce::JSON::parse(R"({"uiScalePercent": 200, "pluginUiScalePercent": 190})");
+    CHECK(SettingsManager::sizeToSave(false, 100, stored, "uiScalePercent") == 200);
+    CHECK(SettingsManager::sizeToSave(true, 150, stored, "uiScalePercent") == 150);
+    CHECK(SettingsManager::sizeToSave(false, 100, stored, "pluginUiScalePercent") == 200);
+    CHECK(SettingsManager::sizeToSave(false, 150, juce::var(), "pluginUiScalePercent") == 150);
+    CHECK(SettingsManager::sizeToSave(false, 150, juce::JSON::parse("{}"), "uiScalePercent") == 150);
 }
 
 // 2026-12-02 (L16): the time card one item a row, as the user wrote it -
@@ -154,7 +217,7 @@ void theTimeCardARowEach()
                 if (text == TR("param.time_mode")) time = child;
                 else if (text == TR("param.beats")) beats = child;
                 else if (text == "4/4") signature = child;
-                else if (text == "1/4") grid = child;
+                else if (text == panel.getGridButtonText()) grid = child;
             }
             else if (auto* slider = dynamic_cast<juce::Slider*>(child))
             {
@@ -192,7 +255,65 @@ void theTimeCardARowEach()
                       text.find("格線") == std::string::npos && text.find("网格") == std::string::npos &&
                       text.find("吸附格") == std::string::npos);
             }
-        std::printf("  %s: values at x %d\n", language, signature->getX());
+        // 2026-12-03: the grid adapts to the zoom by default; the button
+        // names the step shown, and keeps one width for every step so it
+        // does not jump while zooming. Each text fits it (3 points a side,
+        // CompactSelectionButton), and it fits the panel.
+        const int adaptiveWidth = grid->getWidth();
+        CHECK(adaptiveWidth > 40);
+        for (const auto step : {adaptiveGrid::Step{0, 0.0625}, adaptiveGrid::Step{0, 0.125},
+                                adaptiveGrid::Step{0, 0.5},
+                                adaptiveGrid::Step{1, 4.0}, adaptiveGrid::Step{2, 8.0},
+                                adaptiveGrid::Step{4, 16.0}})
+        {
+            panel.setAdaptiveGridStep(step);
+            const auto text = panel.getGridButtonText();
+            CHECK(static_cast<juce::Button*>(grid)->getButtonText() == text);
+            CHECK(grid->getWidth() == adaptiveWidth);
+            const int need = juce::GlyphArrangement::getStringWidthInt(AppFont::getFont(13.0f), text) + 6;
+            if (need > grid->getWidth())
+                std::printf("  %s: \"%s\" needs %d points, the button is %d (room %d)\n", language,
+                            text.toRawUTF8(), need, grid->getWidth(),
+                            panel.getWidth() - grid->getX());
+            CHECK(need <= grid->getWidth());
+        }
+        CHECK(panel.getLocalBounds().contains(grid->getBounds()));
+        if (juce::String(language) == "zh-TW")
+        {
+            panel.setAdaptiveGridStep({0, 0.5});
+            CHECK(panel.getGridButtonText() == juce::String::fromUTF8("自適應（1/8）"));
+            panel.setAdaptiveGridStep({2, 8.0});
+            CHECK(panel.getGridButtonText() == juce::String::fromUTF8("自適應（2 小節）"));
+        }
+        // A fixed grid: the narrow button and its value. The grid is the
+        // user's for every project (EditPreferences): the same with a new
+        // project open and with none.
+        // (1/64, the finest since 2026-12-04, is one of them)
+        EditPreferences::setGrid(TimelineGridDivision::SixtyFourth);
+        panel.updateGlobalSliders();
+        CHECK(static_cast<juce::Button*>(grid)->getButtonText() == "1/64" && grid->getWidth() == 40);
+        if (juce::String(language) == "zh-TW")
+        {
+            panel.setAdaptiveGridStep({0, 0.0625}); // (shown when adaptive)
+            EditPreferences::setGrid(TimelineGridDivision::Adaptive);
+            panel.updateGlobalSliders();
+            CHECK(panel.getGridButtonText() == juce::String::fromUTF8("自適應（1/64）"));
+        }
+        EditPreferences::setGrid(TimelineGridDivision::Quarter);
+        panel.updateGlobalSliders();
+        CHECK(static_cast<juce::Button*>(grid)->getButtonText() == "1/4" && grid->getWidth() == 40);
+        {
+            Project project;
+            panel.setProject(&project);
+            CHECK(static_cast<juce::Button*>(grid)->getButtonText() == "1/4" && grid->getWidth() == 40);
+            panel.setProject(nullptr);
+            CHECK(static_cast<juce::Button*>(grid)->getButtonText() == "1/4");
+        }
+        EditPreferences::setGrid(TimelineGridDivision::Adaptive);
+        panel.updateGlobalSliders();
+        CHECK(grid->getWidth() == adaptiveWidth);
+        std::printf("  %s: values at x %d; the adaptive grid button %d points\n", language,
+                    signature->getX(), adaptiveWidth);
     }
     Localization::getInstance().setLanguage("zh-TW");
 }
@@ -380,6 +501,16 @@ void aRememberedSizeInTheStandaloneOnly()
     CHECK(!WindowSizing::rememberedSizeToApply(true, 1180, 740));
     CHECK(!WindowSizing::rememberedSizeToApply(false, 0, 740));
     CHECK(!WindowSizing::rememberedSizeToApply(false, 1180, 0));
+    // 2026-12-04: nor a track of a song's (each of its track files remembers
+    // the window of the day it was saved - the user's song: 640 x 689, then
+    // 1280 x 689, and the window jumped from one to the other as they were
+    // read). A track file opened on its own still brings its window.
+    CHECK(!WindowSizing::rememberedSizeToApply(false, true, 640, 689));
+    CHECK(!WindowSizing::rememberedSizeToApply(false, true, 1280, 689));
+    const auto alone = WindowSizing::rememberedSizeToApply(false, false, 1280, 689);
+    CHECK(alone && alone->x == 1280 && alone->y == 689);
+    CHECK(!WindowSizing::rememberedSizeToApply(true, false, 1280, 689));
+    CHECK(!WindowSizing::rememberedSizeToApply(false, false, 0, 689));
 }
 
 // 2026-12-02 (L15): the window could not be made narrower than 960 points
@@ -467,6 +598,7 @@ int main()
     whatAScreenHolds();
     thePicker();
     inThePanel();
+    thePluginsOwnSize();
     theFieldsAndTheWheel();
     thePluginHasThemToo();
     theTitleBarZooms();

@@ -94,6 +94,11 @@ void AudioEngine::initializeAudio(const juce::String &savedStateXml,
   audioSourcePlayer.setSource(this);
 }
 
+void AudioEngine::setOutputSilenced(bool silenced) {
+  const bool silentByTest = std::getenv("PITCHNET_SILENT_OUTPUT") != nullptr;
+  audioSourcePlayer.setGain(silenced || silentByTest ? 0.0f : 1.0f);
+}
+
 void AudioEngine::shutdownAudio() {
   audioSourcePlayer.setSource(nullptr);
   deviceManager.removeAudioCallback(&audioSourcePlayer);
@@ -126,7 +131,9 @@ void AudioEngine::getNextAudioBlock(
     applyPendingWaveformSwap();
 
   const bool auditioning = auditionActive.load();
-  if (!playing ||
+  // An audition let go fades out though the transport is paused.
+  const bool releasing = auditioning && auditionReleaseRemaining.load() > 0;
+  if ((!playing && !releasing) ||
       (auditioning ? auditionWaveform.getNumSamples()
                    : currentWaveform.getNumSamples()) == 0) {
     bufferToFill.clearActiveBufferRegion();
@@ -205,6 +212,17 @@ void AudioEngine::getNextAudioBlock(
       output[i] = value;
     }
 
+    // Let go: down to silence over what is left of the fade, and over.
+    int releaseRemaining = auditionReleaseRemaining.load();
+    const bool letGo = releaseRemaining > 0;
+    if (letGo) {
+      const float total = static_cast<float>(std::max(1, auditionReleaseTotal.load()));
+      for (int i = 0; i < numOutputSamples; ++i) {
+        output[i] *= static_cast<float>(releaseRemaining) / total;
+        releaseRemaining = std::max(0, releaseRemaining - 1);
+      }
+    }
+
     const float gain = volumeGain.load();
     if (std::abs(gain - 1.0f) > 0.0001f)
       juce::FloatVectorOperations::multiply(output, gain, numOutputSamples);
@@ -213,6 +231,20 @@ void AudioEngine::getNextAudioBlock(
     auditionReadPosition.store(position);
     previousAuditionReadPosition.store(previousPosition);
     auditionTransitionSamplesRemaining.store(transitionRemaining);
+    // (Not taken up again by beginAuditionLoop meanwhile: it holds the lock
+    // this block was rendered under.)
+    if (letGo) {
+      auditionReleaseRemaining.store(releaseRemaining);
+      if (releaseRemaining == 0) {
+        auditionActive.store(false);
+        auditionPosition.store(0);
+        auditionReadPosition.store(0.0);
+        previousAuditionReadPosition.store(0.0);
+        auditionTransitionSamplesTotal.store(0);
+        auditionTransitionSamplesRemaining.store(0);
+        interpolator.reset();
+      }
+    }
     return;
   }
 
@@ -979,6 +1011,9 @@ void AudioEngine::beginAuditionLoop(const juce::AudioBuffer<float> &sourceBuffer
 
   const juce::SpinLock::ScopedLockType lock(waveformLock);
   constexpr int kTransitionSamples = 4096;
+  // Taken up again while one let go was fading out: that one is over.
+  if (auditionReleaseRemaining.exchange(0) > 0)
+    auditionActive.store(false);
   if (auditionActive.load() && auditionWaveform.getNumSamples() > 0) {
     previousAuditionWaveform.makeCopyOf(auditionWaveform);
     previousAuditionSampleRate = auditionSampleRate;
@@ -1010,6 +1045,17 @@ void AudioEngine::beginAuditionLoop(const juce::AudioBuffer<float> &sourceBuffer
 
 void AudioEngine::endAuditionLoop() {
   const juce::SpinLock::ScopedLockType lock(waveformLock);
+  // Heard now: the audio thread fades it out and ends it (getNextAudioBlock).
+  if (auditionActive.load() && playing.load() && auditionWaveform.getNumSamples() > 0 &&
+      currentSampleRate > 0.0) {
+    if (auditionReleaseRemaining.load() == 0) {
+      const int samples = std::max(1, juce::roundToInt(kAuditionReleaseSeconds * currentSampleRate));
+      auditionReleaseTotal.store(samples);
+      auditionReleaseRemaining.store(samples);
+    }
+    return;
+  }
+  auditionReleaseRemaining.store(0);
   auditionActive.store(false);
   auditionPosition.store(0);
   auditionReadPosition.store(0.0);
@@ -1029,6 +1075,17 @@ double AudioEngine::getDuration() const {
     return 0.0;
   return static_cast<double>(currentWaveform.getNumSamples()) /
          waveformSampleRate;
+}
+
+double AudioEngine::getPlaybackEnd() const {
+  if (waveformSampleRate <= 0)
+    return 0.0;
+  const double rate = static_cast<double>(waveformSampleRate);
+  if (rangeActive.load())
+    return static_cast<double>(rangeEndSample.load()) / rate;
+  if (loopEnabled.load() && loopEndSample.load() > loopStartSample.load())
+    return static_cast<double>(loopEndSample.load()) / rate;
+  return getDuration();
 }
 
 void AudioEngine::setVolumeDb(float dB) {

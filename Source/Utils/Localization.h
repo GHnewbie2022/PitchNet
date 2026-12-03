@@ -95,14 +95,28 @@ public:
     return availableLanguages;
   }
 
-  /** Maps the OS language to one of the codes this build ships. */
+  /** Maps the OS language to one of the codes this build ships.
+   *  It reads the user's preferred languages (System Settings > Language),
+   *  not the process's locale: in a plug-in the process is the host, and
+   *  macOS gives the host's locale the language of the host's own
+   *  localizations. Cubase has no Traditional Chinese, so under a zh-Hant
+   *  system its locale is en_TW, and "System default" read English in
+   *  Cubase while the App read Chinese (the user, 2026-12-03). */
   static juce::String detectSystemLanguageCode() {
-    const auto locale = juce::SystemStats::getUserLanguage();
-    const auto region = juce::SystemStats::getUserRegion();
+    return codeForLanguage(juce::SystemStats::getDisplayLanguage(),
+                           juce::SystemStats::getUserRegion());
+  }
 
+  /** The shipped code for a language tag such as "zh-Hant-TW" or "ja-JP";
+   *  `region` decides the Chinese a bare "zh" stands for. */
+  static juce::String codeForLanguage(const juce::String &locale,
+                                      const juce::String &region) {
     if (locale.startsWithIgnoreCase("zh")) {
-      // Traditional Chinese is spelled several ways depending on platform:
-      // the script subtag, the region subtag, or the region on its own.
+      // The script, when given, says which Chinese ("zh-Hans-TW" is
+      // Simplified in Taiwan). Without it, Traditional is spelled several
+      // ways depending on platform: the region subtag or the region alone.
+      if (locale.containsIgnoreCase("Hans"))
+        return "zh";
       if (locale.containsIgnoreCase("Hant") || locale.containsIgnoreCase("TW") ||
           locale.containsIgnoreCase("HK") || locale.containsIgnoreCase("MO") ||
           region.equalsIgnoreCase("TW") || region.equalsIgnoreCase("HK") ||

@@ -1,6 +1,9 @@
 #include "../Audio/SourceAudio.h"
 #include "../Audio/TailPad.h"
 #include "MainComponent.h"
+#include "PianoRoll/VisualWaveformEnvelope.h"
+#include "PianoRoll/States/SelectHandler.h"
+#include "PianoRoll/LayerStrip.h"
 #include "GpuDeviceList.h"
 #include "Main/ExportHelper.h"
 #include "Main/MacMenuIconHelper.h"
@@ -401,7 +404,8 @@ public:
                         const juce::String &releaseNotes,
                         std::function<void()> onSkipVersion,
                         std::function<void()> onDownloadUpdate)
-      : juce::DialogWindow("", APP_COLOR_BACKGROUND, true),
+      : juce::DialogWindow("", APP_COLOR_BACKGROUND, true, true,
+                           uiscale::factor(pluginuiscale::current())),
         skipCallback(std::move(onSkipVersion)),
         downloadCallback(std::move(onDownloadUpdate))
   {
@@ -561,8 +565,11 @@ private:
 class AboutDialog : public juce::DialogWindow
 {
 public:
+  // At the plug-in's interface size in the plug-in (the standalone's
+  // applies to every window).
   explicit AboutDialog(juce::Component *parent)
-      : juce::DialogWindow("", APP_COLOR_BACKGROUND, true)
+      : juce::DialogWindow("", APP_COLOR_BACKGROUND, true, true,
+                           uiscale::factor(pluginuiscale::current()))
   {
     setOpaque(false);
     setUsingNativeTitleBar(false);
@@ -650,8 +657,6 @@ MainComponent::MainComponent(bool enableAudioDevice)
   {
     ownedEditorController = std::make_unique<EditorController>(true);
     editorController = ownedEditorController.get();
-    if (auto *project = editorController->getProject())
-      project->setTimelineDisplayMode(TimelineDisplayMode::Time);
 
   }
   if (!isPluginMode())
@@ -709,6 +714,35 @@ MainComponent::MainComponent(bool enableAudioDevice)
   // Initialize new modular components
   fileManager = std::make_unique<AudioFileManager>();
   settingsManager = std::make_unique<SettingsManager>();
+  // The user's grid, ruler and snapping (EditPreferences) as last saved;
+  // saved again whenever they change (the user, 2026-12-03: global, not the
+  // project's).
+  EditPreferences::set(settingsManager->getEditPreferences());
+  editPreferencesWatch = std::make_unique<EditPreferences::Subscription>(
+      [safeThis = juce::Component::SafePointer<MainComponent>(this)]
+      {
+        juce::MessageManager::callAsync([safeThis]
+        {
+          if (safeThis != nullptr)
+            safeThis->editPreferencesChanged();
+        });
+      });
+  // The plug-in's interface size, its own (PluginUiScale.h): every PitchNet
+  // window in the host has the one last saved, and shows a change made in
+  // another (saving it too, so none writes back an older one).
+  if (isPluginMode())
+  {
+    pluginuiscale::set(settingsManager->getPluginUiScalePercent());
+    pluginUiScaleWatch = std::make_unique<pluginuiscale::Subscription>(
+        [safeThis = juce::Component::SafePointer<MainComponent>(this)]
+        {
+          juce::MessageManager::callAsync([safeThis]
+          {
+            if (safeThis != nullptr)
+              safeThis->showUiScale(pluginuiscale::current());
+          });
+        });
+  }
   if (!isPluginMode())
     menuHandler = std::make_unique<MenuHandler>();
 
@@ -908,6 +942,71 @@ MainComponent::MainComponent(bool enableAudioDevice)
   applyUiBrightness(settingsManager->getUiBrightnessPercent());
   if (enableAudioDeviceFlag && !isPluginMode())
     applyUiScale(settingsManager->getUiScalePercent());
+  else if (isPluginMode())
+    parameterPanel.setUiScale(pluginuiscale::current());
+  // Test switches: PITCHNET_FPS=1 shows the frame monitor from the start;
+  // PITCHNET_FPS_SCRIPT=1 runs the frame rate test once a project with notes
+  // is open (polled each second for 3 minutes, then 3 s for it to settle).
+  if (enableAudioDeviceFlag && !isPluginMode())
+  {
+    if (juce::SystemStats::getEnvironmentVariable("PITCHNET_FPS", {}).isNotEmpty())
+      pianoRoll.setFrameMonitorShown(true);
+    // Measured as before 2026-12-03 (PianoRoll/LayerStrip.h): the cached
+    // layers hold the view alone and are drawn again at every scroll step.
+    if (juce::SystemStats::getEnvironmentVariable("PITCHNET_NO_LAYER_STRIPS", {}).isNotEmpty())
+      layerstrip::enabled() = false;
+    // Measured as before 2026-12-03 (PianoRoll/BodyImageCache.h): every
+    // note body drawn from an image made at that paint.
+    if (juce::SystemStats::getEnvironmentVariable("PITCHNET_NO_BODY_CACHE", {}).isNotEmpty())
+      bodyimage::enabled() = false;
+    // Measured as before the evening of 2026-12-03 (PianoRoll/BodyLayer.h):
+    // the edited lead's bodies drawn one by one, each followed by its lines.
+    if (juce::SystemStats::getEnvironmentVariable("PITCHNET_NO_BODY_LAYER", {}).isNotEmpty())
+      bodylayer::enabled() = false;
+    // The bodies' pictures filled by JUCE's own renderer (to measure against
+    // the system's, which fills them as the window was).
+    if (juce::SystemStats::getEnvironmentVariable("PITCHNET_BODY_LAYER_SOFTWARE", {}).isNotEmpty())
+      bodylayer::filledBySystem() = false;
+    // Measured as until the night of 2026-12-03: the notes being dragged
+    // in the bodies' one picture.
+    if (juce::SystemStats::getEnvironmentVariable("PITCHNET_BODY_LAYER_DRAGGED_IN", {}).isNotEmpty())
+      bodylayer::liveNotesApart() = false;
+    // Measured as until 2026-12-03: a dragged edge going frame by frame.
+    if (juce::SystemStats::getEnvironmentVariable("PITCHNET_WHOLE_FRAME_EDGES", {}).isNotEmpty())
+      SelectHandler::wholeFrameEdges() = true;
+    // (measuring) The least time between two repaints of a drag.
+    if (const auto ms = juce::SystemStats::getEnvironmentVariable("PITCHNET_DRAG_REPAINT_MS", {}); ms.isNotEmpty())
+      PianoRollComponent::minDragRepaintInterval = ms.getLargeIntValue();
+    // Measured as before 2026-12-03 (VisualWaveformEnvelope::BlockSums):
+    // every note sums its own stretch of the recording at every repaint.
+    if (juce::SystemStats::getEnvironmentVariable("PITCHNET_NO_SHARED_SUMS", {}).isNotEmpty())
+      VisualWaveformEnvelope::sharing() = false;
+    if (juce::SystemStats::getEnvironmentVariable("PITCHNET_FPS_SCRIPT", {}).isNotEmpty())
+    {
+      auto waitForNotes = std::make_shared<std::function<void(int)>>();
+      *waitForNotes = [safeThis = juce::Component::SafePointer<MainComponent>(this),
+                       weakWait = std::weak_ptr<std::function<void(int)>>(waitForNotes)](int triesLeft)
+      {
+        if (safeThis == nullptr || triesLeft <= 0)
+          return;
+        auto *project = safeThis->getProject();
+        if (project != nullptr && !project->getNotes().empty())
+        {
+          LOG("frame rate test: a project with notes is open; starting in 3 s");
+          juce::Timer::callAfterDelay(3000, [safeThis]
+                                      {
+                                        if (safeThis != nullptr)
+                                          safeThis->startFrameRateTest();
+                                      });
+          return;
+        }
+        if (auto wait = weakWait.lock())
+          juce::Timer::callAfterDelay(1000, [wait, triesLeft] { (*wait)(triesLeft - 1); });
+      };
+      frameRateTestWait = waitForNotes;
+      juce::Timer::callAfterDelay(1000, [waitForNotes] { (*waitForNotes)(180); });
+    }
+  }
   // Test switch: PITCHNET_UI_SCALE_SCRIPT="150,200,100" picks those sizes one
   // after another (the first 4 s after launch, then every 2 s), by the road
   // the picker's click takes - a window covered by another App cannot be clicked.
@@ -1069,8 +1168,7 @@ MainComponent::MainComponent(bool enableAudioDevice)
   // 2026-12-02). The piano roll holds it; the toolbar's magnet shows it.
   toolbar.onSnapChanged = [this](bool on)
   {
-    pianoRoll.setTimelineSnap(on);
-    notifyProjectDataChanged();
+    pianoRoll.setTimelineSnap(on); // the user's, every project (EditPreferences)
   };
   pianoRoll.onTimelineSnapChanged = [this](bool on)
   {
@@ -1313,12 +1411,12 @@ MainComponent::MainComponent(bool enableAudioDevice)
   {
     pianoRoll.setSnapToSemitoneDrag(enabled);
   };
+  // The snapping, the ruler's mode and the grid are the user's for every
+  // project (EditPreferences): no project changes with them.
   parameterPanel.onDragSnapModeChanged = [this](DragSnapMode mode)
   {
     pianoRoll.setDragSnapMode(mode);
-    notifyProjectDataChanged();
   };
-  parameterPanel.onDoubleClickSnapModeChanged = [this] { notifyProjectDataChanged(); };
   parameterPanel.onPitchReferenceChanged = [this](int hz)
   {
     pianoRoll.setPitchReferenceHz(hz);
@@ -1328,7 +1426,6 @@ MainComponent::MainComponent(bool enableAudioDevice)
       [this](TimelineDisplayMode mode)
   {
     pianoRoll.setTimelineDisplayMode(mode);
-    notifyProjectDataChanged();
   };
   parameterPanel.onTimelineBeatSignatureChanged =
       [this](int numerator, int denominator)
@@ -1345,8 +1442,10 @@ MainComponent::MainComponent(bool enableAudioDevice)
       [this](TimelineGridDivision division)
   {
     pianoRoll.setTimelineGridDivision(division);
-    notifyProjectDataChanged();
   };
+  // The adaptive grid's present step, on the panel's grid button.
+  pianoRoll.onAdaptiveGridChanged = [this](adaptiveGrid::Step step)
+  { parameterPanel.setAdaptiveGridStep(step); };
   parameterPanel.setProject(getProject());
 
   // Sync toolbar toggle with panel visibility
@@ -1381,9 +1480,7 @@ MainComponent::MainComponent(bool enableAudioDevice)
                                      {
       if (safeThis == nullptr)
         return;
-      // Throttle cursor updates - store position and let timer handle it
-      safeThis->pendingCursorTime.store(position);
-      safeThis->hasPendingCursorUpdate.store(true); });
+      safeThis->heardPosition(position); });
 
     // The session's tracks are played by this engine (SessionMixer).
     sessionMixer.setEngine(audioEngine);
@@ -1457,6 +1554,13 @@ MainComponent::MainComponent(bool enableAudioDevice)
   LOG("MainComponent: starting timer...");
   // Start timer for UI updates
   startTimerHz(60);
+  // The playhead moves at every refresh of the screen (PlayheadClock.h).
+  playheadFrames = std::make_unique<juce::VBlankAttachment>(
+      this, [this](double)
+      {
+        lastScreenRefreshMs = juce::Time::getMillisecondCounterHiRes();
+        playheadFrame();
+      });
 
   // No update check at launch: this fork has gone its own way, and the original
   // PitchNet's releases (sessionloops.com) are a different app.
@@ -1785,6 +1889,7 @@ bool MainComponent::isInferenceBusy() const
 
 MainComponent::~MainComponent()
 {
+  playheadFrames.reset();
   // Finish the network worker before JUCE tears down its networking state.
   stoppingUpdateCheck.store(true);
   if (updateRequest != nullptr)
@@ -1876,6 +1981,18 @@ void MainComponent::applyUiBrightness(double brightnessPercent)
 
 void MainComponent::chooseUiScale(int percent)
 {
+  if (isPluginMode())
+  {
+    // The plug-in's own size (the user, 2026-12-03), saved apart from the
+    // standalone's. The editor draws this window that much larger in the
+    // space the host gives it, after this click has finished (the picker
+    // under the mouse changes size); so does every other PitchNet window.
+    settingsManager->setPluginUiScalePercent(percent);
+    settingsManager->saveConfig();
+    showUiScale(settingsManager->getPluginUiScalePercent());
+    pluginuiscale::set(percent);
+    return;
+  }
   settingsManager->setUiScalePercent(percent);
   settingsManager->saveConfig();
   // After this click has finished: the button under the mouse is about to
@@ -1902,6 +2019,22 @@ void MainComponent::clearRecentFiles()
     welcomeOverlay->setRecentFiles(recentFiles, settingsManager ? settingsManager->getRecentOpened() : std::map<juce::String, juce::Time>{});
     layOutStartScreen(*welcomeOverlay, welcomeOverlay->naturalCardSize());
   }
+}
+
+int MainComponent::shownUiScalePercent() const
+{
+  if (isPluginMode())
+    return pluginuiscale::current();
+  return juce::roundToInt(juce::Desktop::getInstance().getGlobalScaleFactor() * 100.0f);
+}
+
+void MainComponent::showUiScale(int percent)
+{
+  if (isPluginMode() && settingsManager != nullptr)
+    settingsManager->setPluginUiScalePercent(percent);
+  parameterPanel.setUiScale(percent);
+  if (welcomeOverlay != nullptr)
+    welcomeOverlay->setUiScale(percent);
 }
 
 void MainComponent::applyUiScale(int percent)
@@ -2065,6 +2198,131 @@ void MainComponent::runAuditionScript()
                     secondsToFrames(static_cast<float>(end)));
 }
 
+// PITCHNET_PLAYHEAD_TIMER=1: the playhead as it moved until 2026-12-03, put
+// on the last reported position by the 60 Hz timer. For measuring one
+// against the other; nothing in the App sets it.
+static bool playheadByTimer()
+{
+  static const bool on =
+      juce::SystemStats::getEnvironmentVariable("PITCHNET_PLAYHEAD_TIMER", {}).isNotEmpty();
+  return on;
+}
+
+bool MainComponent::transportRunning() const
+{
+  if (isPluginMode())
+    return isPlaying;
+  // A note held and dragged loops on its own (beginAuditionLoop): the
+  // engine plays, the song's position stands still and is not reported.
+  auto *engine = editorController ? editorController->getAudioEngine() : nullptr;
+  return engine != nullptr && engine->isPlaying() && !engine->isAuditioning();
+}
+
+void MainComponent::heardPosition(double seconds)
+{
+  auto *engine = editorController ? editorController->getAudioEngine() : nullptr;
+  // The engine's position as it is now: one posted before a jump, a stop or
+  // the end of the song, and heard after it, is not where playback is.
+  if (!isPluginMode() && engine != nullptr)
+    seconds = engine->getPosition();
+  pendingCursorTime.store(seconds);
+  if (playheadByTimer() || !transportRunning())
+  {
+    // Not playing: the cursor is put there by the timer, as it is.
+    playheadClock.hold();
+    hasPendingCursorUpdate.store(true);
+    return;
+  }
+  // Playing: the frames move the cursor, from this report on.
+  playheadClock.report(seconds, juce::Time::getMillisecondCounterHiRes());
+}
+
+void MainComponent::playheadFrame()
+{
+  if (playheadByTimer())
+    return;
+  if (!transportRunning())
+  {
+    playheadClock.hold();
+    return;
+  }
+  if (!playheadClock.running())
+    return; // nothing heard since it began: the cursor is where it was put
+  auto *engine = editorController ? editorController->getAudioEngine() : nullptr;
+  if (!isPluginMode() && engine != nullptr)
+    playheadClock.setEnd(engine->getPlaybackEnd());
+  pendingCursorTime.store(playheadClock.at(juce::Time::getMillisecondCounterHiRes()));
+  hasPendingCursorUpdate.store(true);
+  (void)applyCursorUpdate();
+}
+
+bool MainComponent::applyCursorUpdate()
+{
+  if (hasPendingCursorUpdate.load())
+  {
+    double position = pendingCursorTime.load();
+    hasPendingCursorUpdate.store(false);
+
+    if (previewRegionActive)
+    {
+      if (isPluginMode())
+      {
+        // ARA editor preview is driven locally below; host stopped/position
+        // updates should not interrupt or move that preview.
+      }
+      else if (!previewStillPlaying())
+      {
+        // The engine stops on the stretch's end (playRangeOnce). Asked of
+        // the engine, not of the position: a position kept from before the
+        // audition began could be past its end and finish it at once.
+        finishPreviewRegion(true);
+        return true;
+      }
+      else
+      {
+        pianoRoll.setPreviewPlaybackPosition(position);
+        if (playheadWatched)
+          previewSeen.see(position);
+        return true;
+      }
+    }
+
+    if (!previewRegionActive || !isPluginMode())
+    {
+      pianoRoll.setCursorTime(position);
+      if (playheadWatched)
+        playheadSeen.see(position);
+      // The plug-in's toolbar shows this time, to the millisecond: while the
+      // frames move the cursor it is written at the timer's rate, as it was.
+      if (!isPluginMode() || !playheadClock.running())
+        toolbar.setCurrentTime(position);
+
+      // Follow playback: scroll to keep cursor visible
+      const bool suppressPlaybackFollow =
+          juce::Time::getMillisecondCounterHiRes() <
+          suppressPlaybackFollowUntilMs;
+      if (isPlaying && toolbar.isFollowPlayback() && !suppressPlaybackFollow)
+      {
+        float cursorX =
+            static_cast<float>(position * pianoRoll.getPixelsPerSecond());
+        float viewWidth =
+            static_cast<float>(pianoRoll.getVisibleContentWidth());
+        float scrollX = static_cast<float>(pianoRoll.getScrollX());
+
+        // If cursor is outside visible area, scroll to center it
+        if (cursorX < scrollX || cursorX > scrollX + viewWidth)
+        {
+          double newScrollX =
+              std::max(0.0, static_cast<double>(cursorX - viewWidth * 0.3f));
+          pianoRoll.setScrollX(newScrollX);
+        }
+      }
+    }
+  }
+
+  return false;
+}
+
 void MainComponent::timerCallback()
 {
   alignTrackListToLane(); // the panels slide and fold without telling the window
@@ -2088,6 +2346,7 @@ void MainComponent::timerCallback()
     }
   }
   dispatchPendingDragAudition();
+  runPlayheadScript();
 
   // Debug recording: a new render swapped in while playing (AudioEngine).
   if (auto *engine = editorController ? editorController->getAudioEngine() : nullptr)
@@ -2124,61 +2383,15 @@ void MainComponent::timerCallback()
       PlatformUtils::showTitle(peer->getNativeHandle(), title.toRawUTF8());
   }
 
-  // Handle throttled cursor updates (30Hz max)
-  if (hasPendingCursorUpdate.load())
-  {
-    double position = pendingCursorTime.load();
-    hasPendingCursorUpdate.store(false);
-
-    if (previewRegionActive)
-    {
-      if (isPluginMode())
-      {
-        // ARA editor preview is driven locally below; host stopped/position
-        // updates should not interrupt or move that preview.
-      }
-      else if (!previewStillPlaying())
-      {
-        // The engine stops on the stretch's end (playRangeOnce). Asked of
-        // the engine, not of the position: a position kept from before the
-        // audition began could be past its end and finish it at once.
-        finishPreviewRegion(true);
-        return;
-      }
-      else
-      {
-        pianoRoll.setPreviewPlaybackPosition(position);
-        return;
-      }
-    }
-
-    if (!previewRegionActive || !isPluginMode())
-    {
-      pianoRoll.setCursorTime(position);
-      toolbar.setCurrentTime(position);
-
-      // Follow playback: scroll to keep cursor visible
-      const bool suppressPlaybackFollow =
-          juce::Time::getMillisecondCounterHiRes() <
-          suppressPlaybackFollowUntilMs;
-      if (isPlaying && toolbar.isFollowPlayback() && !suppressPlaybackFollow)
-      {
-        float cursorX =
-            static_cast<float>(position * pianoRoll.getPixelsPerSecond());
-        float viewWidth =
-            static_cast<float>(pianoRoll.getVisibleContentWidth());
-        float scrollX = static_cast<float>(pianoRoll.getScrollX());
-
-        // If cursor is outside visible area, scroll to center it
-        if (cursorX < scrollX || cursorX > scrollX + viewWidth)
-        {
-          double newScrollX =
-              std::max(0.0, static_cast<double>(cursorX - viewWidth * 0.3f));
-          pianoRoll.setScrollX(newScrollX);
-        }
-      }
-    }
-  }
+  // The cursor on a position waiting for it. While it plays the frames move
+  // it (playheadFrame); when none come - the window hidden, a host that
+  // sends none - this timer does, as it always did.
+  if (juce::Time::getMillisecondCounterHiRes() - lastScreenRefreshMs > 50.0)
+    playheadFrame();
+  if (isPluginMode() && playheadClock.running())
+    toolbar.setCurrentTime(pianoRoll.getCursorTime());
+  if (applyCursorUpdate())
+    return;
 
   if (previewRegionActive && isPluginMode())
   {
@@ -3075,6 +3288,7 @@ void MainComponent::play()
       (start < loopRange.startSeconds || start >= loopRange.endSeconds))
     start = loopRange.startSeconds;
   audioEngine->seek(start);
+  playheadClock.moveTo(start, juce::Time::getMillisecondCounterHiRes());
   pianoRoll.setCursorTime(start);
   toolbar.setCurrentTime(start);
 
@@ -3163,6 +3377,7 @@ void MainComponent::seek(double time, bool scrollToCursor)
     if (onRequestHostSeek)
       onRequestHostSeek(pianoRoll.projectToTimeline(time));
     pendingCursorTime.store(time);
+    playheadClock.moveTo(time, juce::Time::getMillisecondCounterHiRes());
     pianoRoll.setCursorTime(time);
     toolbar.setCurrentTime(time);
     return;
@@ -3174,6 +3389,7 @@ void MainComponent::seek(double time, bool scrollToCursor)
     return;
   audioEngine->seek(time);
   pendingCursorTime.store(time);
+  playheadClock.moveTo(time, juce::Time::getMillisecondCounterHiRes());
   pianoRoll.setCursorTime(time);
   toolbar.setCurrentTime(time);
 
@@ -3246,6 +3462,7 @@ void MainComponent::previewNoteRegion(int startFrame, int endFrame)
   // The note alone, as the plugin's preview through the host plays it: no
   // accompaniment or other leads, faded in and out, stopped on its end.
   hasPendingCursorUpdate.store(false); // a position from before it is not its
+  playheadClock.moveTo(startTime, juce::Time::getMillisecondCounterHiRes());
   audioEngine->playRangeOnce(startTime, endTime);
   LOG("audition: " + juce::String(startTime, 3) + "-" + juce::String(endTime, 3) + " s");
 }
@@ -3292,6 +3509,7 @@ void MainComponent::finishPreviewRegion(bool restorePosition)
   }
 
   pendingCursorTime.store(returnTime);
+  playheadClock.moveTo(returnTime, juce::Time::getMillisecondCounterHiRes());
   hasPendingCursorUpdate.store(false);
 }
 
@@ -3747,6 +3965,19 @@ void MainComponent::onZoomChanged(float pixelsPerSecond)
   pianoRollView.repaintOverviewViewport();
 
   isSyncingZoom = false;
+}
+
+void MainComponent::editPreferencesChanged()
+{
+  if (settingsManager != nullptr)
+  {
+    settingsManager->setEditPreferences(EditPreferences::current());
+    settingsManager->saveConfig();
+  }
+  pianoRoll.refreshEditPreferences();
+  parameterPanel.updateGlobalSliders();
+  if (commandManager)
+    commandManager->commandStatusChanged();
 }
 
 void MainComponent::notifyProjectDataChanged()
@@ -4238,6 +4469,7 @@ void MainComponent::setTimelineDisplayOffset(double seconds)
     const double cursorTime = pianoRoll.timelineToProject(cursorHostTime);
     pianoRoll.setCursorTime(cursorTime);
     pendingCursorTime.store(pianoRoll.timelineToProject(pendingHostTime));
+    playheadClock.moveTo(pendingCursorTime.load(), juce::Time::getMillisecondCounterHiRes());
     toolbar.setCurrentTime(cursorTime);
   }
 
@@ -4336,8 +4568,7 @@ void MainComponent::updatePlaybackPosition(double timeSeconds)
     pianoRollView.refreshOverview();
 
   // Update cursor position using the same mechanism as AudioEngine
-  pendingCursorTime.store(displayTime);
-  hasPendingCursorUpdate.store(true);
+  heardPosition(displayTime);
 }
 
 void MainComponent::updateHostPlaybackState(bool hostIsPlaying)
@@ -4680,6 +4911,8 @@ void MainComponent::getAllCommands(juce::Array<juce::CommandID> &commands)
       CommandIDs::selectAll,
       CommandIDs::locatorsToClip,
       CommandIDs::toggleSnap,
+      CommandIDs::soloEditedTrack,
+      CommandIDs::muteEditedTrack,
 
       // View commands
       CommandIDs::showSettings,
@@ -4709,7 +4942,11 @@ void MainComponent::getAllCommands(juce::Array<juce::CommandID> &commands)
       CommandIDs::zoomToFullLength,
 
       // Debug recording
-      CommandIDs::debugMark};
+      CommandIDs::debugMark,
+
+      // The frame monitor and its test
+      CommandIDs::frameMonitor,
+      CommandIDs::frameRateTest};
 
   commands.addArray(commandArray, sizeof(commandArray) / sizeof(commandArray[0]));
 }
@@ -4815,6 +5052,21 @@ void MainComponent::getCommandInfo(juce::CommandID commandID,
     result.addDefaultKeypress('j', juce::ModifierKeys::noModifiers);
     result.setTicked(pianoRoll.isTimelineSnapOn());
     break;
+  case CommandIDs::soloEditedTrack:
+  case CommandIDs::muteEditedTrack:
+  {
+    // S and M, as in Cubase (the user, 2026-12-03): the track being edited,
+    // as a click on its S or M in the track list. The plug-in has no tracks.
+    const bool solo = commandID == CommandIDs::soloEditedTrack;
+    const auto *edited = isPluginMode() ? nullptr : session.find(leadTracks.activeId());
+    result.setInfo(TR(solo ? "command.solo_track" : "command.mute_track"),
+                   TR(solo ? "command.solo_track.desp" : "command.mute_track.desp"), TR("menu.edit"), 0);
+    if (!isPluginMode())
+      result.addDefaultKeypress(solo ? 's' : 'm', juce::ModifierKeys::noModifiers);
+    result.setActive(edited != nullptr);
+    result.setTicked(edited != nullptr && (solo ? edited->solo : edited->muted));
+    break;
+  }
 
   // View commands
   case CommandIDs::showSettings:
@@ -4959,8 +5211,23 @@ void MainComponent::getCommandInfo(juce::CommandID commandID,
   case CommandIDs::debugMark:
     result.setInfo(TR("command.debug_mark"), TR("command.debug_mark.desp"),
                    TR("category.view"), 0);
-    result.addDefaultKeypress('m', juce::ModifierKeys::noModifiers);
+    // (Shift+M since 2026-12-03: M alone mutes the track being edited.)
+    result.addDefaultKeypress('m', juce::ModifierKeys::shiftModifier);
     result.setActive(project != nullptr && project->getDebugJournal().isEnabled());
+    break;
+
+  case CommandIDs::frameMonitor:
+    result.setInfo(TR("command.frame_monitor"), TR("command.frame_monitor.desp"),
+                   TR("menu.view"), 0);
+    result.addDefaultKeypress('f', primaryModifier | juce::ModifierKeys::altModifier);
+    result.setTicked(pianoRoll.isFrameMonitorShown());
+    break;
+
+  case CommandIDs::frameRateTest:
+    result.setInfo(TR("command.frame_rate_test"), TR("command.frame_rate_test.desp"),
+                   TR("menu.view"), 0);
+    result.setActive(!isPluginMode() && project != nullptr &&
+                     !(frameRateScript != nullptr && frameRateScript->isRunning()));
     break;
 
   default:
@@ -4997,6 +5264,15 @@ bool MainComponent::perform(const ApplicationCommandTarget::InvocationInfo &info
   {
   case CommandIDs::debugMark:
     markDebugJournal();
+    return true;
+
+  case CommandIDs::frameMonitor:
+    pianoRoll.setFrameMonitorShown(!pianoRoll.isFrameMonitorShown());
+    commandManager->commandStatusChanged();
+    return true;
+
+  case CommandIDs::frameRateTest:
+    startFrameRateTest();
     return true;
 
   // File commands
@@ -5063,6 +5339,10 @@ bool MainComponent::perform(const ApplicationCommandTarget::InvocationInfo &info
   case CommandIDs::toggleSnap:
     pianoRoll.toggleTimelineSnap();
     notifyProjectDataChanged();
+    return true;
+  case CommandIDs::soloEditedTrack:
+  case CommandIDs::muteEditedTrack:
+    toggleEditedTrack(info.commandID == CommandIDs::soloEditedTrack);
     return true;
   case CommandIDs::selectAll:
     if (auto *project = getProject())
@@ -5234,8 +5514,16 @@ void MainComponent::restoreProjectPresentation()
   pianoRollView.setOverviewVisible(project->thumbnailVisible);
   // The window as the project remembers it: the standalone's only (the
   // plug-in's editor is the host's size).
-  const auto remembered =
-      WindowSizing::rememberedSizeToApply(isPluginMode(), project->uiWidth, project->uiHeight);
+  // Not a track of a song's: its tracks each remember another window.
+  const bool trackOfSong =
+      !isPluginMode() && (leadLoading.isNotEmpty() || sessionsave::needsSessionFile(session));
+  const auto remembered = WindowSizing::rememberedSizeToApply(
+      isPluginMode(), trackOfSong, project->uiWidth, project->uiHeight);
+  if (!isPluginMode() && project->uiWidth > 0 && project->uiHeight > 0)
+    LOG("window: the track file remembers " + juce::String(project->uiWidth) + " x " +
+        juce::String(project->uiHeight) +
+        (remembered ? ", taken" : ", not taken (a track of a song)") + "; the window is " +
+        juce::String(getWidth()) + " x " + juce::String(getHeight()));
   if (!remembered)
     return;
   const int width = remembered->x;
@@ -5282,6 +5570,53 @@ void MainComponent::wireDebugJournal(PitchUndoManager *manager)
 }
 
 // M while recording: where the user heard something, at the playhead.
+void MainComponent::startFrameRateTest()
+{
+  if (isPluginMode() || getProject() == nullptr)
+    return;
+  if (frameRateScript != nullptr && frameRateScript->isRunning())
+    return;
+  if (isPlaying)
+    pause();
+  FrameRateScript::Hooks hooks;
+  hooks.playhead = [this] { return pianoRoll.getCursorTime(); };
+  hooks.setPlayhead = [this](double time) { setPlayhead(time, false); };
+  hooks.setPlaying = [this](bool on)
+  {
+    if (on && !isPlaying)
+      play();
+    else if (!on && isPlaying)
+      pause();
+  };
+  hooks.silence = [this](bool silenced)
+  {
+    if (auto *engine = editorController ? editorController->getAudioEngine() : nullptr)
+      engine->setOutputSilenced(silenced);
+  };
+  hooks.finished = [this]
+  {
+    if (frameRateScript != nullptr)
+      LOG("frame rate test: written to " + frameRateScript->getResultFile().getFullPathName());
+    commandManager->commandStatusChanged();
+  };
+  frameRateScript = std::make_unique<FrameRateScript>(pianoRoll, std::move(hooks));
+  // PITCHNET_FPS_REPLAY (tests): a log of the wheel by hand, played again
+  // after the test's own moves; PITCHNET_FPS_REPLAY_ONLY=1: alone.
+  const auto replayPath = juce::SystemStats::getEnvironmentVariable("PITCHNET_FPS_REPLAY", {});
+  if (replayPath.isNotEmpty())
+  {
+    auto events = FrameRateScript::readReplay(juce::File(replayPath));
+    LOG("frame rate test: replaying " + juce::String(static_cast<int>(events.size())) +
+        " events of " + replayPath);
+    frameRateScript->setReplay(
+        std::move(events),
+        juce::SystemStats::getEnvironmentVariable("PITCHNET_FPS_REPLAY_ONLY", {}).isNotEmpty());
+  }
+  LOG("frame rate test: started");
+  frameRateScript->start();
+  commandManager->commandStatusChanged();
+}
+
 void MainComponent::markDebugJournal()
 {
   auto *project = getProject();

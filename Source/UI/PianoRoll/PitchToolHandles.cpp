@@ -63,8 +63,7 @@ void PitchToolHandles::updateHandles(const std::vector<Note*>& selectedNotes,
   // Use the actual rendered hover bounds when supplied by the piano roll.
   // Fall back to the note body plus its normal hover padding otherwise.
   constexpr float hoverPadding = 4.0f;
-  const float fallbackWidth =
-      std::max(rightX - leftX, 4.0f) + hoverPadding * 2.0f;
+  const float fallbackWidth = std::max(rightX - leftX, 4.0f);
   const float layoutWidth = hoverBounds.isEmpty()
       ? std::max(fallbackWidth, buttonGroupWidth)
       : hoverBounds.getWidth();
@@ -103,15 +102,22 @@ void PitchToolHandles::updateHandles(const std::vector<Note*>& selectedNotes,
   {
     constexpr float corner = cornerSize, diamond = 11.0f;
     const float bodyTop = hoverBounds.isEmpty() ? topY - hoverPadding : hoverBounds.getY();
-    const float bodyLeft = hoverBounds.isEmpty() ? leftX - hoverPadding : hoverBounds.getX();
-    const float bodyRight = hoverBounds.isEmpty() ? rightX + hoverPadding : hoverBounds.getRight();
-    addHandle(HandleType::TiltLeft, bodyLeft, bodyTop, targetNote);
-    handles.back().bounds = {bodyLeft, bodyTop, corner, corner};
-    addHandle(HandleType::TiltRight, bodyRight, bodyTop, targetNote);
-    handles.back().bounds = {bodyRight - corner, bodyTop, corner, corner};
+    const float bodyLeft = hoverBounds.isEmpty() ? groupLeft : hoverBounds.getX();
+    const float bodyRight = hoverBounds.isEmpty() ? groupLeft + layoutWidth : hoverBounds.getRight();
+    const float noteLeft = mapper.timeToX(::framesToSeconds(targetNote->getEdgeStartFrame()));
+    const float noteRight = mapper.timeToX(::framesToSeconds(targetNote->getEdgeEndFrame()));
+    // The frame's two sides are the note's own edges, and each square is
+    // centred on its edge - where it was while the frame reached past the
+    // note, and above the green one of that corner. Under a note too short
+    // for the buttons the frame is wider than the note: there the squares
+    // are inside the frame's corners.
+    const float tiltLeft = std::min(noteLeft - corner * 0.5f, bodyLeft);
+    const float tiltRight = std::max(noteRight + corner * 0.5f, bodyRight);
+    addHandle(HandleType::TiltLeft, tiltLeft, bodyTop, targetNote);
+    handles.back().bounds = {tiltLeft, bodyTop, corner, corner};
+    addHandle(HandleType::TiltRight, tiltRight, bodyTop, targetNote);
+    handles.back().bounds = {tiltRight - corner, bodyTop, corner, corner};
 
-    const float noteLeft = mapper.timeToX(mapper.framesToSeconds(targetNote->getStartFrame()));
-    const float noteRight = mapper.timeToX(mapper.framesToSeconds(targetNote->getEndFrame()));
     const float pivotX = noteLeft + (noteRight - noteLeft) * targetNote->getTiltPivot();
     const float diamondY = groupTop - diamond - 3.0f;
     addHandle(HandleType::TiltPivot, pivotX, diamondY, targetNote);

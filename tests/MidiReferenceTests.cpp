@@ -41,7 +41,6 @@ void checkRestoredReference(const Project& project, bool visible)
     const auto& selected = state.guide->tracks[state.selectedTrack];
     CHECK(selected.number == 3 && selected.notes.size() == 1);
     CHECK(MidiReference::findPitchWithGreatestOverlap(selected.notes, 0.0, 0.5) == 67);
-    CHECK(project.getDoubleClickSnapMode() == DoubleClickSnapMode::MidiReference);
 }
 }
 
@@ -82,6 +81,10 @@ int main()
     const auto json = juce::JSON::toString(ProjectSerializer::toJson(saved));
     CHECK(ProjectSerializer::fromJson(reopened, juce::JSON::parse(json)));
     checkRestoredReference(reopened, true);
+    // Double-click snapping is the user's for every project (EditPreferences,
+    // 2026-12-03): not in the file.
+    CHECK(!json.contains("doubleClickSnapMode"));
+    CHECK(reopened.getDoubleClickSnapMode() == DoubleClickSnapMode::MidiReference);
 
     CHECK(saved.setMidiReference({ midiGuide, 1, false }));
     using ArchiveMode = ProjectSerializer::BinaryArchiveMode;

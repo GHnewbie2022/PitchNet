@@ -1,5 +1,6 @@
 #include "GridRenderer.h"
 #include "PianoRollViewHelpers.h"
+#include "RulerMarks.h"
 #include "../../Utils/Constants.h"
 #include "../../Utils/UI/Theme.h"
 
@@ -167,78 +168,52 @@ void GridRenderer::draw(juce::Graphics &g, const Params &params)
     if (params.gridSeconds > 1.0e-6 && params.beatSeconds > 1.0e-6 &&
         params.barSeconds > 1.0e-6)
     {
-      // Grid lines sit on HOST beats, like the ruler above them; the canvas
-      // is in project time, so each host position is mapped back through the
-      // display offset.
+      // Grid lines sit on HOST beats, like the ruler above them (it has a
+      // tick at each: RulerMarks.h); the canvas is in project time, so each
+      // host position is mapped back through the display offset.
       const double visibleStartTime =
           coordMapper->projectToTimeline(visibleStartX / pixelsPerSecond);
       const double visibleEndTime =
           coordMapper->projectToTimeline(visibleEndX / pixelsPerSecond);
-      const int firstGrid = std::max(
-          0,
-          static_cast<int>(std::floor(visibleStartTime / params.gridSeconds)) - 1);
+      rulerMarks::forEachLine(
+          visibleStartTime, visibleEndTime, params.gridSeconds, true,
+          [&](long long, double time)
+          {
+            const float x = static_cast<float>(
+                coordMapper->timelineToProject(time) * pixelsPerSecond);
+            if (x < visibleStartX - 1.0f || x > visibleEndX + 1.0f)
+              return;
 
-      for (int i = firstGrid;; ++i)
-      {
-        const double time = static_cast<double>(i) * params.gridSeconds;
-        if (time > visibleEndTime + params.gridSeconds)
-          break;
-
-        const float x = static_cast<float>(
-            coordMapper->timelineToProject(time) * pixelsPerSecond);
-        if (x < visibleStartX - 1.0f || x > visibleEndX + 1.0f)
-          continue;
-
-        const bool isBarLine = pianoRollView::isMultipleOf(time, params.barSeconds);
-        if (isBarLine)
-        {
-          g.setColour(APP_COLOR_GRID_BAR);
-        }
-        else if (pianoRollView::isMultipleOf(time, params.beatSeconds))
-        {
-          g.setColour(APP_COLOR_GRID);
-        }
-        else
-        {
-          g.setColour(APP_COLOR_GRID.darker(0.2f));
-        }
-        if (isBarLine)
-          g.fillRect(x - 0.5f, visibleTopY, 2.0f,
-                     visibleBottomY - visibleTopY);
-        else
-          g.drawVerticalLine(static_cast<int>(x), visibleTopY, visibleBottomY);
-      }
+            const bool isBarLine = pianoRollView::isMultipleOf(time, params.barSeconds);
+            if (isBarLine)
+              g.setColour(APP_COLOR_GRID_BAR);
+            else if (pianoRollView::isMultipleOf(time, params.beatSeconds))
+              g.setColour(APP_COLOR_GRID);
+            else
+              g.setColour(APP_COLOR_GRID.darker(0.2f));
+            if (isBarLine)
+              g.fillRect(x - 0.5f, visibleTopY, 2.0f, visibleBottomY - visibleTopY);
+            else
+              g.drawVerticalLine(static_cast<int>(x), visibleTopY, visibleBottomY);
+          });
     }
   }
   else
   {
-    float secondsPerTick;
-    if (pixelsPerSecond >= 200.0f)
-      secondsPerTick = 0.5f;
-    else if (pixelsPerSecond >= 100.0f)
-      secondsPerTick = 1.0f;
-    else if (pixelsPerSecond >= 50.0f)
-      secondsPerTick = 2.0f;
-    else if (pixelsPerSecond >= 25.0f)
-      secondsPerTick = 5.0f;
-    else
-      secondsPerTick = 10.0f;
-
-    const float secondsPerLine = secondsPerTick * 2.0f;
-    const float pixelsPerLine = secondsPerLine * pixelsPerSecond;
-    if (pixelsPerLine > 1.0e-4f)
-    {
-      g.setColour(APP_COLOR_GRID);
-      const double startTime =
-          coordMapper->projectToTimeline(visibleStartX / pixelsPerSecond);
-      const double endTime =
-          coordMapper->projectToTimeline(visibleEndX / pixelsPerSecond);
-      const double firstTime = std::floor(startTime / secondsPerLine) * secondsPerLine;
-      for (double time = firstTime; time <= endTime; time += secondsPerLine) {
-        const float x = coordMapper->timeToX(coordMapper->timelineToProject(time));
-        if (x >= visibleStartX)
-          g.drawVerticalLine(static_cast<int>(x), visibleTopY, visibleBottomY);
-      }
-    }
+    // A line where the ruler has its labelled lines (RulerMarks.h).
+    g.setColour(APP_COLOR_GRID);
+    const double startTime =
+        coordMapper->projectToTimeline(visibleStartX / pixelsPerSecond);
+    const double endTime =
+        coordMapper->projectToTimeline(visibleEndX / pixelsPerSecond);
+    rulerMarks::forEachLine(
+        startTime, endTime, rulerMarks::timeLineSeconds(pixelsPerSecond), false,
+        [&](long long, double time)
+        {
+          const float x = static_cast<float>(
+              coordMapper->timelineToProject(time) * pixelsPerSecond);
+          if (x >= visibleStartX && x <= visibleEndX + 1.0f)
+            g.drawVerticalLine(static_cast<int>(x), visibleTopY, visibleBottomY);
+        });
   }
 }

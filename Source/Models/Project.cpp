@@ -3,6 +3,8 @@
 #include "../Utils/PitchCurveProcessor.h"
 #include <algorithm>
 #include <cmath>
+#include <map>
+#include <mutex>
 
 namespace
 {
@@ -29,17 +31,163 @@ namespace
     {
         switch (division)
         {
+        case TimelineGridDivision::Adaptive:
         case TimelineGridDivision::Whole:
         case TimelineGridDivision::Half:
         case TimelineGridDivision::Quarter:
         case TimelineGridDivision::Eighth:
         case TimelineGridDivision::Sixteenth:
         case TimelineGridDivision::ThirtySecond:
+        case TimelineGridDivision::SixtyFourth:
             return division;
         default:
-            return TimelineGridDivision::Quarter;
+            return TimelineGridDivision::Adaptive;
         }
     }
+}
+
+// --- EditPreferences: the user's for every project -------------------------
+
+namespace
+{
+    struct EditPreferencesState
+    {
+        std::mutex lock;
+        EditPreferences values;
+        int nextId = 1;
+        std::map<int, std::function<void()>> subscriptions;
+    };
+
+    EditPreferencesState& editPreferencesState()
+    {
+        static EditPreferencesState state;
+        return state;
+    }
+}
+
+EditPreferences EditPreferences::normalised() const
+{
+    EditPreferences result = *this;
+    result.grid = normalizeGridDivision(grid);
+    if (displayMode != TimelineDisplayMode::Time)
+        result.displayMode = TimelineDisplayMode::Beats;
+    if (dragSnapMode != DragSnapMode::Scale)
+        result.dragSnapMode = DragSnapMode::Chromatic;
+    if (doubleClickSnapMode != DoubleClickSnapMode::Scale &&
+        doubleClickSnapMode != DoubleClickSnapMode::MidiReference)
+        result.doubleClickSnapMode = DoubleClickSnapMode::PitchCenter;
+    return result;
+}
+
+EditPreferences EditPreferences::current()
+{
+    auto& state = editPreferencesState();
+    const std::lock_guard<std::mutex> guard(state.lock);
+    return state.values;
+}
+
+void EditPreferences::set(const EditPreferences& next)
+{
+    auto& state = editPreferencesState();
+    std::vector<std::function<void()>> told;
+    {
+        const std::lock_guard<std::mutex> guard(state.lock);
+        const auto values = next.normalised();
+        if (values == state.values)
+            return;
+        state.values = values;
+        for (const auto& [id, subscription] : state.subscriptions)
+            told.push_back(subscription);
+    }
+    for (const auto& subscription : told)
+        subscription();
+}
+
+void EditPreferences::setGrid(TimelineGridDivision division)
+{
+    auto next = current();
+    next.grid = division;
+    set(next);
+}
+
+void EditPreferences::setDisplayMode(TimelineDisplayMode mode)
+{
+    auto next = current();
+    next.displayMode = mode;
+    set(next);
+}
+
+void EditPreferences::setSnapToSemitones(bool enabled)
+{
+    auto next = current();
+    next.snapToSemitones = enabled;
+    set(next);
+}
+
+void EditPreferences::setDragSnapMode(DragSnapMode mode)
+{
+    auto next = current();
+    next.dragSnapMode = mode;
+    set(next);
+}
+
+void EditPreferences::setDoubleClickSnapMode(DoubleClickSnapMode mode)
+{
+    auto next = current();
+    next.doubleClickSnapMode = mode;
+    set(next);
+}
+
+void EditPreferences::setTimelineSnap(bool enabled)
+{
+    auto next = current();
+    next.timelineSnap = enabled;
+    set(next);
+}
+
+juce::var EditPreferences::toJson() const
+{
+    auto* object = new juce::DynamicObject();
+    object->setProperty("grid", static_cast<int>(grid));
+    object->setProperty("displayMode", static_cast<int>(displayMode));
+    object->setProperty("snapToSemitones", snapToSemitones);
+    object->setProperty("dragSnapMode", static_cast<int>(dragSnapMode));
+    object->setProperty("doubleClickSnapMode", static_cast<int>(doubleClickSnapMode));
+    object->setProperty("timelineSnap", timelineSnap);
+    return juce::var(object);
+}
+
+EditPreferences EditPreferences::fromJson(const juce::var& json)
+{
+    EditPreferences result;
+    if (!json.isObject())
+        return result;
+    result.grid = static_cast<TimelineGridDivision>(
+        static_cast<int>(json.getProperty("grid", static_cast<int>(result.grid))));
+    result.displayMode = static_cast<TimelineDisplayMode>(
+        static_cast<int>(json.getProperty("displayMode", static_cast<int>(result.displayMode))));
+    result.snapToSemitones = static_cast<bool>(json.getProperty("snapToSemitones", result.snapToSemitones));
+    result.dragSnapMode = static_cast<DragSnapMode>(
+        static_cast<int>(json.getProperty("dragSnapMode", static_cast<int>(result.dragSnapMode))));
+    result.doubleClickSnapMode = static_cast<DoubleClickSnapMode>(static_cast<int>(
+        json.getProperty("doubleClickSnapMode", static_cast<int>(result.doubleClickSnapMode))));
+    result.timelineSnap = static_cast<bool>(json.getProperty("timelineSnap", result.timelineSnap));
+    return result.normalised();
+}
+
+EditPreferences::Subscription::Subscription(std::function<void()> told)
+{
+    auto& state = editPreferencesState();
+    const std::lock_guard<std::mutex> guard(state.lock);
+    id = state.nextId++;
+    state.subscriptions[id] = std::move(told);
+}
+
+EditPreferences::Subscription::~Subscription()
+{
+    auto& state = editPreferencesState();
+    const std::lock_guard<std::mutex> guard(state.lock);
+    state.subscriptions.erase(id);
 }
 
 Project::Project()
@@ -421,33 +569,6 @@ void Project::setPitchReferenceHz(int hz)
     modified = true;
 }
 
-void Project::setSnapToSemitones(bool enabled)
-{
-    if (macroParameters->snapToSemitones == enabled)
-        return;
-
-    macroParameters->snapToSemitones = enabled;
-    modified = true;
-}
-
-void Project::setDragSnapMode(DragSnapMode mode)
-{
-    if (macroParameters->dragSnapMode == mode)
-        return;
-
-    macroParameters->dragSnapMode = mode;
-    modified = true;
-}
-
-void Project::setDoubleClickSnapMode(DoubleClickSnapMode mode)
-{
-    if (macroParameters->doubleClickSnapMode == mode)
-        return;
-
-    macroParameters->doubleClickSnapMode = mode;
-    modified = true;
-}
-
 bool Project::setMidiReference(MidiReference::State state)
 {
     if (!state.guide || state.guide->tracks.empty())
@@ -463,15 +584,6 @@ bool Project::setMidiReference(MidiReference::State state)
     current = std::move(state);
     modified = true;
     return true;
-}
-
-void Project::setTimelineDisplayMode(TimelineDisplayMode mode)
-{
-    if (macroParameters->timelineDisplayMode == mode)
-        return;
-
-    macroParameters->timelineDisplayMode = mode;
-    modified = true;
 }
 
 void Project::setTimelineBeatSignature(int numerator, int denominator)
@@ -495,25 +607,6 @@ void Project::setTimelineTempoBpm(double bpm)
         return;
 
     macroParameters->timelineTempoBpm = normalized;
-    modified = true;
-}
-
-void Project::setTimelineGridDivision(TimelineGridDivision division)
-{
-    const auto normalized = normalizeGridDivision(division);
-    if (macroParameters->timelineGridDivision == normalized)
-        return;
-
-    macroParameters->timelineGridDivision = normalized;
-    modified = true;
-}
-
-void Project::setTimelineSnap(bool enabled)
-{
-    if (macroParameters->timelineSnap == enabled)
-        return;
-
-    macroParameters->timelineSnap = enabled;
     modified = true;
 }
 

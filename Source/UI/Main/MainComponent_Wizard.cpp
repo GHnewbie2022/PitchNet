@@ -55,8 +55,7 @@ void MainComponent::showWelcome() {
   }
   welcomeOverlay->setRecentFiles(recentFiles, settingsManager ? settingsManager->getRecentOpened()
                                                               : std::map<juce::String, juce::Time>{});
-  welcomeOverlay->setUiScale(
-      juce::roundToInt(juce::Desktop::getInstance().getGlobalScaleFactor() * 100.0f));
+  welcomeOverlay->setUiScale(shownUiScalePercent());
   layOutStartScreen(*welcomeOverlay, welcomeOverlay->naturalCardSize());
   welcomeOverlay->setVisible(true);
   welcomeOverlay->toFront(true);

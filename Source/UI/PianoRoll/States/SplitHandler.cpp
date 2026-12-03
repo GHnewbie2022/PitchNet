@@ -19,10 +19,24 @@ bool SplitHandler::mouseDown(const juce::MouseEvent &e, float worldX,
 
   Note *note = owner_.findNoteForSplitAt(worldX, worldY);
   if (note) {
-    owner_.noteSplitter->splitNoteAtX(note, worldX);
+    const double frame = cutFrameAt(*note, worldX);
+    if (frame >= 0.0)
+      owner_.noteSplitter->splitNoteAtExactFrame(note, frame);
     return true;
   }
   return false;
+}
+
+double SplitHandler::cutFrameAt(const Note &note, float worldX) const {
+  const double pointer = static_cast<double>(worldX) / owner_.pixelsPerSecond *
+                         SAMPLE_RATE / HOP_SIZE;
+  if (!owner_.snapsWarpFrames())
+    return pointer;
+  const double snapped = owner_.snapWarpFrame(pointer);
+  if (snapped < note.getExactStartFrame() + 1.0 ||
+      snapped > note.getExactEndFrame() - 1.0)
+    return -1.0;
+  return snapped;
 }
 
 void SplitHandler::mouseMove(const juce::MouseEvent &e, float worldX,
@@ -42,13 +56,21 @@ void SplitHandler::mouseMove(const juce::MouseEvent &e, float worldX,
   Note *const nextMergeFirst = mergeNotes.first;
   Note *const nextMergeSecond = mergeNotes.second;
   float nextTop = 0.0f, nextBottom = 0.0f;
-  Note *const nextGuideNote =
+  Note *nextGuideNote =
       nextMergeFirst ? nullptr
                      : owner_.findNoteForSplitAt(worldX, worldY, &nextTop,
                                                  &nextBottom);
+  // The line is drawn where a click would cut: on the grid with Snap on.
+  const double cutFrame =
+      nextGuideNote ? cutFrameAt(*nextGuideNote, worldX) : -1.0;
+  if (cutFrame < 0.0)
+    nextGuideNote = nullptr;
   splitGuideTop = nextTop;
   splitGuideBottom = nextBottom;
-  const float nextGuideX = nextGuideNote ? worldX : -1.0f;
+  const float nextGuideX =
+      nextGuideNote ? static_cast<float>(cutFrame * HOP_SIZE / SAMPLE_RATE *
+                                         owner_.pixelsPerSecond)
+                    : -1.0f;
 
   const bool hoverChanged =
       nextMergeFirst != mergeFirstNote || nextMergeSecond != mergeSecondNote ||

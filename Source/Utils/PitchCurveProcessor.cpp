@@ -2,6 +2,7 @@
 #include "BasePitchCurve.h"
 #include "PitchToolOperations.h"
 #include "../Audio/NoteTiming.h"
+#include "NoteNeighbours.h"
 #include "FryDetector.h"
 #include "../Utils/Constants.h"
 #include <algorithm>
@@ -32,34 +33,11 @@ namespace
         return note.getActiveDeltaPitch();
     }
 
-    PitchToolOperations::AdjacentNoteContext buildAdjacentContext(
-        const std::vector<Note>& allNotes, const Note& targetNote)
+    // What a note's tools read of the notes either side (NoteNeighbours.h).
+    PitchToolOperations::AdjacentNoteContext adjacentContextOf(const Note* prevNote,
+                                                               const Note* nextNote)
     {
         PitchToolOperations::AdjacentNoteContext ctx;
-
-        const Note* prevNote = nullptr;
-        int prevNoteEndFrame = -1;
-        for (const auto& candidate : allNotes) {
-            if (&candidate == &targetNote || candidate.isRest())
-                continue;
-            const int candidateEnd = candidate.getEndFrame();
-            if (candidateEnd <= targetNote.getStartFrame() && candidateEnd > prevNoteEndFrame) {
-                prevNote = &candidate;
-                prevNoteEndFrame = candidateEnd;
-            }
-        }
-
-        const Note* nextNote = nullptr;
-        int nextNoteStartFrame = std::numeric_limits<int>::max();
-        for (const auto& candidate : allNotes) {
-            if (&candidate == &targetNote || candidate.isRest())
-                continue;
-            const int candidateStart = candidate.getStartFrame();
-            if (candidateStart >= targetNote.getEndFrame() && candidateStart < nextNoteStartFrame) {
-                nextNote = &candidate;
-                nextNoteStartFrame = candidateStart;
-            }
-        }
 
         if (prevNote) {
             const auto& prevDelta = sourceDeltaFor(*prevNote);
@@ -79,6 +57,13 @@ namespace
         return ctx;
     }
 
+    PitchToolOperations::AdjacentNoteContext buildAdjacentContext(
+        const std::vector<Note>& allNotes, const Note& targetNote)
+    {
+        return adjacentContextOf(noteneighbours::before(allNotes, targetNote),
+                                 noteneighbours::after(allNotes, targetNote));
+    }
+
     std::vector<BasePitchCurve::NoteSegment> collectNoteSegments(const Project& project)
     {
         const auto& notes = project.getNotes();
@@ -96,6 +81,8 @@ namespace
             BasePitchCurve::NoteSegment seg;
             seg.startFrame = note.getStartFrame();
             seg.endFrame = note.getEndFrame();
+            seg.startOffset = note.getStartOffset();
+            seg.endOffset = note.getEndOffset();
             // Base pitch already includes per-note offset
             seg.midiNote = note.getMidiNote() + note.getPitchOffset()
                          - note.getTiltMean();
@@ -541,6 +528,8 @@ namespace PitchCurveProcessor
         
         // Composite each note's deltaPitch curve (WITH transformations applied) into audioData.deltaPitch
         const auto& allNotes = project.getNotes();
+        // Every note's neighbours, from the notes put in order once.
+        const noteneighbours::Index neighbours(allNotes);
         for (const auto& note : allNotes)
         {
             if (note.isRest())
@@ -571,7 +560,7 @@ namespace PitchCurveProcessor
             const auto& sourceData = *sourceDataPtr;
             
             // Build adjacent note context
-            auto adjacentContext = buildAdjacentContext(allNotes, note);
+            auto adjacentContext = adjacentContextOf(neighbours.before(note), neighbours.after(note));
             
             // Apply all transformation parameters NON-DESTRUCTIVELY
             std::vector<float> transformedDelta = PitchToolOperations::applyAllTransformations(

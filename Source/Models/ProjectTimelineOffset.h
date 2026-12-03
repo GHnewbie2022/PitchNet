@@ -144,8 +144,14 @@ inline bool repadProjectToTimelineOffset(Project &project,
   {
     note.setStartFrame(shiftFrame(note.getStartFrame()));
     note.setEndFrame(shiftFrame(note.getEndFrame()));
+    // (moved along, the same edges: where between two frames they are stays)
+    const Note edges = note;
     note.setSrcStartFrame(shiftFrame(note.getSrcStartFrame()));
     note.setSrcEndFrame(shiftFrame(note.getSrcEndFrame()));
+    note.setSrcStartOffset(edges.getSrcStartOffset());
+    note.setSrcEndOffset(edges.getSrcEndOffset());
+    note.setStartOffset(edges.getStartOffset());
+    note.setEndOffset(edges.getEndOffset());
     note.setRenderedFrames(shiftFrame(note.getRenderedStartFrame()),
                            shiftFrame(note.getRenderedEndFrame()));
   }

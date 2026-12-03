@@ -94,13 +94,14 @@ constexpr std::array<TimelineBeatOption, 6> kTimelineBeatOptions {{
     { 12, 8, "12/8" }
 }};
 
-constexpr std::array<TimelineGridOption, 6> kTimelineGridOptions {{
+constexpr std::array<TimelineGridOption, 7> kTimelineGridOptions {{
     { TimelineGridDivision::Whole, "1/1" },
     { TimelineGridDivision::Half, "1/2" },
     { TimelineGridDivision::Quarter, "1/4" },
     { TimelineGridDivision::Eighth, "1/8" },
     { TimelineGridDivision::Sixteenth, "1/16" },
-    { TimelineGridDivision::ThirtySecond, "1/32" }
+    { TimelineGridDivision::ThirtySecond, "1/32" },
+    { TimelineGridDivision::SixtyFourth, "1/64" }
 }};
 
 int normalizeTimelineBeatDenominator(int denominator)
@@ -120,6 +121,14 @@ juce::String getTimelineBeatLabel(int numerator, int denominator)
     const int normalizedNumerator = juce::jlimit(1, 32, numerator);
     const int normalizedDenominator = normalizeTimelineBeatDenominator(denominator);
     return juce::String(normalizedNumerator) + "/" + juce::String(normalizedDenominator);
+}
+
+// An adaptive step as the grid button names it: 1/8, or 2 bars.
+juce::String adaptiveStepLabel(adaptiveGrid::Step step)
+{
+    if (step.bars > 0)
+        return TR("param.grid_bars_" + juce::String(step.bars));
+    return "1/" + juce::String(juce::roundToInt(4.0 / step.quarterNotes));
 }
 
 juce::String getTimelineGridLabel(TimelineGridDivision division)
@@ -495,7 +504,7 @@ ParameterPanel::ParameterPanel()
     };
 
     timelineBeatButton.setButtonText(getTimelineBeatLabel(timelineBeatNumerator, timelineBeatDenominator));
-    timelineGridButton.setButtonText(getTimelineGridLabel(timelineGridDivision));
+    timelineGridButton.setButtonText(gridButtonText());
     dragSnapModeButton.setButtonText(getDragSnapModeLabel(dragSnapMode));
     dragSnapModeButton.setEnabled(snapToSemitones);
 
@@ -680,7 +689,10 @@ void ParameterPanel::resized()
     bounds.removeFromTop(rowGap + 1);
     auto gridRow = bounds.removeFromTop(kControlRowHeight);
     timelineGridLabel.setBounds(gridRow.removeFromLeft(timeLabelWidth));
-    timelineGridButton.setBounds(gridRow.removeFromLeft(40).withSizeKeepingCentre(40, 22));
+    {
+        const int width = std::min(gridButtonWidth(), gridRow.getWidth());
+        timelineGridButton.setBounds(gridRow.removeFromLeft(width).withSizeKeepingCentre(width, 22));
+    }
 
     bounds.removeFromTop(rowGap + 1);
     auto tempoRow = bounds.removeFromTop(kControlRowHeight);
@@ -779,7 +791,8 @@ void ParameterPanel::resized()
         juce::jmin(brightnessLabelWidth, labelSpace)));
     brightnessSlider.setBounds(brightnessRow.reduced(0, 2));
 
-    if (uiScaleRowVisible)
+    // The interface size: the standalone's, or the plug-in's own (the user,
+    // 2026-12-03; until then the plug-in had no such row).
     {
         bounds.removeFromTop(rowGap);
         auto scaleRow = bounds.removeFromTop(kControlRowHeight);
@@ -813,7 +826,7 @@ int ParameterPanel::getPreferredHeight() const
 {
     return kPreferredPanelHeight +
            (renderDeviceRowVisible ? kSynthesisCardHeight + kCardGap : 0) +
-           (uiScaleRowVisible ? kRowGap + kControlRowHeight : 0);
+           kRowGap + kControlRowHeight;
 }
 
 void ParameterPanel::buttonClicked(juce::Button* button)
@@ -985,6 +998,7 @@ void ParameterPanel::refreshLocalisedText()
     timelineTempoLabel.setText(TR("param.tempo"), juce::dontSendNotification);
     timelineTempoSlider.setName(TR("param.tempo"));
     timelineGridLabel.setText(TR("param.grid"), juce::dontSendNotification);
+    timelineGridButton.setButtonText(gridButtonText());
 
     // Values whose text is itself a translated word.
     dragSnapModeButton.setButtonText(getDragSnapModeLabel(dragSnapMode));
@@ -992,7 +1006,7 @@ void ParameterPanel::refreshLocalisedText()
     doubleClickSnapLabel.setText(doubleClickSnapText, juce::dontSendNotification);
     doubleClickSnapBox.setTitle(doubleClickSnapText);
     doubleClickSnapBox.setButtonText(getDoubleClickSnapModeLabel(
-        project ? project->getDoubleClickSnapMode() : DoubleClickSnapMode::PitchCenter));
+        EditPreferences::current().doubleClickSnapMode));
     refreshRenderDeviceRow();
     if (!getLocalBounds().isEmpty())
         resized();
@@ -1181,17 +1195,6 @@ void ParameterPanel::setPluginMode(bool pluginMode)
     timelineBeatButton.setEnabled(!pluginMode);
     timelineTempoSlider.setEnabled(!pluginMode);
     timelineGridButton.setEnabled(true);
-
-    // The interface size is the standalone's: a plug-in window is the host's.
-    if (uiScaleRowVisible == pluginMode)
-    {
-        uiScaleRowVisible = !pluginMode;
-        uiScaleLabel.setVisible(uiScaleRowVisible);
-        uiScaleChoice.setVisible(uiScaleRowVisible);
-        resized();
-        if (onPreferredHeightChanged)
-            onPreferredHeightChanged();
-    }
 }
 
 void ParameterPanel::setUiScale(int percent)
@@ -1238,7 +1241,7 @@ void ParameterPanel::updateGlobalSliders()
     isUpdating = true;
     doubleClickSnapBox.setEnabled(project != nullptr);
     doubleClickSnapBox.setButtonText(getDoubleClickSnapModeLabel(
-        project ? project->getDoubleClickSnapMode() : DoubleClickSnapMode::PitchCenter));
+        EditPreferences::current().doubleClickSnapMode));
     lastNonChromaticMode = ScaleMode::Major;
 
     if (project != nullptr)
@@ -1269,14 +1272,16 @@ void ParameterPanel::updateGlobalSliders()
     {
         selectedScaleRootNote = 0;
         selectedScaleMode = ScaleMode::Chromatic;
-        snapToSemitones = false;
-        dragSnapMode = DragSnapMode::Chromatic;
         pitchReferenceHz = 440;
-        timelineDisplayMode = TimelineDisplayMode::Beats;
         timelineBeatNumerator = 4;
         timelineBeatDenominator = 4;
         timelineTempoBpm = 120.0;
-        timelineGridDivision = TimelineGridDivision::Quarter;
+        // The user's for every project, with none open too (EditPreferences).
+        const auto preferences = EditPreferences::current();
+        snapToSemitones = preferences.snapToSemitones;
+        dragSnapMode = preferences.dragSnapMode;
+        timelineDisplayMode = preferences.displayMode;
+        timelineGridDivision = preferences.grid;
     }
 
     referenceSlider.setValue(pitchReferenceHz, juce::dontSendNotification);
@@ -1286,11 +1291,13 @@ void ParameterPanel::updateGlobalSliders()
     timelineBeatButton.setButtonText(
         getTimelineBeatLabel(timelineBeatNumerator, timelineBeatDenominator));
     timelineTempoSlider.setValue(timelineTempoBpm, juce::dontSendNotification);
-    timelineGridButton.setButtonText(getTimelineGridLabel(timelineGridDivision));
+    timelineGridButton.setButtonText(gridButtonText());
 
     refreshModeToggles();
     refreshTimelineModeToggles();
     isUpdating = false;
+    if (!getLocalBounds().isEmpty())
+        resized(); // the grid button's width follows the project's grid
 }
 
 void ParameterPanel::refreshModeToggles()
@@ -1461,8 +1468,8 @@ void ParameterPanel::setSnapToSemitonesInternal(bool enabled, bool notify)
     snapToSemitonesToggle.setToggleState(enabled, juce::dontSendNotification);
     dragSnapModeButton.setEnabled(enabled);
 
-    if (project != nullptr && changed)
-        project->setSnapToSemitones(enabled);
+    if (changed)
+        EditPreferences::setSnapToSemitones(enabled); // the user's, every project
 
     if (notify && changed && onSnapToSemitonesChanged)
         onSnapToSemitonesChanged(enabled);
@@ -1474,8 +1481,8 @@ void ParameterPanel::setDragSnapModeInternal(DragSnapMode mode, bool notify)
     dragSnapMode = mode;
     dragSnapModeButton.setButtonText(getDragSnapModeLabel(mode));
 
-    if (project != nullptr && changed)
-        project->setDragSnapMode(mode);
+    if (changed)
+        EditPreferences::setDragSnapMode(mode);
 
     if (notify && changed && onDragSnapModeChanged)
         onDragSnapModeChanged(mode);
@@ -1504,8 +1511,8 @@ void ParameterPanel::setTimelineDisplayModeInternal(TimelineDisplayMode mode, bo
     timelineDisplayMode = mode;
     refreshTimelineModeToggles();
 
-    if (project != nullptr && changed)
-        project->setTimelineDisplayMode(mode);
+    if (changed)
+        EditPreferences::setDisplayMode(mode);
 
     if (notify && changed && onTimelineDisplayModeChanged)
         onTimelineDisplayModeChanged(mode);
@@ -1553,13 +1560,47 @@ void ParameterPanel::setTimelineGridDivisionInternal(TimelineGridDivision divisi
         return;
 
     timelineGridDivision = division;
-    timelineGridButton.setButtonText(getTimelineGridLabel(division));
+    timelineGridButton.setButtonText(gridButtonText());
 
-    if (project != nullptr && changed)
-        project->setTimelineGridDivision(division);
+    if (changed)
+        EditPreferences::setGrid(division);
 
     if (notify && changed && onTimelineGridDivisionChanged)
         onTimelineGridDivisionChanged(division);
+    if (changed)
+        resized(); // the button's width follows its text
+}
+
+juce::String ParameterPanel::gridButtonText() const
+{
+    if (timelineGridDivision == TimelineGridDivision::Adaptive)
+        return TR("param.grid_adaptive_now").replace("{value}", adaptiveStepLabel(adaptiveStep));
+    return getTimelineGridLabel(timelineGridDivision);
+}
+
+int ParameterPanel::gridButtonWidth() const
+{
+    // As wide as the widest text the adaptive grid can show, so the button
+    // keeps its size while zooming; 40 points for 1/4 and the like.
+    if (timelineGridDivision != TimelineGridDivision::Adaptive)
+        return 40;
+    const auto font = AppFont::getFont(13.0f); // CompactSelectionButton's
+    int widest = 0;
+    for (const auto step : {adaptiveGrid::Step{0, 0.0625}, adaptiveGrid::Step{0, 0.125},
+                            adaptiveGrid::Step{0, 0.25},
+                            adaptiveGrid::Step{1, 4.0}, adaptiveGrid::Step{2, 8.0},
+                            adaptiveGrid::Step{4, 16.0}})
+        widest = std::max(widest, juce::GlyphArrangement::getStringWidthInt(
+            font, TR("param.grid_adaptive_now").replace("{value}", adaptiveStepLabel(step))));
+    return std::max(40, widest + 16);
+}
+
+void ParameterPanel::setAdaptiveGridStep(adaptiveGrid::Step step)
+{
+    if (adaptiveStep == step)
+        return;
+    adaptiveStep = step;
+    timelineGridButton.setButtonText(gridButtonText());
 }
 
 void ParameterPanel::showDragSnapModeMenu()
@@ -1692,6 +1733,12 @@ void ParameterPanel::showTimelineGridMenu()
                                option.label, timelineGridDivision == option.division),
                            nullptr, option.label);
     }
+    // Adapt to Zoom, as Cubase's: finer the more the view is zoomed in.
+    const auto adaptive = TR("param.grid_adaptive");
+    menu.addCustomItem(menuBaseId + static_cast<int>(kTimelineGridOptions.size()),
+                       std::make_unique<HoverMenuItemComponent>(
+                           adaptive, timelineGridDivision == TimelineGridDivision::Adaptive),
+                       nullptr, adaptive);
 
     auto options = juce::PopupMenu::Options()
         .withTargetComponent(&timelineGridButton)
@@ -1710,6 +1757,11 @@ void ParameterPanel::showTimelineGridMenu()
                            {
                                safeThis->setTimelineGridDivisionInternal(
                                    kTimelineGridOptions[static_cast<size_t>(idx)].division, true);
+                           }
+                           else if (idx == static_cast<int>(kTimelineGridOptions.size()))
+                           {
+                               safeThis->setTimelineGridDivisionInternal(
+                                   TimelineGridDivision::Adaptive, true);
                            }
                        });
 }

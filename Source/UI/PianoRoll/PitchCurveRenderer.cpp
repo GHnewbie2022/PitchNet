@@ -1,4 +1,5 @@
 #include "PitchCurveRenderer.h"
+#include "PaintCulling.h"
 #include "PitchEditor.h"
 #include "States/SelectHandler.h"
 #include "../../Audio/BreathSibilanceAnalysis.h"
@@ -81,7 +82,8 @@ void PitchCurveRenderer::updateBasePitchCacheIfNeeded()
         if (!note.isRest())
         {
           noteSegments.push_back(
-              {note.getStartFrame(), note.getEndFrame(), note.getMidiNote()});
+              {note.getStartFrame(), note.getEndFrame(), note.getMidiNote(),
+               note.getStartOffset(), note.getEndOffset()});
         }
       }
 
@@ -187,8 +189,16 @@ void PitchCurveRenderer::draw(juce::Graphics &g, const Params &params)
       hasPreviousPoint = false;
     };
 
-    bool hasPreviousNote = false;
-    float previousVisualEndFrame = -1.0f;
+    const Note *previousNote = nullptr;
+    // Two notes touch where one's right edge is the other's left one - where
+    // the edges are, between two frames or not (a right edge dragged a
+    // quarter of a frame back no longer touches the next note).
+    const auto touching = [](const Note &left, const Note &right)
+    {
+      if (left.hasTimingPreview() || right.hasTimingPreview())
+        return std::abs(right.getShownStartFrame() - left.getShownEndFrame()) < 0.001f;
+      return std::abs(right.getExactStartFrame() - left.getExactEndFrame()) < 0.001;
+    };
 
     // Only build path geometry for notes that can touch the viewport. Without
     // this, every repaint (drag, zoom, scroll) walked and stroked the pitch
@@ -196,14 +206,28 @@ void PitchCurveRenderer::draw(juce::Graphics &g, const Params &params)
     // especially costly with the Direct2D renderer (geometry is rebuilt and
     // tessellated per frame). Path coordinates are in world space, so the
     // visible range is [scrollX, scrollX + componentWidth].
+    // Within that, only what can reach the area being repainted - a strip a
+    // few points wide as the playhead moves (PaintCulling.h); 32 points past
+    // it on each side, further than a join of the 2-point line reaches. Not
+    // while a drawn line has dashed stretches: a dash starts where its run
+    // does, and cutting a run short would shift its dashes in the strip.
+    const bool cullToClip = paintculling::enabled() &&
+                            params.dashNoiseFirstFrame > params.dashNoiseLastFrame;
+    const auto reachable = paintculling::reachableSpan(g, 32.0f);
+    const double viewLeft =
+        cullToClip ? std::max(scrollX, static_cast<double>(reachable.first)) : scrollX;
+    const double viewRight =
+        cullToClip ? std::min(scrollX + params.componentWidth,
+                              static_cast<double>(reachable.second))
+                   : scrollX + params.componentWidth;
     constexpr float cullPaddingPx = 16.0f;
-    const float cullLeft = static_cast<float>(scrollX) - cullPaddingPx;
-    const float cullRight = static_cast<float>(scrollX) +
-                            static_cast<float>(params.componentWidth) +
-                            cullPaddingPx;
+    const float cullLeft = static_cast<float>(viewLeft) - cullPaddingPx;
+    const float cullRight = static_cast<float>(viewRight) + cullPaddingPx;
 
-    for (const auto &note : project->getNotes())
+    const auto &notes = project->getNotes();
+    for (size_t noteIndex = 0; noteIndex < notes.size(); ++noteIndex)
     {
+      const auto &note = notes[noteIndex];
       if (note.isRest())
         continue;
 
@@ -221,7 +245,7 @@ void PitchCurveRenderer::draw(juce::Graphics &g, const Params &params)
           // Break the polyline here so the next visible note does not join
           // across the skipped (off-screen) span.
           breakCurve();
-          hasPreviousNote = false;
+          previousNote = nullptr;
           continue;
         }
       }
@@ -235,8 +259,12 @@ void PitchCurveRenderer::draw(juce::Graphics &g, const Params &params)
       // chunks only fed the model, and a note stretched across the silence
       // between two of them touches the next one.
       const bool continuesPreviousPath =
-          hasPreviousNote &&
-          std::abs(visualStartFrame - previousVisualEndFrame) < 0.001f;
+          previousNote != nullptr && touching(*previousNote, note);
+      const Note *nextNote = nullptr;
+      for (size_t next = noteIndex + 1; next < notes.size() && nextNote == nullptr; ++next)
+        if (!notes[next].isRest())
+          nextNote = &notes[next];
+      const bool continuesIntoNext = nextNote != nullptr && touching(note, *nextNote);
 
       if (!continuesPreviousPath)
         breakCurve();
@@ -276,83 +304,191 @@ void PitchCurveRenderer::draw(juce::Graphics &g, const Params &params)
       int lastVisible = endFrame;
       if (visualEndFrame > visualStartFrame)
       {
-        const double left = scrollX / pixelsPerSecond * audioData.sampleRate / HOP_SIZE;
-        const double right = (scrollX + params.componentWidth) / pixelsPerSecond
-                             * audioData.sampleRate / HOP_SIZE;
+        const double left = viewLeft / pixelsPerSecond * audioData.sampleRate / HOP_SIZE;
+        const double right = viewRight / pixelsPerSecond * audioData.sampleRate / HOP_SIZE;
         firstVisible = std::max(startFrame, static_cast<int>(
             std::floor(committedFrameOf(left))) - 1);
         lastVisible = std::min(endFrame, static_cast<int>(
             std::ceil(committedFrameOf(right))) + 1);
       }
-      for (int i = firstVisible; i < lastVisible; ++i)
+      // The pitch drawn at a frame of the note; 0 where there is none.
+      const auto midiAt = [&](int i)
       {
-        float finalMidi = 0.0f;
         if (params.midiCurveOverride &&
             i < static_cast<int>(params.midiCurveOverride->size()))
-        {
-          finalMidi = (*params.midiCurveOverride)[static_cast<size_t>(i)] +
-                      globalOffset;
-        }
-        else
-        {
-          const float baseMidi =
-              (i < static_cast<int>(audioData.basePitch.size()))
-                  ? audioData.basePitch[static_cast<size_t>(i)]
-                  : ((i < static_cast<int>(audioData.f0.size()) &&
-                      audioData.f0[static_cast<size_t>(i)] > 0.0f)
-                         ? freqToMidi(audioData.f0[static_cast<size_t>(i)])
-                         : 0.0f);
-          const float deltaMidi =
-              (i < static_cast<int>(audioData.deltaPitch.size()))
-                  ? audioData.deltaPitch[static_cast<size_t>(i)]
-                  : 0.0f;
-          finalMidi = baseMidi + deltaMidi + globalOffset + macroOffset(note, i, true);
-        }
-
-        const bool noise = breathsibilance::isNoise(
+          return (*params.midiCurveOverride)[static_cast<size_t>(i)] + globalOffset;
+        const float baseMidi =
+            (i < static_cast<int>(audioData.basePitch.size()))
+                ? audioData.basePitch[static_cast<size_t>(i)]
+                : ((i < static_cast<int>(audioData.f0.size()) &&
+                    audioData.f0[static_cast<size_t>(i)] > 0.0f)
+                       ? freqToMidi(audioData.f0[static_cast<size_t>(i)])
+                       : 0.0f);
+        const float deltaMidi =
+            (i < static_cast<int>(audioData.deltaPitch.size()))
+                ? audioData.deltaPitch[static_cast<size_t>(i)]
+                : 0.0f;
+        return baseMidi + deltaMidi + globalOffset + macroOffset(note, i, true);
+      };
+      const auto noiseAt = [&](int i)
+      {
+        return breathsibilance::isNoise(
             breathsibilance::labelAtNoteFrame(audioData, committed, i));
-        const bool dashed = noise && i >= params.dashNoiseFirstFrame &&
-                            i <= params.dashNoiseLastFrame;
-        if (finalMidi > 0.0f && (!noise || dashed))
+      };
+      const auto dashedAt = [&](int i)
+      {
+        return noiseAt(i) && i >= params.dashNoiseFirstFrame &&
+               i <= params.dashNoiseLastFrame;
+      };
+      // Whether the note has a point of the line at that frame.
+      const auto drawnAt = [&](int i)
+      {
+        return i >= startFrame && i < endFrame && midiAt(i) > 0.0f &&
+               (!noiseAt(i) || dashedAt(i));
+      };
+      // One frame past an end of the note, where the note has no pitch of
+      // its own: the recording goes on as it does, from where the note's
+      // line is at that end (an unedited note's line is the recording, so
+      // this is the point the line gets when the edge is dragged over that
+      // frame). Level where the recording has no pitch there, or jumps.
+      // The recording's own pitch (denseF0, by recorded frame), not the
+      // pitch being played (f0): past a note that is what the notes and the
+      // gaps around it were made to play.
+      const auto midiBeyond = [&](int outside, int edge, float edgeMidi)
+      {
+        const auto &recording =
+            audioData.denseF0.empty() ? audioData.f0 : audioData.denseF0;
+        const auto recorded = [&](int f)
         {
-          const float x = framesToSeconds(visualFrameOf(i)) * pixelsPerSecond;
-          const float y = coordMapper->midiToY(finalMidi) +
-                          pixelsPerSemitone * 0.5f;
-          const juce::Point<float> point(x, y);
-          if (dashed || (hasPreviousPoint && previousWasDashed))
+          return f >= 0 && f < static_cast<int>(recording.size()) &&
+                         recording[static_cast<size_t>(f)] > 0.0f
+                     ? freqToMidi(recording[static_cast<size_t>(f)])
+                     : 0.0f;
+        };
+        // The recorded frame the note's nearest frame plays, and on from it.
+        const int inside = std::clamp(edge, startFrame, std::max(startFrame, endFrame - 1));
+        const int source = static_cast<int>(std::lround(
+            committed.sourceAt(static_cast<double>(inside) + 0.5) - 0.5));
+        const float there = recorded(source + outside - inside);
+        const float here = recorded(source + edge - inside);
+        if (!(there > 0.0f) || !(here > 0.0f) || std::abs(there - here) > 1.0f)
+          return edgeMidi;
+        return edgeMidi + there - here;
+      };
+      // Where between two frames each edge is (Note::getStartOffset). The
+      // body is drawn there, and so is the line (2026-12-04, the user: the
+      // body moved smoothly with a dragged edge, "音符裡面的白線卻還是不連續
+      // 整數的感覺"): it runs from the note's left edge to its right one, on
+      // the way between the two frames either side of each.
+      // To the right edge: the line used to end at the note's last frame, a
+      // frame short of that edge, which only the join to a touching note
+      // hid (the user, 2026-12-04: with the edge dragged off the next note
+      // "白線就會突然斷開且少一段", then "與右側邊界固定一個空間值").
+      // An edge two notes share is drawn through as it always was, frame to
+      // frame: the pitch there is what the two play, and the line has it.
+      const float startOffset = previewing ? 0.0f : note.getStartOffset();
+      const float endOffset = previewing ? 0.0f : note.getEndOffset();
+      const bool startsAtEdge = endFrame - startFrame >= 2 && !continuesPreviousPath;
+      const bool endsAtEdge = !continuesIntoNext && endFrame == note.getEndFrame();
+
+      const auto addPoint = [&](float frameX, float midi, bool dashed)
+      {
+        const float x = framesToSeconds(frameX) * pixelsPerSecond;
+        const float y = coordMapper->midiToY(midi) + pixelsPerSemitone * 0.5f;
+        const juce::Point<float> point(x, y);
+        if (dashed || (hasPreviousPoint && previousWasDashed))
+        {
+          // Any segment touching a dashed frame is dashed, so the solid and
+          // dashed runs meet without a gap.
+          if (!dashedStarted)
           {
-            // Any segment touching a dashed frame is dashed, so the solid and
-            // dashed runs meet without a gap.
-            if (!dashedStarted)
-            {
-              dashedRun.startNewSubPath(hasPreviousPoint ? previousPoint
-                                                         : point);
-              dashedStarted = true;
-            }
-            dashedRun.lineTo(point);
-            if (dashed)
-            {
-              strokeCurrentPath();
-            }
-            else
-            {
-              strokeDashedRun();
-              path.startNewSubPath(point);
-              pathStarted = true;
-            }
+            dashedRun.startNewSubPath(hasPreviousPoint ? previousPoint
+                                                       : point);
+            dashedStarted = true;
           }
-          else if (!pathStarted)
+          dashedRun.lineTo(point);
+          if (dashed)
           {
-            path.startNewSubPath(point);
-            pathStarted = true;
+            strokeCurrentPath();
           }
           else
           {
-            path.lineTo(point);
+            strokeDashedRun();
+            path.startNewSubPath(point);
+            pathStarted = true;
           }
-          previousPoint = point;
-          previousWasDashed = dashed;
-          hasPreviousPoint = true;
+        }
+        else if (!pathStarted)
+        {
+          path.startNewSubPath(point);
+          pathStarted = true;
+        }
+        else
+        {
+          path.lineTo(point);
+        }
+        previousPoint = point;
+        previousWasDashed = dashed;
+        hasPreviousPoint = true;
+      };
+
+      for (int i = firstVisible; i < lastVisible; ++i)
+      {
+        const float finalMidi = midiAt(i);
+        const bool noise = noiseAt(i);
+        const bool dashed = dashedAt(i);
+        if (finalMidi > 0.0f && (!noise || dashed))
+        {
+          float frameX = visualFrameOf(i);
+          float midi = finalMidi;
+          if (startsAtEdge && i == startFrame && startOffset != 0.0f)
+          {
+            if (startOffset > 0.0f)
+            {
+              // The edge is past this frame: the line starts at the edge.
+              if (drawnAt(i + 1))
+              {
+                frameX += startOffset;
+                midi += (midiAt(i + 1) - finalMidi) * startOffset;
+              }
+            }
+            else
+            {
+              // ...before it: the line comes in from the edge.
+              addPoint(frameX + startOffset,
+                       finalMidi + (midiBeyond(i - 1, i, finalMidi) - finalMidi) *
+                                       -startOffset,
+                       dashed);
+            }
+          }
+          addPoint(frameX, midi, dashed);
+          if (endsAtEdge && i == endFrame - 1)
+          {
+            // On to the right edge: half a frame to a frame and a half past
+            // the last frame, the way the recording goes there.
+            const float lastX = visualFrameOf(i);
+            const float next = midiBeyond(i + 1, i, finalMidi);
+            if (previewing)
+            {
+              if (visualEndFrame > lastX)
+                addPoint(visualEndFrame, next, dashed);
+            }
+            else
+            {
+              const float reach = 1.0f + endOffset;
+              if (reach <= 1.0f)
+              {
+                addPoint(lastX + reach, finalMidi + (next - finalMidi) * reach, dashed);
+              }
+              else
+              {
+                addPoint(lastX + 1.0f, next, dashed);
+                addPoint(lastX + reach,
+                         next + (midiBeyond(i + 2, i + 1, next) - next) * (reach - 1.0f),
+                         dashed);
+              }
+            }
+          }
         }
         else
         {
@@ -360,8 +496,7 @@ void PitchCurveRenderer::draw(juce::Graphics &g, const Params &params)
         }
       }
 
-      hasPreviousNote = true;
-      previousVisualEndFrame = visualEndFrame;
+      previousNote = &note;
     }
 
     strokeCurrentPath();

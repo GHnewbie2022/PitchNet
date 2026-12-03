@@ -137,6 +137,10 @@ std::shared_ptr<Project> makeRegionWindowProject(const Project &source,
     copy.setEndFrame(copy.getEndFrame() - firstFrame);
     copy.setSrcStartFrame(copy.getSrcStartFrame() - firstFrame);
     copy.setSrcEndFrame(copy.getSrcEndFrame() - firstFrame);
+    copy.setSrcStartOffset(note.getSrcStartOffset()); // moved along: the same edges
+    copy.setSrcEndOffset(note.getSrcEndOffset());
+    copy.setStartOffset(note.getStartOffset());
+    copy.setEndOffset(note.getEndOffset());
     copy.setSelected(note.isSelected()); // Track selection spans all projects
     notes.push_back(std::move(copy));
   }
@@ -249,6 +253,22 @@ PitchNetAudioProcessorEditor::PitchNetAudioProcessorEditor(
 #endif
 
   setupCallbacks();
+
+  // The interface size chosen for the plug-in (MainComponent has just read
+  // it from config.json); another window's change is taken after the click
+  // that made it has finished.
+  uiScalePercent = pluginuiscale::current();
+  uiScaleWatch = std::make_unique<pluginuiscale::Subscription>(
+      [safeThis = juce::Component::SafePointer<PitchNetAudioProcessorEditor>(this)]
+      {
+        juce::MessageManager::callAsync([safeThis]
+        {
+          if (safeThis == nullptr)
+            return;
+          safeThis->uiScalePercent = pluginuiscale::current();
+          safeThis->resized();
+        });
+      });
 
   // The editor's own last size; never a project's remembered window (a
   // track file saved by the standalone remembers the standalone's): the
@@ -1639,7 +1659,8 @@ void PitchNetAudioProcessorEditor::paint(juce::Graphics &) {
 
 void PitchNetAudioProcessorEditor::resized() {
   audioProcessor.setLastEditorSize(getWidth(), getHeight());
-  mainView->getComponent()->setBounds(getLocalBounds());
+  // The window stays the host's size; the view inside at the chosen size.
+  pluginuiscale::fit(*mainView->getComponent(), getLocalBounds(), uiScalePercent);
   requestMainViewKeyboardFocusAsync();
 }
 

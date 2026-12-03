@@ -1,5 +1,7 @@
 #include "../Source/UI/PianoRollComponent.h"
 #include "../Source/UI/PianoRoll/NoteSplitter.h"
+#include "../Source/UI/PianoRoll/States/SelectHandler.h"
+#include "../Source/Models/ProjectSerializer.h"
 #include "../Source/Audio/NoteTiming.h"
 #include "../Source/Audio/WarpLayer.h"
 #include "../Source/Undo/PitchUndoManager.h"
@@ -705,6 +707,988 @@ static void editedNoteShortenedNextToLowNoteFollowsRecording() {
   CHECK(worstMisfit(proj) < 0.001f);
 }
 
+// 2026-12-03 (the user, dragging a note's edge far in, Snap off: "怎麼拖都是
+// 這五格，無法到達這五張照片之間的任意位置"): an edge was a whole frame of
+// the analysis, 11.6 ms. It goes where the pointer is now - the frame
+// nearest and how far past it (Note::getSrcStartOffset) - and no further
+// than the next note's edge, wherever between two frames that one is.
+static void anEdgeGoesBetweenTwoFrames(PianoRollComponent& roll) {
+  const float h = roll.getPixelsPerSemitone();
+  const float header = PianoRollComponent::headerHeight;
+  const float was = roll.getPixelsPerSecond();
+  const float pps = 2000.0f; // a frame is 23 points
+  const auto build = [](Project& p) {
+    auto& audio = p.getAudioData();
+    audio.sampleRate = SAMPLE_RATE;
+    audio.melSpectrogram.resize(140);
+    audio.denseF0.assign(140, midiToFreq(60.0f));
+    for (int i = 60; i < 95; ++i)
+      audio.denseF0[static_cast<size_t>(i)] = midiToFreq(64.0f);
+    for (int i = 95; i < 140; ++i)
+      audio.denseF0[static_cast<size_t>(i)] = midiToFreq(62.0f);
+    audio.f0 = audio.denseF0;
+    audio.voicedMask.assign(140, true);
+    p.addNote(Note(30, 60, 60.0f));
+    p.addNote(Note(60, 90, 64.0f));
+    p.addNote(Note(100, 130, 62.0f));
+    // As a loaded project's notes are (buildWarpedTrio).
+    PitchCurveProcessor::rebuildBaseFromNotes(p);
+    initWarpedOriginalDelta(p);
+    for (auto& n : p.getNotes())
+      n.setF0Values({audio.denseF0.begin() + n.getSrcStartFrame(),
+                     audio.denseF0.begin() + n.getSrcEndFrame()});
+    PitchCurveProcessor::rebuildBaseFromNotes(p);
+    initWarpedOriginalDelta(p);
+    for (auto& n : p.getNotes())
+      n.setAnalysisSpans({{n.getSrcStartFrame(), n.getSrcEndFrame(),
+                           n.getOriginalMidiNote(), n.getOriginalDeltaPitch()}});
+    PitchCurveProcessor::rebuildBaseFromNotes(p);
+    PitchCurveProcessor::refitUntouchedCurves(p, 0, 140);
+  };
+  Project p;
+  build(p);
+  const auto sung = p.getAudioData().f0;
+  PitchUndoManager history;
+  roll.setUndoManager(&history);
+  roll.setEditMode(EditMode::Select);
+  roll.setTrackViewMode(false);
+  roll.setProject(&p);
+  const auto size = roll.getLocalBounds();
+  roll.setSize(1800, 400); // the first two notes' edges in view
+  roll.setPixelsPerSecond(pps);
+  roll.setScrollX(0);
+  roll.setScrollY((MAX_MIDI_NOTE - 66.0f) * h);
+  const double scrollX = roll.getScrollX();
+  // The pointer is on whole points (the roll reads it so): the point
+  // nearest a frame, and the place in frames that point is.
+  const double pointsAFrame = static_cast<double>(HOP_SIZE) / SAMPLE_RATE * pps;
+  const auto xAt = [&](double frame) {
+    return static_cast<float>(std::round(PianoRollComponent::pianoKeysWidth +
+                                         frame * pointsAFrame - scrollX));
+  };
+  const auto snap = [&](double frame) {
+    return (xAt(frame) - PianoRollComponent::pianoKeysWidth + scrollX) / pointsAFrame;
+  };
+  const auto yOf = [&](float midi) {
+    return header + (MAX_MIDI_NOTE - midi + 0.5f) * h - static_cast<float>(roll.getScrollY());
+  };
+  const auto note = [&](int index) -> Note& { return p.getNotes()[static_cast<size_t>(index)]; };
+  const auto closeTo = [](double a, double b) { return std::abs(a - b) < 0.002; };
+  // Unedited notes go on singing the recording, wherever the edges are.
+  const auto singsTheRecording = [&] {
+    float worst = 0.0f;
+    for (const auto& n : p.getNotes())
+      if (!n.isRest())
+        worst = std::max(worst, maxF0ErrorSemitones(p, sung, n.getStartFrame(), n.getEndFrame()));
+    if (worst >= 0.02f)
+      std::cerr << "an edge between two frames: " << worst << " st from the recording\n";
+    return worst < 0.02f;
+  };
+  const float rowA = yOf(60.0f), rowB = yOf(64.0f);
+
+  // The first note's right edge, 2.37 frames in: between two frames, while
+  // dragged and let go.
+  roll.mouseMove(event(roll, {xAt(60.0) - 1.0f, rowA}, 0));
+  roll.mouseDown(event(roll, {xAt(60.0) - 1.0f, rowA}));
+  roll.mouseDrag(event(roll, {xAt(57.63), rowA}));
+  CHECK(note(0).getEndFrame() == 58 && closeTo(note(0).getShownEndFrame(), snap(57.63)));
+  roll.mouseUp(event(roll, {xAt(57.63), rowA}, 0));
+  CHECK(note(0).getEndFrame() == 58 && note(0).getSrcEndFrame() == 58);
+  CHECK(closeTo(note(0).getSrcEndOffset(), snap(57.63) - 58.0) &&
+        closeTo(note(0).getEndOffset(), snap(57.63) - 58.0));
+  CHECK(note(0).getSrcEndOffset() < -0.3f);
+  CHECK(closeTo(note(0).getShownEndFrame(), snap(57.63)));
+  CHECK(note(0).getStartFrame() == 30 && note(0).getSrcStartOffset() == 0.0f);
+  CHECK(note(1).getStartFrame() == 60 && note(1).getStartOffset() == 0.0f);
+  CHECK(singsTheRecording());
+  history.undo();
+  CHECK(note(0).getEndFrame() == 60 && note(0).getSrcEndOffset() == 0.0f &&
+        note(0).getEndOffset() == 0.0f);
+  history.redo();
+  CHECK(note(0).getEndFrame() == 58 && closeTo(note(0).getShownEndFrame(), snap(57.63)));
+
+  // It is taken hold of where it is shown (2 points outside it there: 6.6
+  // points inside the whole frame, past what counts as on an edge), and
+  // follows the pointer every bit of the way.
+  roll.mouseMove(event(roll, {xAt(57.63) + 2.0f, rowA}, 0));
+  roll.mouseDown(event(roll, {xAt(57.63) + 2.0f, rowA}));
+  for (const double to : {57.9, 58.2, 58.49, 58.51, 59.0, 59.3}) {
+    roll.mouseDrag(event(roll, {xAt(to), rowA}));
+    CHECK(closeTo(note(0).getShownEndFrame(), snap(to)));
+    CHECK(note(0).getEndFrame() == static_cast<int>(std::lround(snap(to))));
+  }
+  roll.mouseUp(event(roll, {xAt(59.3), rowA}, 0));
+  CHECK(note(0).getEndFrame() == 59 && closeTo(note(0).getShownEndFrame(), snap(59.3)));
+  CHECK(singsTheRecording());
+
+  // The next note's left edge comes up to it and no further.
+  roll.mouseMove(event(roll, {xAt(60.0) + 1.0f, rowB}, 0));
+  roll.mouseDown(event(roll, {xAt(60.0) + 1.0f, rowB}));
+  roll.mouseDrag(event(roll, {xAt(55.0), rowB}));
+  roll.mouseUp(event(roll, {xAt(55.0), rowB}, 0));
+  CHECK(note(1).getStartFrame() == 59 && closeTo(note(1).getShownStartFrame(), snap(59.3)));
+  CHECK(note(1).getShownStartFrame() >= note(0).getShownEndFrame());
+  CHECK(closeTo(note(0).getShownEndFrame(), snap(59.3)));
+  // ...nor the first's right edge past the second's left: taken back a
+  // frame, then - let go and taken again - a little on within the same
+  // frame (the edge is elsewhere, though on no other frame), then out.
+  roll.mouseMove(event(roll, {xAt(59.3) - 1.0f, rowA}, 0));
+  roll.mouseDown(event(roll, {xAt(59.3) - 1.0f, rowA}));
+  roll.mouseDrag(event(roll, {xAt(58.2), rowA}));
+  roll.mouseUp(event(roll, {xAt(58.2), rowA}, 0));
+  CHECK(note(0).getEndFrame() == 58 && closeTo(note(0).getShownEndFrame(), snap(58.2)));
+  roll.mouseMove(event(roll, {xAt(58.2) - 1.0f, rowA}, 0));
+  roll.mouseDown(event(roll, {xAt(58.2) - 1.0f, rowA}));
+  roll.mouseDrag(event(roll, {xAt(58.4), rowA}));
+  roll.mouseUp(event(roll, {xAt(58.4), rowA}, 0));
+  CHECK(note(0).getEndFrame() == 58 && closeTo(note(0).getShownEndFrame(), snap(58.4)));
+  CHECK(snap(58.4) - snap(58.2) > 0.1);
+  roll.mouseMove(event(roll, {xAt(58.4) - 1.0f, rowA}, 0));
+  roll.mouseDown(event(roll, {xAt(58.4) - 1.0f, rowA}));
+  roll.mouseDrag(event(roll, {xAt(70.0), rowA}));
+  roll.mouseUp(event(roll, {xAt(70.0), rowA}, 0));
+  CHECK(note(0).getEndFrame() == 59 && closeTo(note(0).getShownEndFrame(), snap(59.3)));
+  CHECK(note(0).getShownEndFrame() <= note(1).getShownStartFrame());
+  CHECK(singsTheRecording());
+
+  // Where the base pitch passes from the first note to the second is where
+  // the edges are: not where it would with both on frame 59.
+  {
+    const auto base = p.getAudioData().basePitch;
+    Project whole;
+    build(whole);
+    whole.getNotes()[0].setSrcEndFrame(59);
+    whole.getNotes()[0].setEndFrame(59);
+    whole.getNotes()[1].setSrcStartFrame(59);
+    whole.getNotes()[1].setStartFrame(59);
+    PitchCurveProcessor::rebuildBaseFromNotes(whole);
+    const auto& onFrames = whole.getAudioData().basePitch;
+    float apart = 0.0f;
+    bool later = true;
+    for (size_t i = 50; i < 70; ++i) {
+      apart = std::max(apart, std::abs(base[i] - onFrames[i]));
+      later = later && base[i] <= onFrames[i] + 1.0e-4f; // 60 a little longer, then 64
+    }
+    CHECK(apart > 0.02f && later);
+  }
+
+  // A frame of the note is left: its left edge stops a frame short of the
+  // right one.
+  roll.mouseMove(event(roll, {xAt(59.3) + 1.0f, rowB}, 0));
+  roll.mouseDown(event(roll, {xAt(59.3) + 1.0f, rowB}));
+  roll.mouseDrag(event(roll, {xAt(97.0), rowB}));
+  CHECK(note(1).getStartFrame() == 89 && closeTo(note(1).getShownStartFrame(), 89.0));
+  roll.mouseDrag(event(roll, {xAt(59.3), rowB}));
+  roll.mouseUp(event(roll, {xAt(59.3), rowB}, 0));
+  CHECK(note(1).getStartFrame() == 59 && closeTo(note(1).getShownStartFrame(), snap(59.3)));
+  // Its right edge, out to the third note's left (on its frame) and no
+  // further; then back between two frames.
+  roll.mouseMove(event(roll, {xAt(90.0) - 1.0f, rowB}, 0));
+  roll.mouseDown(event(roll, {xAt(90.0) - 1.0f, rowB}));
+  roll.mouseDrag(event(roll, {xAt(111.4), rowB}));
+  CHECK(note(1).getEndFrame() == 100 && closeTo(note(1).getShownEndFrame(), 100.0));
+  roll.mouseDrag(event(roll, {xAt(93.42), rowB}));
+  roll.mouseUp(event(roll, {xAt(93.42), rowB}, 0));
+  CHECK(note(1).getEndFrame() == 93 && closeTo(note(1).getShownEndFrame(), snap(93.42)));
+  CHECK(singsTheRecording());
+
+  // The picture: the body ends where the edge is shown, not on the frame.
+  {
+    const auto area = roll.getLocalBounds();
+    const auto shown = roll.createComponentSnapshot(area, true, 1.0f);
+    Note& first = note(0);
+    const float srcOffset = first.getSrcEndOffset(), offset = first.getEndOffset();
+    first.setSrcEndOffset(0.0f);
+    first.setEndOffset(0.0f);
+    const auto onFrame = roll.createComponentSnapshot(area, true, 1.0f);
+    first.setSrcEndOffset(srcOffset);
+    first.setEndOffset(offset);
+    const int y = static_cast<int>(rowA);
+    const auto differ = [&](int x) { return shown.getPixelAt(x, y) != onFrame.getPixelAt(x, y); };
+    // (frame 59 is at xAt(59.0), the edge 7 points right of it)
+    int between = 0;
+    for (int x = static_cast<int>(xAt(59.0)) + 2; x <= static_cast<int>(xAt(59.3)) - 2; ++x)
+      between += differ(x) ? 1 : 0;
+    CHECK(between >= 2);
+    for (int x = static_cast<int>(xAt(59.3)) + 3; x < static_cast<int>(xAt(59.3)) + 12; ++x)
+      CHECK(!differ(x));
+  }
+
+  // Cut in two, each half has the edge it had; the cut is on a frame.
+  // Joined again, the note is as it was.
+  {
+    NoteSplitter splitter;
+    splitter.setProject(&p);
+    splitter.setUndoManager(&history);
+    // (its left edge between two frames too)
+    roll.mouseMove(event(roll, {xAt(30.0) + 1.0f, rowA}, 0));
+    roll.mouseDown(event(roll, {xAt(30.0) + 1.0f, rowA}));
+    roll.mouseDrag(event(roll, {xAt(29.6), rowA}));
+    roll.mouseUp(event(roll, {xAt(29.6), rowA}, 0));
+    CHECK(note(0).getStartFrame() == 30 && closeTo(note(0).getShownStartFrame(), snap(29.6)));
+    CHECK(closeTo(note(0).getShownEndFrame(), snap(59.3)));
+    const Note before = note(0);
+    CHECK(splitter.splitNoteAtFrame(noteAt(p, 30), 45));
+    Note* left = noteAt(p, 30);
+    Note* right = noteAt(p, 45);
+    CHECK(left != nullptr && right != nullptr);
+    if (left && right) {
+      CHECK(left->getSrcStartOffset() == before.getSrcStartOffset() &&
+            left->getStartOffset() == before.getStartOffset());
+      CHECK(left->getEndFrame() == 45 && left->getSrcEndOffset() == 0.0f &&
+            left->getEndOffset() == 0.0f);
+      CHECK(right->getSrcStartOffset() == 0.0f && right->getStartOffset() == 0.0f);
+      CHECK(right->getEndFrame() == 59 && right->getSrcEndOffset() == before.getSrcEndOffset() &&
+            right->getEndOffset() == before.getEndOffset());
+      CHECK(splitter.mergeNotes(left, right));
+    }
+    Note* joined = noteAt(p, 30);
+    CHECK(joined != nullptr);
+    if (joined) {
+      CHECK(joined->getEndFrame() == 59);
+      CHECK(joined->getSrcStartOffset() == before.getSrcStartOffset() &&
+            joined->getSrcEndOffset() == before.getSrcEndOffset() &&
+            joined->getStartOffset() == before.getStartOffset() &&
+            joined->getEndOffset() == before.getEndOffset());
+    }
+  }
+
+  // Saved and opened again, the edges are where they were.
+  {
+    Project opened;
+    CHECK(ProjectSerializer::fromJson(opened, ProjectSerializer::toJson(p)));
+    CHECK(opened.getNotes().size() == p.getNotes().size());
+    for (size_t i = 0; i < std::min(opened.getNotes().size(), p.getNotes().size()); ++i) {
+      const auto& a = p.getNotes()[i];
+      const auto& b = opened.getNotes()[i];
+      CHECK(a.getSrcStartFrame() == b.getSrcStartFrame() && a.getSrcEndFrame() == b.getSrcEndFrame());
+      CHECK(a.getSrcStartOffset() == b.getSrcStartOffset() &&
+            a.getSrcEndOffset() == b.getSrcEndOffset() &&
+            a.getStartOffset() == b.getStartOffset() && a.getEndOffset() == b.getEndOffset());
+    }
+    CHECK(opened.getNotes()[0].getSrcEndOffset() != 0.0f);
+  }
+
+  // As it was (PITCHNET_WHOLE_FRAME_EDGES): frame by frame.
+  SelectHandler::wholeFrameEdges() = true;
+  roll.mouseMove(event(roll, {xAt(130.0) - 1.0f, yOf(62.0f)}, 0));
+  roll.mouseDown(event(roll, {xAt(130.0) - 1.0f, yOf(62.0f)}));
+  for (const double to : {127.63, 127.2, 126.8}) {
+    roll.mouseDrag(event(roll, {xAt(to), yOf(62.0f)}));
+    CHECK(note(2).getEndFrame() == static_cast<int>(std::lround(snap(to))));
+    CHECK(note(2).getShownEndFrame() == static_cast<float>(note(2).getEndFrame()));
+  }
+  roll.mouseUp(event(roll, {xAt(126.8), yOf(62.0f)}, 0));
+  CHECK(note(2).getSrcEndOffset() == 0.0f && note(2).getEndOffset() == 0.0f);
+  SelectHandler::wholeFrameEdges() = false;
+
+  // Where the time is stretched (1.22 times here), the edge is under the
+  // pointer all the same: the place in the recording the pointer is over,
+  // and that place on the timeline however the stretch is changed after.
+  Project w;
+  {
+    auto& audio = w.getAudioData();
+    audio.sampleRate = SAMPLE_RATE;
+    audio.melSpectrogram.resize(80);
+    audio.denseF0.assign(80, midiToFreq(64.0f));
+    for (int i = 0; i < 20; ++i)
+      audio.denseF0[static_cast<size_t>(i)] = midiToFreq(60.0f);
+    audio.f0 = audio.denseF0;
+    audio.voicedMask.assign(80, true);
+    audio.warpMap.setLength(80.0);
+    audio.warpMap.setAnchors({{50.0, 61.0}});
+    Note left(0, 24, 60.0f);
+    left.setSrcStartFrame(0);
+    left.setSrcEndFrame(20);
+    Note right(24, 49, 64.0f);
+    right.setSrcStartFrame(20);
+    right.setSrcEndFrame(40);
+    w.addNote(left);
+    w.addNote(right);
+    warp::syncNotes(w);
+    PitchCurveProcessor::rebuildBaseFromNotes(w);
+    initWarpedOriginalDelta(w);
+    PitchCurveProcessor::rebuildBaseFromNotes(w);
+    PitchCurveProcessor::refitUntouchedCurves(w, 0, 80);
+  }
+  // (recorded frame 20 plays at 24.4: frame 24, and on it - an edge on a
+  // whole recorded frame is on its whole timeline frame, as every edge was)
+  CHECK(w.getNotes()[1].getStartFrame() == 24 && w.getNotes()[1].getStartOffset() == 0.0f);
+  CHECK(w.getNotes()[1].getEndFrame() == 49);
+  PitchUndoManager warpedHistory;
+  roll.setUndoManager(&warpedHistory);
+  roll.setProject(&w);
+  roll.setScrollX(0);
+  roll.setScrollY((MAX_MIDI_NOTE - 66.0f) * h);
+  const auto wxAt = [&](double frame) {
+    return static_cast<float>(std::round(PianoRollComponent::pianoKeysWidth + frame * pointsAFrame));
+  };
+  const double pointed = (wxAt(43.7) - PianoRollComponent::pianoKeysWidth) / pointsAFrame; // 43.7 or so
+  roll.mouseMove(event(roll, {wxAt(49.0) - 1.0f, rowB}, 0));
+  roll.mouseDown(event(roll, {wxAt(49.0) - 1.0f, rowB}));
+  roll.mouseDrag(event(roll, {wxAt(43.7), rowB}));
+  roll.mouseUp(event(roll, {wxAt(43.7), rowB}, 0));
+  {
+    const Note& right = w.getNotes()[1];
+    // 43.7 on the timeline is 35.82 of the recording: frame 36, 0.18 before.
+    CHECK(right.getSrcEndFrame() == 36 && closeTo(right.getSrcEndOffset(), pointed / 1.22 - 36.0));
+    CHECK(right.getEndFrame() == 44 && closeTo(right.getShownEndFrame(), pointed));
+    CHECK(right.getStartFrame() == 24 && right.getStartOffset() == 0.0f);
+  }
+  w.getAudioData().warpMap.setAnchors({{50.0, 70.0}}); // 1.4 times
+  warp::syncNotes(w);
+  {
+    const Note& right = w.getNotes()[1];
+    CHECK(right.getSrcEndFrame() == 36 && right.getEndFrame() == 50);
+    CHECK(closeTo(right.getShownEndFrame(), pointed / 1.22 * 1.4));
+    CHECK(right.getStartFrame() == 28 && right.getStartOffset() == 0.0f);
+  }
+
+  roll.setUndoManager(nullptr);
+  roll.setPixelsPerSecond(was);
+  roll.setSize(size.getWidth(), size.getHeight());
+}
+
+// 2026-12-04, the user's result 24. A note whose edge was dragged had
+// nothing to restore ("邊界被拉動者，應該要在還原清單裡面有 邊界 可以點選才對");
+// with Snap on the edge did not go to the grid lines ("開啟 snap 時卻沒有黏在
+// 格線上"); the scissors cut on a whole frame wherever the pointer was
+// ("希望可以在任意點按下去就剪在點的地方上"); and cut and glued again, the
+// note moved and changed colour ("剪完再粘貼會導致音符色塊移動或者變色").
+static void edgesRestoredSnappedAndCutWhereThePointerIs(PianoRollComponent& roll) {
+  const float h = roll.getPixelsPerSemitone();
+  const float header = PianoRollComponent::headerHeight;
+  const float was = roll.getPixelsPerSecond();
+  const float pps = 2000.0f; // a frame is 23 points
+  const auto build = [](Project& p) {
+    auto& audio = p.getAudioData();
+    audio.sampleRate = SAMPLE_RATE;
+    audio.melSpectrogram.resize(140);
+    // The first note's recorded pitch slopes: its mean (60.3) is not the
+    // centre the analysis gave the note (60).
+    audio.denseF0.assign(140, midiToFreq(60.0f));
+    for (int i = 30; i < 60; ++i)
+      audio.denseF0[static_cast<size_t>(i)] = midiToFreq(60.0f + 0.02f * (i - 30));
+    for (int i = 60; i < 95; ++i)
+      audio.denseF0[static_cast<size_t>(i)] = midiToFreq(64.0f);
+    for (int i = 95; i < 140; ++i)
+      audio.denseF0[static_cast<size_t>(i)] = midiToFreq(62.0f);
+    audio.f0 = audio.denseF0;
+    audio.voicedMask.assign(140, true);
+    p.addNote(Note(30, 60, 60.0f));
+    p.addNote(Note(60, 90, 64.0f));
+    p.addNote(Note(100, 130, 62.0f));
+    PitchCurveProcessor::rebuildBaseFromNotes(p);
+    initWarpedOriginalDelta(p);
+    for (auto& n : p.getNotes())
+      n.setF0Values({audio.denseF0.begin() + n.getSrcStartFrame(),
+                     audio.denseF0.begin() + n.getSrcEndFrame()});
+    PitchCurveProcessor::rebuildBaseFromNotes(p);
+    initWarpedOriginalDelta(p);
+    for (auto& n : p.getNotes())
+      n.setAnalysisSpans({{n.getSrcStartFrame(), n.getSrcEndFrame(),
+                           n.getOriginalMidiNote(), n.getOriginalDeltaPitch()}});
+    PitchCurveProcessor::rebuildBaseFromNotes(p);
+    PitchCurveProcessor::refitUntouchedCurves(p, 0, 140);
+  };
+  Project p;
+  build(p);
+  const auto sung = p.getAudioData().f0;
+  PitchUndoManager history;
+  roll.setUndoManager(&history);
+  roll.setEditMode(EditMode::Select);
+  roll.setTrackViewMode(false);
+  roll.setProject(&p);
+  const auto size = roll.getLocalBounds();
+  roll.setSize(1800, 400);
+  roll.setPixelsPerSecond(pps);
+  roll.setScrollX(0);
+  roll.setScrollY((MAX_MIDI_NOTE - 66.0f) * h);
+  const double scrollX = roll.getScrollX();
+  const double pointsAFrame = static_cast<double>(HOP_SIZE) / SAMPLE_RATE * pps;
+  const auto xAt = [&](double frame) {
+    return static_cast<float>(std::round(PianoRollComponent::pianoKeysWidth +
+                                         frame * pointsAFrame - scrollX));
+  };
+  const auto snap = [&](double frame) {
+    return (xAt(frame) - PianoRollComponent::pianoKeysWidth + scrollX) / pointsAFrame;
+  };
+  const auto yOf = [&](float midi) {
+    return header + (MAX_MIDI_NOTE - midi + 0.5f) * h - static_cast<float>(roll.getScrollY());
+  };
+  const auto note = [&](int index) -> Note& { return p.getNotes()[static_cast<size_t>(index)]; };
+  const auto closeTo = [](double a, double b) { return std::abs(a - b) < 0.002; };
+  const auto singsTheRecording = [&] {
+    float worst = 0.0f;
+    for (const auto& n : p.getNotes())
+      if (!n.isRest())
+        worst = std::max(worst, maxF0ErrorSemitones(p, sung, n.getStartFrame(), n.getEndFrame()));
+    if (worst >= 0.02f)
+      std::cerr << "edges restored: " << worst << " st from the recording\n";
+    return worst < 0.02f;
+  };
+  const float rowA = yOf(60.0f), rowB = yOf(64.0f), rowC = yOf(62.0f);
+  const auto drag = [&](double from, float inward, double to, float row) {
+    roll.mouseMove(event(roll, {xAt(from) + inward, row}, 0));
+    roll.mouseDown(event(roll, {xAt(from) + inward, row}));
+    roll.mouseDrag(event(roll, {xAt(to), row}));
+    roll.mouseUp(event(roll, {xAt(to), row}, 0));
+  };
+  NoteSplitter splitter;
+  splitter.setProject(&p);
+  using Mode = PianoRollComponent::NoteRestoreMode;
+  int added = 0; // steps recorded
+  history.onActionAdded = [&added] { ++added; };
+
+  // --- "Edges" in the restore menu -----------------------------------
+  // Nothing to restore on a note as the analysis left it.
+  CHECK(!roll.canRestore(note(0)) && !splitter.canRestoreEdges(note(0)));
+  // Its right edge 2.4 frames in, between two frames: now there is, and it
+  // is the edges - not the pitch, which nobody touched.
+  drag(60.0, -1.0f, 57.63, rowA);
+  CHECK(note(0).getEndFrame() == 58 && note(0).getSrcEndOffset() < -0.3f);
+  CHECK(roll.canRestore(note(0)) && splitter.canRestoreEdges(note(0)));
+  CHECK(!PianoRollComponent::editsOf(note(0)).any());
+  CHECK(!splitter.canRestoreEdges(note(1)) && !splitter.canRestoreEdges(note(2)));
+  const int stepsBefore = added;
+  roll.resetNoteEdits(note(0), Mode::Edges);
+  CHECK(added == stepsBefore + 1); // one step
+  CHECK(note(0).getSrcStartFrame() == 30 && note(0).getSrcEndFrame() == 60 &&
+        note(0).getEndFrame() == 60);
+  CHECK(note(0).getSrcEndOffset() == 0.0f && note(0).getEndOffset() == 0.0f);
+  // As the analysis left it again: nothing to restore, and it sings the
+  // recording.
+  CHECK(!splitter.canRestoreEdges(note(0)) && !roll.canRestore(note(0)));
+  CHECK(note(0).exactAnalysisSpan() != nullptr && singsTheRecording());
+  history.undo();
+  CHECK(note(0).getEndFrame() == 58 && note(0).getSrcEndOffset() < -0.3f &&
+        splitter.canRestoreEdges(note(0)));
+  history.redo();
+  CHECK(note(0).getEndFrame() == 60 && !splitter.canRestoreEdges(note(0)));
+
+  // An edge moved by less than a frame counts (the frame is the same one).
+  drag(60.0, -1.0f, 59.8, rowA);
+  CHECK(note(0).getEndFrame() == 60 && note(0).getSrcEndOffset() < -0.1f);
+  CHECK(splitter.canRestoreEdges(note(0)));
+  roll.resetNoteEdits(note(0), Mode::Edges);
+  CHECK(note(0).getSrcEndOffset() == 0.0f && !roll.canRestore(note(0)));
+
+  // Both edges of a note, and a note dragged longer than the analysis made
+  // it (the third: 100..130, out to 96.4 and 133.3), come back.
+  drag(100.0, 1.0f, 96.4, rowC);
+  drag(130.0, -1.0f, 133.3, rowC);
+  CHECK(note(2).getStartFrame() == 96 && note(2).getEndFrame() == 133);
+  CHECK(splitter.canRestoreEdges(note(2)));
+  roll.resetNoteEdits(note(2), Mode::Edges);
+  CHECK(note(2).getSrcStartFrame() == 100 && note(2).getSrcEndFrame() == 130 &&
+        note(2).getSrcStartOffset() == 0.0f && note(2).getSrcEndOffset() == 0.0f);
+  CHECK(!roll.canRestore(note(2)) && singsTheRecording());
+
+  // The note next to it keeps its own edge: the first note, taken back to
+  // 55, cannot return past the second's left edge once that has come down
+  // to 57.4 - it stops there, touching it, and has nothing more to restore.
+  drag(60.0, -1.0f, 55.0, rowA);
+  drag(60.0, 1.0f, 57.4, rowB);
+  CHECK(note(0).getEndFrame() == 55 && note(1).getStartFrame() == 57 &&
+        closeTo(note(1).getShownStartFrame(), snap(57.4)));
+  CHECK(splitter.canRestoreEdges(note(0)) && splitter.canRestoreEdges(note(1)));
+  roll.resetNoteEdits(note(0), Mode::Edges);
+  CHECK(note(0).getEndFrame() == 57 && closeTo(note(0).getShownEndFrame(), snap(57.4)));
+  CHECK(closeTo(note(0).getShownEndFrame(), note(1).getShownStartFrame()));
+  CHECK(!splitter.canRestoreEdges(note(0)));
+  // (the second's own edge, out past where the analysis put it, can go back)
+  CHECK(splitter.canRestoreEdges(note(1)));
+  // With the first note's edge taken back again, both selected: one step
+  // puts both where the analysis did, whichever is clicked - the first,
+  // stopped by the second at 57.4, goes on to 60 once the second is back.
+  drag(57.4, -1.0f, 50.0, rowA);
+  note(0).setSelected(true);
+  note(1).setSelected(true);
+  const int stepsThen = added;
+  roll.resetNoteEdits(note(1), Mode::Edges);
+  CHECK(added == stepsThen + 1);
+  CHECK(note(0).getSrcEndFrame() == 60 && note(1).getSrcStartFrame() == 60 &&
+        note(0).getSrcEndOffset() == 0.0f && note(1).getSrcStartOffset() == 0.0f);
+  CHECK(!roll.canRestore(note(0)) && !roll.canRestore(note(1)) && singsTheRecording());
+  history.undo();
+  CHECK(note(0).getEndFrame() == 50 && note(1).getStartFrame() == 57);
+  history.redo();
+  note(0).setSelected(false);
+  note(1).setSelected(false);
+
+  // "All edits" takes the edges too: a dragged edge and a pitch drag, back
+  // in one step.
+  drag(60.0, -1.0f, 56.3, rowA);
+  shiftNote(p, 30, 1.0f);
+  CHECK(roll.canRestore(note(0)) && PianoRollComponent::editsOf(note(0)).pitch);
+  const int stepsAll = added;
+  roll.resetNoteEdits(note(0), Mode::All);
+  CHECK(added == stepsAll + 1);
+  CHECK(note(0).getSrcEndFrame() == 60 && note(0).getSrcEndOffset() == 0.0f);
+  CHECK(std::abs(note(0).getAdjustedMidiNote() - 60.0f) < 1.0e-4f);
+  CHECK(!roll.canRestore(note(0)));
+  history.undo();
+  CHECK(note(0).getEndFrame() == 56 && std::abs(note(0).getAdjustedMidiNote() - 61.0f) < 1.0e-4f);
+  history.redo();
+  CHECK(note(0).getSrcEndFrame() == 60 && !roll.canRestore(note(0)));
+
+  // --- The white line ends where the edges are ------------------------
+  // (the user: the body moved smoothly, "音符裡面的白線卻還是不連續整數的
+  // 感覺，你只修了半套"). Read off the picture: the columns that differ with
+  // the pitch line shown and hidden, in the first note's rows. The line
+  // runs from the note's left edge to its right one - wherever between two
+  // frames those are. (To the right one: it ended a frame short of it, and
+  // the user saw that once the edge was dragged off the next note - "白線
+  // 就會突然斷開且少一段", then "與右側邊界固定一個空間值去連續移動".)
+  {
+    // The columns from x0 to x1 that have the line in rows top..bottom,
+    // and how high it is in the last of them.
+    struct Line {
+      int first = -1, last = -1, columns = 0;
+      float lastY = 0.0f;
+    };
+    const auto lineIn = [&](int x0, int x1, float top, float bottom) {
+      // (the pointer off the notes: what is drawn on a hovered note's edge
+      // is drawn over the line)
+      roll.mouseMove(event(roll, {xAt(20.0), rowC}, 0));
+      const auto area = roll.getLocalBounds();
+      roll.setShowDeltaPitch(true);
+      const auto with = roll.createComponentSnapshot(area, true, 1.0f);
+      roll.setShowDeltaPitch(false);
+      const auto without = roll.createComponentSnapshot(area, true, 1.0f);
+      roll.setShowDeltaPitch(true);
+      Line line;
+      for (int x = x0; x <= x1; ++x) {
+        float sum = 0.0f;
+        int rows = 0;
+        for (int y = static_cast<int>(top); y <= static_cast<int>(bottom); ++y)
+          if (with.getPixelAt(x, y) != without.getPixelAt(x, y)) {
+            sum += static_cast<float>(y) + 0.5f;
+            ++rows;
+          }
+        if (rows > 0) {
+          line.first = line.first < 0 ? x : line.first;
+          line.last = x;
+          line.lastY = sum / static_cast<float>(rows);
+          ++line.columns;
+        }
+      }
+      return line;
+    };
+    const auto lineColumns = [&]() {
+      const auto line = lineIn(static_cast<int>(xAt(26.0)), static_cast<int>(xAt(62.0)),
+                               rowA - 1.5f * h, rowA + 1.5f * h);
+      return std::pair<int, int>{line.first, line.last};
+    };
+    // How high the line's right end is: the first note's recorded pitch
+    // climbs 0.02 a frame from 60 at frame 30.
+    const auto endsAtPitch = [&](float midi) {
+      const auto line = lineIn(static_cast<int>(xAt(26.0)), static_cast<int>(xAt(62.0)),
+                               rowA - 1.5f * h, rowA + 1.5f * h);
+      if (std::abs(line.lastY - yOf(midi)) > 2.0f)
+        std::cerr << "the line ends at y " << line.lastY << ", pitch " << midi << " is at "
+                  << yOf(midi) << "\n";
+      return std::abs(line.lastY - yOf(midi)) <= 2.0f;
+    };
+    const auto near = [](int column, double x) { return std::abs(column - x) <= 2.5; };
+    // Touching notes (the first ends where the second starts, at 60): the
+    // line runs on from one into the other, in every column between frames
+    // 59 and 60.
+    {
+      const int x0 = static_cast<int>(xAt(59.0)), x1 = static_cast<int>(xAt(60.0));
+      CHECK(lineIn(x0, x1, rowB - 1.5f * h, rowA + 1.5f * h).columns == x1 - x0 + 1);
+      // The first's edge 0.4 of a frame back - the same frame, 60, and no
+      // longer touching: 9 points apart, and no line across them. The
+      // first's line ends at its edge.
+      drag(60.0, -1.0f, 59.6, rowA);
+      CHECK(note(0).getEndFrame() == 60 && note(1).getStartFrame() == 60 &&
+            closeTo(note(0).getShownEndFrame(), snap(59.6)));
+      const auto apart = lineIn(static_cast<int>(xAt(59.6)) + 3, x1 - 3,
+                                rowB - 1.5f * h, rowA + 1.5f * h);
+      if (apart.columns != 0)
+        std::cerr << "a line across the gap: " << apart.columns << " columns\n";
+      CHECK(apart.columns == 0);
+      CHECK(near(lineColumns().second, xAt(59.6)));
+      roll.resetNoteEdits(note(0), Mode::Edges);
+      CHECK(!roll.canRestore(note(0)));
+      CHECK(lineIn(x0, x1, rowB - 1.5f * h, rowA + 1.5f * h).columns == x1 - x0 + 1);
+    }
+    // (the second note out of the way: touching notes' lines join)
+    drag(60.0, 1.0f, 64.0, rowB);
+    CHECK(note(1).getStartFrame() == 64);
+    // (a note next to a dragged edge is refitted to the recording over
+    // the base as it bends now: nobody changed its pitch, nothing to restore)
+    CHECK(!PianoRollComponent::editsOf(note(0)).any() && !roll.canRestore(note(0)));
+    // On whole frames: from the left edge, frame 30, to the right one,
+    // frame 60 - level past the last frame, 59, where the recording jumps
+    // to the next note's pitch.
+    const auto whole = lineColumns();
+    if (!(near(whole.first, xAt(30.0)) && near(whole.second, xAt(60.0))))
+      std::cerr << "the line on whole frames: columns " << whole.first << ".." << whole.second
+                << ", frames 30 and 60 are at " << xAt(30.0) << " and " << xAt(60.0) << "\n";
+    CHECK(near(whole.first, xAt(30.0)) && near(whole.second, xAt(60.0)));
+    CHECK(endsAtPitch(60.0f + 0.02f * 29.0f));
+    int ends = 0;
+    for (const double to : {59.4, 58.8, 58.3, 57.63, 57.2, 56.75}) {
+      drag(note(0).getShownEndFrame(), -1.0f, to, rowA);
+      CHECK(closeTo(note(0).getShownEndFrame(), snap(to)));
+      const auto shown = lineColumns();
+      if (!near(shown.second, xAt(to)))
+        std::cerr << "the line ends at column " << shown.second << ", the edge is at "
+                  << xAt(to) << " (edge " << to << ")\n";
+      CHECK(near(shown.first, xAt(30.0)) && near(shown.second, xAt(to)));
+      // ...at the pitch the recording has there.
+      CHECK(endsAtPitch(60.0f + 0.02f * static_cast<float>(to - 30.0)));
+      ++ends;
+    }
+    CHECK(ends == 6);
+    // 58.8 and 58.3 are on the same frame (58), 57.63 and 57.2 on another:
+    // the line's end is elsewhere all the same - 11 points, not a frame's 23.
+    roll.resetNoteEdits(note(0), Mode::Edges);
+    for (const double to : {30.4, 29.7, 31.3}) {
+      drag(note(0).getShownStartFrame(), 1.0f, to, rowA);
+      CHECK(closeTo(note(0).getShownStartFrame(), snap(to)));
+      const auto shown = lineColumns();
+      if (!near(shown.first, xAt(to)))
+        std::cerr << "the line starts at column " << shown.first << ", the edge is at "
+                  << xAt(to) << " (edge " << to << ")\n";
+      CHECK(near(shown.first, xAt(to)) && near(shown.second, xAt(60.0)));
+    }
+    roll.resetNoteEdits(note(0), Mode::Edges);
+    CHECK(!roll.canRestore(note(0)));
+    const auto back = lineColumns();
+    CHECK(back == whole);
+    roll.resetNoteEdits(note(1), Mode::Edges);
+    CHECK(note(1).getStartFrame() == 60 && !roll.canRestore(note(1)));
+  }
+
+  // --- Snap on: an edge goes to the grid lines ------------------------
+  // 120 BPM, a fixed grid of 1/64: a line every 31.25 ms, 2.6917 frames.
+  const auto preferences = EditPreferences::current();
+  roll.setTimelineDisplayMode(TimelineDisplayMode::Beats);
+  roll.setTimelineTempoBpm(120.0);
+  roll.setTimelineGridDivision(TimelineGridDivision::SixtyFourth);
+  roll.setTimelineSnap(true);
+  const double line = 0.03125 * SAMPLE_RATE / HOP_SIZE; // frames between lines
+  const auto lineNear = [&](double frame) { return std::round(frame / line) * line; };
+  roll.mouseMove(event(roll, {xAt(60.0) - 1.0f, rowA}, 0));
+  roll.mouseDown(event(roll, {xAt(60.0) - 1.0f, rowA}));
+  for (const double to : {57.63, 56.9, 55.2, 54.0}) {
+    roll.mouseDrag(event(roll, {xAt(to), rowA}));
+    // On the line nearest the pointer: not where the pointer is.
+    CHECK(closeTo(note(0).getShownEndFrame(), lineNear(snap(to))));
+  }
+  CHECK(std::abs(lineNear(snap(55.2)) - snap(55.2)) > 0.5); // (a line is not under the pointer)
+  roll.mouseUp(event(roll, {xAt(54.0), rowA}, 0));
+  CHECK(closeTo(note(0).getShownEndFrame(), lineNear(snap(54.0))));
+  CHECK(closeTo(note(0).getExactSrcEndFrame(), lineNear(snap(54.0))));
+  // The grid coarser (1/32): the lines twice as far apart.
+  roll.setTimelineGridDivision(TimelineGridDivision::ThirtySecond);
+  drag(lineNear(snap(54.0)), -1.0f, 57.0, rowA);
+  CHECK(closeTo(note(0).getShownEndFrame(), std::round(snap(57.0) / (2.0 * line)) * 2.0 * line));
+  // Still stopped by the next note: its left edge is on no line.
+  drag(note(0).getShownEndFrame(), -1.0f, 70.0, rowA);
+  CHECK(closeTo(note(0).getShownEndFrame(), 60.0));
+  // Snap off: under the pointer again.
+  roll.setTimelineSnap(false);
+  drag(60.0, -1.0f, 57.63, rowA);
+  CHECK(closeTo(note(0).getShownEndFrame(), snap(57.63)));
+  roll.resetNoteEdits(note(0), Mode::Edges);
+  CHECK(!roll.canRestore(note(0)));
+  EditPreferences::set(preferences);
+
+  // --- The scissors cut where the pointer is --------------------------
+  splitter.setUndoManager(&history);
+  {
+    const Note before = note(1); // 60..90 at 64
+    const double at = 71.37;
+    CHECK(splitter.splitNoteAtExactFrame(&note(1), at));
+    Note* left = noteAt(p, 60);
+    Note* right = noteAt(p, 71);
+    CHECK(left != nullptr && right != nullptr);
+    if (left && right) {
+      // The frames stay whole; the cut is 0.37 past frame 71 on both.
+      CHECK(left->getEndFrame() == 71 && left->getSrcEndFrame() == 71 &&
+            right->getSrcStartFrame() == 71);
+      CHECK(closeTo(left->getShownEndFrame(), at) && closeTo(right->getShownStartFrame(), at));
+      CHECK(closeTo(left->getExactSrcEndFrame(), at) && closeTo(right->getExactSrcStartFrame(), at));
+      CHECK(left->getSrcStartOffset() == 0.0f && right->getSrcEndOffset() == 0.0f);
+      CHECK(singsTheRecording());
+      // The cut is found where it is drawn, and the halves glue again.
+      CoordinateMapper mapper;
+      mapper.setPixelsPerSecond(pps);
+      mapper.setPixelsPerSemitone(h);
+      splitter.setCoordinateMapper(&mapper);
+      const float cutX = static_cast<float>(at * pointsAFrame);
+      const float cutY = mapper.midiToY(left->getAdjustedMidiNote()) + 0.5f * h;
+      CHECK(splitter.findMergeableNotesAt(cutX, cutY).first == left);
+      CHECK(splitter.findMergeableNotesAt(cutX - 8.0f, cutY).first == nullptr);
+      CHECK(splitter.mergeNotes(left, right));
+    }
+    CHECK(note(1).getSrcStartFrame() == 60 && note(1).getSrcEndFrame() == 90 &&
+          note(1).getSrcStartOffset() == 0.0f && note(1).getSrcEndOffset() == 0.0f);
+    CHECK(note(1).getMidiNote() == before.getMidiNote());
+    history.undo(); // the merge
+    history.undo(); // the cut
+    CHECK(note(1).getSrcEndFrame() == 90 && note(1).getSplitMarks().empty());
+    // Within half a frame of an end, a frame is left on that side.
+    CHECK(splitter.splitNoteAtExactFrame(&note(1), 60.2));
+    CHECK(closeTo(note(1).getShownEndFrame(), 61.0) && note(1).getEndFrame() == 61);
+    history.undo();
+    // Through the tool: a click cuts under the pointer.
+    roll.setEditMode(EditMode::Split);
+    // (frame 66.6 is in view; the tool takes no click outside the canvas)
+    roll.mouseMove(event(roll, {xAt(66.6), rowB}, 0));
+    roll.mouseDown(event(roll, {xAt(66.6), rowB}));
+    roll.mouseUp(event(roll, {xAt(66.6), rowB}, 0));
+    CHECK(note(1).getEndFrame() == 67 && closeTo(note(1).getShownEndFrame(), snap(66.6)));
+    CHECK(std::abs(snap(66.6) - 67.0) > 0.2);
+    history.undo();
+    roll.setEditMode(EditMode::Select);
+    CHECK(note(1).getSrcEndFrame() == 90);
+
+    // Snap on, the scissors cut on the grid (the user, 2026-12-04: "打開 J
+    // 的狀態卻沒有反過來，仍然是任意地方而不是吸附格線"). 120 BPM, 1/64: a
+    // line every 2.6917 frames; the one nearest the pointer at 68.5 is 67.29.
+    roll.setTimelineDisplayMode(TimelineDisplayMode::Beats);
+    roll.setTimelineTempoBpm(120.0);
+    roll.setTimelineGridDivision(TimelineGridDivision::SixtyFourth);
+    roll.setTimelineSnap(true);
+    roll.setEditMode(EditMode::Split);
+    const auto click = [&](double frame, float row) {
+      roll.mouseMove(event(roll, {xAt(frame), row}, 0));
+      roll.mouseDown(event(roll, {xAt(frame), row}));
+      roll.mouseUp(event(roll, {xAt(frame), row}, 0));
+    };
+    const auto away = [&] { roll.mouseMove(event(roll, {xAt(20.0), rowC}, 0)); };
+    // (the columns of rows top..bottom, from frame `from` to `to`, that
+    // differ between two pictures)
+    const auto differing = [&](const juce::Image& a, const juce::Image& b, double from,
+                               double to, float top, float bottom) {
+      std::vector<int> columns;
+      for (int x = static_cast<int>(xAt(from)); x <= static_cast<int>(xAt(to)); ++x)
+        for (int y = static_cast<int>(top); y <= static_cast<int>(bottom); ++y)
+          if (a.getPixelAt(x, y) != b.getPixelAt(x, y)) {
+            columns.push_back(x);
+            break;
+          }
+      return columns;
+    };
+    const auto picture = [&] { return roll.createComponentSnapshot(roll.getLocalBounds(), true, 1.0f); };
+    const double cutLine = lineNear(snap(68.5));
+    CHECK(std::abs(cutLine - snap(68.5)) > 1.0); // (no line under the pointer)
+    {
+      // The scissors' line is drawn where the cut will be: on the grid line.
+      away();
+      const auto bare = picture();
+      roll.mouseMove(event(roll, {xAt(68.5), rowB}, 0));
+      const auto guided = picture();
+      // (read along the middle of the row: a hovered note's body is lit
+      // above and below it)
+      const auto columns = differing(bare, guided, 61.0, 73.0, rowB, rowB);
+      CHECK(!columns.empty());
+      if (!columns.empty() && (std::abs(columns.front() - xAt(cutLine)) > 2.5 ||
+                               std::abs(columns.back() - xAt(cutLine)) > 2.5))
+        std::cerr << "the scissors' line: columns " << columns.front() << ".." << columns.back()
+                  << " (" << columns.size() << "), the grid line is at " << xAt(cutLine)
+                  << ", the pointer at " << xAt(68.5) << "\n";
+      for (const int x : columns)
+        CHECK(std::abs(x - xAt(cutLine)) <= 2.5);
+    }
+    int steps = added;
+    click(68.5, rowB);
+    CHECK(added == steps + 1);
+    CHECK(closeTo(note(1).getShownEndFrame(), cutLine) && closeTo(note(2).getShownStartFrame(), cutLine));
+    history.undo();
+    CHECK(note(1).getSrcEndFrame() == 90);
+    // No line inside the note (1/2 notes: a line every 86.13 frames, none
+    // in the first note's 30..60): no cut - on a line, or not made.
+    roll.setTimelineGridDivision(TimelineGridDivision::Half);
+    const double halfLine = 1.0 * SAMPLE_RATE / HOP_SIZE;
+    steps = added;
+    click(45.0, rowA);
+    CHECK(added == steps && note(0).getEndFrame() == 60 && note(1).getStartFrame() == 60);
+    // The second note (60..90) has the line at 86.13: a click anywhere on
+    // it cuts there.
+    click(70.0, rowB);
+    CHECK(added == steps + 1 && closeTo(note(1).getShownEndFrame(), halfLine));
+    history.undo();
+    // Snap off: under the pointer again.
+    roll.setTimelineSnap(false);
+    click(68.5, rowB);
+    CHECK(closeTo(note(1).getShownEndFrame(), snap(68.5)));
+    history.undo();
+    EditPreferences::set(preferences);
+
+    // The mark on a cut is where the cut is, between two frames or not
+    // (the user: after a cut "莫名其妙多出一條垂直線" - the mark was drawn on
+    // the whole frame, 0.37 of a frame beside the cut).
+    CHECK(splitter.splitNoteAtExactFrame(&note(1), 68.37));
+    CHECK(note(1).getEndFrame() == 68 && closeTo(note(1).getShownEndFrame(), 68.37));
+    roll.setEditMode(EditMode::Select);
+    away();
+    const auto plain = picture();
+    roll.setEditMode(EditMode::Split);
+    away();
+    const auto marked = picture();
+    {
+      const auto columns = differing(plain, marked, 65.0, 71.5, rowB - 0.3f * h, rowB + 0.3f * h);
+      CHECK(!columns.empty());
+      for (const int x : columns) {
+        if (std::abs(x - xAt(68.37)) > 2.5)
+          std::cerr << "the cut's mark: column " << x << ", the cut is at " << xAt(68.37) << "\n";
+        CHECK(std::abs(x - xAt(68.37)) <= 2.5);
+      }
+    }
+    // The hovered half's highlight stops at the cut ("邊界凸出去跟隔壁重疊，
+    // 照理說邊界只能到剪開的位置而已"): nothing changes over the other half.
+    roll.mouseMove(event(roll, {xAt(72.0), rowB}, 0));
+    const auto hovered = picture();
+    {
+      const auto over = differing(marked, hovered, 61.0, 68.37 - 3.0 / pointsAFrame,
+                                  rowB - 0.45f * h, rowB + 0.45f * h);
+      if (!over.empty())
+        std::cerr << "the highlight reaches over the left half: columns " << over.front() << ".."
+                  << over.back() << ", the cut is at " << xAt(68.37) << "\n";
+      CHECK(over.empty());
+      // (and it is drawn: the right half's rows differ past the cut)
+      CHECK(!differing(marked, hovered, 68.37 + 4.0 / pointsAFrame, 71.5, rowB - 2.0f * h,
+                       rowB + 2.0f * h).empty());
+    }
+    // The other way round: the left half hovered, nothing over the right.
+    roll.mouseMove(event(roll, {xAt(64.0), rowB}, 0));
+    {
+      const auto over = differing(marked, picture(), 68.37 + 3.0 / pointsAFrame, 71.5,
+                                  rowB - 0.45f * h, rowB + 0.45f * h);
+      CHECK(over.empty());
+    }
+    away();
+    // An edge of the cut dragged a part of a frame away: the two no longer
+    // touch, and are no longer two halves to glue.
+    roll.setEditMode(EditMode::Select);
+    CHECK(NoteSplitter::continuesFrom(note(1), note(2)));
+    drag(68.37, -1.0f, 68.0, rowB);
+    CHECK(note(1).getEndFrame() == 68 && closeTo(note(1).getShownEndFrame(), snap(68.0)));
+    CHECK(!NoteSplitter::continuesFrom(note(1), note(2)));
+    history.undo();
+    CHECK(NoteSplitter::continuesFrom(note(1), note(2)));
+    history.undo(); // the cut
+    CHECK(note(1).getSrcEndFrame() == 90);
+    // Two halves that touch: the line goes through the cut frame to frame,
+    // as it always did - whatever the pitch of each half. Cut at 67.7 (the
+    // right half starts on frame 68, its edge 0.3 before it) and the right
+    // half 3 semitones down: at the cut the line is on its way from frame
+    // 67 to frame 68, at the pitch played there - the right half does not
+    // come in from its edge at its own pitch.
+    CHECK(splitter.splitNoteAtExactFrame(&note(1), 67.7));
+    CHECK(note(2).getStartFrame() == 68 && note(2).getStartOffset() < -0.2f);
+    shiftNote(p, 68, -3.0f);
+    {
+      away();
+      roll.setShowDeltaPitch(true);
+      const auto with = picture();
+      roll.setShowDeltaPitch(false);
+      const auto without = picture();
+      roll.setShowDeltaPitch(true);
+      const int x = static_cast<int>(xAt(67.7));
+      float sum = 0.0f;
+      int rows = 0;
+      for (int y = static_cast<int>(yOf(64.6f)); y <= static_cast<int>(yOf(60.4f)); ++y)
+        if (with.getPixelAt(x, y) != without.getPixelAt(x, y)) {
+          sum += static_cast<float>(y) + 0.5f;
+          ++rows;
+        }
+      const auto& played = p.getAudioData().f0;
+      const float before = freqToMidi(played[67]), after = freqToMidi(played[68]);
+      CHECK(before - after > 0.4f); // (the pitch is on its way down there)
+      const float there =
+          yOf(before + (after - before) * static_cast<float>(snap(67.7) - 67.0));
+      const float shown = rows > 0 ? sum / static_cast<float>(rows) : 0.0f;
+      if (std::abs(shown - there) > 4.0f)
+        std::cerr << "the line at the cut: y " << shown << ", on the way from frame 67 to 68 it is "
+                  << there << " (frame 68 itself: " << yOf(after) << ")\n";
+      CHECK(rows > 0 && std::abs(shown - there) <= 4.0f);
+    }
+    shiftNote(p, 68, 3.0f);
+    history.undo(); // the cut
+    CHECK(note(1).getSrcEndFrame() == 90);
+  }
+
+  // --- Cut and glued again, the note is where it was ------------------
+  {
+    // The first note with an edge dragged: no longer the detected note, so
+    // gluing does not find its analysed pitch by its range. It was centred
+    // on 60 (the analysis's); the mean of its recorded pitch is 60.3.
+    drag(60.0, -1.0f, 58.4, rowA);
+    const Note before = note(0);
+    CHECK(before.exactAnalysisSpan() == nullptr && std::abs(before.getMidiNote() - 60.0f) < 1.0e-4f);
+    CHECK(splitter.splitNoteAtExactFrame(&note(0), 44.5));
+    Note* left = noteAt(p, 30);
+    Note* right = note(1).getSrcEndFrame() == 58 ? &note(1) : nullptr;
+    CHECK(left != nullptr && right != nullptr);
+    if (left && right) {
+      // Each half is centred on its own pitch (as a cut always did)...
+      CHECK(left->getMidiNote() < 60.2f && right->getMidiNote() > 60.35f);
+      CHECK(left->getSplitMarks().size() == 1 && left->getSplitMarks() == right->getSplitMarks());
+      // (saved and opened again, the halves still know)
+      Project opened;
+      CHECK(ProjectSerializer::fromJson(opened, ProjectSerializer::toJson(p)));
+      CHECK(opened.getNotes()[0].getSplitMarks() == left->getSplitMarks() &&
+            opened.getNotes()[1].getSplitMarks() == right->getSplitMarks());
+      CHECK(splitter.mergeNotes(left, right));
+    }
+    // ...and glued, the note is the one that was cut: centre, edges, pitch.
+    const Note& joined = note(0);
+    CHECK(joined.getMidiNote() == before.getMidiNote() &&
+          joined.getOriginalMidiNote() == before.getOriginalMidiNote());
+    CHECK(joined.getSrcStartFrame() == before.getSrcStartFrame() &&
+          joined.getSrcEndFrame() == before.getSrcEndFrame() &&
+          joined.getSrcEndOffset() == before.getSrcEndOffset());
+    CHECK(joined.getSplitMarks().empty() && singsTheRecording());
+    CHECK(!PianoRollComponent::editsOf(joined).any());
+
+    // Cut twice and glued in the order it was cut: each glue undoes its cut.
+    CHECK(splitter.splitNoteAtExactFrame(&note(0), 44.5));
+    const float rightCentre = note(1).getMidiNote();
+    CHECK(splitter.splitNoteAtExactFrame(&note(1), 51.2));
+    CHECK(note(1).getSplitMarks().size() == 2 && note(2).getSplitMarks().size() == 2);
+    CHECK(splitter.mergeNotes(&note(1), &note(2)));
+    CHECK(note(1).getMidiNote() == rightCentre && note(1).getSplitMarks().size() == 1);
+    CHECK(splitter.mergeNotes(&note(0), &note(1)));
+    CHECK(note(0).getMidiNote() == before.getMidiNote() && note(0).getSplitMarks().empty());
+    // Not the halves of one cut (the left of the first, the left of the
+    // second): centred on what the two sing, as any two notes glued.
+    CHECK(splitter.splitNoteAtExactFrame(&note(0), 44.5));
+    CHECK(splitter.splitNoteAtExactFrame(&note(1), 51.2));
+    CHECK(splitter.mergeNotes(&note(0), &note(1)));
+    CHECK(note(0).getSplitMarks().empty() && note(0).getMidiNote() != before.getMidiNote());
+    for (int i = 0; i < 9; ++i) // 5 cuts, 4 glues
+      history.undo();
+    // Two cuts that leave every piece on the note's centre (the cuts that
+    // are not the user's, FryNoteCuts.h) are two cuts all the same: the
+    // left piece of the first and the left piece of the second are not the
+    // halves of one.
+    CHECK(splitter.splitNoteAtFrame(&note(0), 44, true));
+    CHECK(splitter.splitNoteAtFrame(&note(1), 51, true));
+    CHECK(note(0).getMidiNote() == before.getMidiNote() && note(1).getMidiNote() == before.getMidiNote());
+    CHECK(note(1).getSplitMarks().size() == 2 &&
+          note(1).getSplitMarks()[0].token != note(1).getSplitMarks()[1].token);
+    CHECK(splitter.mergeNotes(&note(0), &note(1)));
+    CHECK(note(0).getSplitMarks().empty() && note(0).getMidiNote() != before.getMidiNote());
+    for (int i = 0; i < 3; ++i)
+      history.undo();
+    CHECK(note(0).getSrcEndFrame() == before.getSrcEndFrame() &&
+          note(0).getMidiNote() == before.getMidiNote());
+    roll.resetNoteEdits(note(0), Mode::Edges);
+    CHECK(!roll.canRestore(note(0)));
+  }
+
+  roll.setProject(nullptr);
+  roll.setUndoManager(nullptr);
+  roll.setPixelsPerSecond(was);
+  roll.setSize(size.getWidth(), size.getHeight());
+}
+
 int main() {
   juce::ScopedJuceInitialiser_GUI gui;
   stretchedEditedNoteLeavesOnlyTheEdit();
@@ -1036,6 +2020,8 @@ int main() {
   }
 
   warpedSplitMergeAndDeletePreservePitchCurve(roll);
+  anEdgeGoesBetweenTwoFrames(roll);
+  edgesRestoredSnappedAndCutWhereThePointerIs(roll);
 
   std::cout << "Track gesture tests passed\n";
 }

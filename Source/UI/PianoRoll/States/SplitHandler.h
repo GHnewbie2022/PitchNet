@@ -34,6 +34,13 @@ public:
   void clearGuide();
 
 private:
+  // The timeline frame a click at `worldX` cuts `note` at: under the
+  // pointer, or with Snap on the grid line nearest it (the user,
+  // 2026-12-04: "打開 J 的狀態...仍然是任意地方而不是吸附格線"). Negative
+  // where that line is not inside the note, a frame from each edge: with
+  // Snap on a cut is on a line or not made, as a dragged edge is.
+  double cutFrameAt(const Note &note, float worldX) const;
+
   float splitGuideX = -1.0f;
   Note *splitGuideNote = nullptr;
   Note *mergeFirstNote = nullptr;

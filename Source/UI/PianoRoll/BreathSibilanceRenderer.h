@@ -28,10 +28,16 @@ namespace BreathSibilanceRenderer
  * `bodyShape` across [x, x + width] (world pixels). Label frames map onto
  * the body through the note's source range, so a retimed or stretched note
  * keeps its hatching on the audio it belongs to.
+ *
+ * `wholeBounds`: the bounds of the note's whole body. The lines are placed
+ * by its rows; `bodyShape` may leave out what is off the clip
+ * (NoteRenderer.cpp), and its own bounds then change with the clip - the
+ * hatch of a part repainted (the playhead's strip, a tile of BodyLayer.h)
+ * did not meet the rest of it (2026-12-03).
  */
 void hatchNoteBody(juce::Graphics &g, const AudioData &audioData,
-                   const Note &note, const juce::Path &bodyShape, float x,
-                   float width);
+                   const Note &note, const juce::Path &bodyShape,
+                   juce::Rectangle<float> wholeBounds, float x, float width);
 
 /**
  * Bands at least `minHeight` tall, centred on `centreY`, over the noise
