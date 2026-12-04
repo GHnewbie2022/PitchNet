@@ -1990,6 +1990,7 @@ void MainComponent::chooseUiScale(int percent)
     // under the mouse changes size); so does every other PitchNet window.
     settingsManager->setPluginUiScalePercent(percent);
     settingsManager->saveConfig();
+    veilTheSizeChange();
     showUiScale(settingsManager->getPluginUiScalePercent());
     pluginuiscale::set(percent);
     return;
@@ -2001,9 +2002,22 @@ void MainComponent::chooseUiScale(int percent)
   juce::MessageManager::callAsync(
       [safeThis = juce::Component::SafePointer<MainComponent>(this), percent]
       {
-        if (safeThis != nullptr)
-          safeThis->applyUiScale(percent);
+        if (safeThis == nullptr)
+          return;
+        safeThis->veilTheSizeChange();
+        safeThis->applyUiScale(percent);
       });
+}
+
+void MainComponent::veilTheSizeChange()
+{
+  if (getWidth() <= 0 || getHeight() <= 0)
+    return;
+  sizeVeil = std::make_unique<FadeVeil>(*this);
+  sizeVeil->onDone = [this] { sizeVeil.reset(); };
+  addAndMakeVisible(*sizeVeil);
+  sizeVeil->setBounds(getLocalBounds());
+  sizeVeil->start();
 }
 
 void MainComponent::clearRecentFiles()
@@ -2097,6 +2111,8 @@ void MainComponent::applyUiScale(int percent)
 
 void MainComponent::resized()
 {
+  if (sizeVeil != nullptr) // over the whole window, whatever its size in points now
+    sizeVeil->setBounds(getLocalBounds());
   if (auto *project = getProject(); project && getWidth() > 0 && getHeight() > 0)
   {
     project->uiWidth = getWidth();

@@ -18,6 +18,7 @@
 #include "CustomTitleBar.h"
 #include "Commands.h"
 #include "Components/AppFont.h"
+#include "Components/FadeVeil.h"
 #include "Main/MenuHandler.h"
 #include "Main/FrameRateScript.h"
 #include "Main/SettingsManager.h"
@@ -798,6 +799,10 @@ private:
   void refreshToolbarKey();
   wizard::Model wizardModel;
   std::unique_ptr<WelcomeOverlay> welcomeOverlay;
+  // How the window looked before the interface size changed, fading out
+  // over the new layout (FadeVeil.h; the user, 2026-12-05).
+  std::unique_ptr<FadeVeil> sizeVeil;
+  void veilTheSizeChange();
   std::unique_ptr<WizardOverlay> wizardOverlay;
   std::unique_ptr<StemPreview> wizardPreview; // a new project's files heard together (made at the first ▶)
   bool wizardFromWelcome = false;

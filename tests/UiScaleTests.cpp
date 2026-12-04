@@ -2,6 +2,8 @@
 // a screen can hold, what the picker in the parameter panel says when
 // clicked, and that the setting comes back from config.json's value.
 #include "../Source/UI/Components/UiScaleChoice.h"
+#include "../Source/UI/Components/Motion.h"
+#include "../Source/UI/Components/FadeVeil.h"
 #include "../Source/UI/Main/SettingsManager.h"
 #include "../Source/UI/Main/PluginUiScale.h"
 #include "../Source/UI/ParameterPanel.h"
@@ -58,8 +60,18 @@ void whatAScreenHolds()
     CHECK(uiscale::fitting(200, 800, 500, 960, 600) == 100);
 }
 
+// A picker's highlight slides first; the size is told once it lands (the
+// user, 2026-12-05): finish the slide and let the message loop run.
+void landed(UiScaleChoice& choice)
+{
+    for (int i = 0; i < 40 && choice.isSliding(); ++i)
+        choice.advance(16.0);
+    juce::MessageManager::getInstance()->runDispatchLoopUntil(20);
+}
+
 void thePicker()
 {
+    motion::stillWanted() = [] { return false; };
     UiScaleChoice choice;
     choice.setBounds(0, 0, 168, 24);
     std::vector<int> heard;
@@ -76,6 +88,7 @@ void thePicker()
         const auto at = choice.segmentBounds(index).getCentre();
         choice.mouseDown(mouse(choice, at));
         choice.mouseUp(mouse(choice, at));
+        landed(choice);
     };
     press(1);
     CHECK(heard == std::vector<int>{150} && choice.getPercent() == 150);
@@ -94,6 +107,26 @@ void thePicker()
     // A release outside the control is not a choice.
     choice.mouseUp(mouse(choice, {200, 12}));
     CHECK(choice.getPercent() == 150 && heard.size() == 3);
+
+    // The slide: nothing told until it lands; the highlight leading edge
+    // first; turned on the way, only where it lands is told.
+    choice.setPercent(100);
+    const auto segmentAt = [&](int index) { return choice.segmentBounds(index).toFloat().reduced(2.0f); };
+    CHECK(choice.highlightBounds() == segmentAt(0));
+    heard.clear();
+    choice.choose(200);
+    CHECK(choice.isSliding() && heard.empty() && choice.getPercent() == 200);
+    choice.advance(UiScaleChoice::kSlideMs * 0.4);
+    CHECK(choice.highlightBounds().getWidth() > segmentAt(0).getWidth() + 4.0f); // stretched
+    CHECK(heard.empty());
+    choice.choose(150); // turned on the way
+    landed(choice);
+    CHECK(heard == std::vector<int>{150} && choice.highlightBounds() == segmentAt(1));
+    // Reduce Motion: told at once, the highlight there.
+    motion::stillWanted() = [] { return true; };
+    choice.choose(100);
+    CHECK((heard == std::vector<int>{150, 100}) && !choice.isSliding() && choice.highlightBounds() == segmentAt(0));
+    motion::stillWanted() = [] { return false; };
 }
 
 UiScaleChoice* pickerIn(juce::Component& parent)
@@ -119,6 +152,7 @@ void inThePanel()
     const auto at = picker->segmentBounds(2).getCentre();
     picker->mouseDown(mouse(*picker, at));
     picker->mouseUp(mouse(*picker, at));
+    landed(*picker);
     CHECK(heard == std::vector<int>{200});
 
     panel.setUiScale(150);
@@ -588,6 +622,43 @@ void theToolbarFoldsWhenNarrow()
     Localization::getInstance().setLanguage("zh-TW");
 }
 
+// The size changed: how the window looked fades out over the new layout
+// (the user, 2026-12-05): all there at first, gone after 180 ms (150 with
+// Reduce Motion), clicks through it all along, done said once.
+void theVeilOverTheChange()
+{
+    struct Filled : juce::Component
+    {
+        void paint(juce::Graphics& g) override { g.fillAll(juce::Colours::red); }
+    } under;
+    under.setSize(120, 80);
+    for (const bool still : {false, true})
+    {
+        motion::stillWanted() = [still] { return still; };
+        FadeVeil veil(under);
+        int done = 0;
+        veil.onDone = [&done] { ++done; };
+        under.addAndMakeVisible(veil);
+        veil.setBounds(under.getLocalBounds());
+        bool self = true, children = true;
+        veil.getInterceptsMouseClicks(self, children);
+        CHECK(!self && !children);
+        CHECK(veil.opacity() == 1.0f && !veil.done());
+        const float total = still ? FadeVeil::kStillFadeMs : FadeVeil::kFadeMs;
+        veil.advance(total * 0.5);
+        CHECK(veil.opacity() > 0.0f && veil.opacity() < 1.0f && !veil.done());
+        veil.advance(total * 0.5);
+        CHECK(veil.done() && veil.opacity() == 0.0f);
+        juce::MessageManager::getInstance()->runDispatchLoopUntil(20);
+        CHECK(done == 1);
+        veil.advance(16.0);
+        juce::MessageManager::getInstance()->runDispatchLoopUntil(20);
+        CHECK(done == 1);
+        under.removeChildComponent(&veil);
+    }
+    motion::stillWanted() = [] { return false; };
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI juce;
@@ -597,6 +668,7 @@ int main()
     theSizes();
     whatAScreenHolds();
     thePicker();
+    theVeilOverTheChange();
     inThePanel();
     thePluginsOwnSize();
     theFieldsAndTheWheel();

@@ -127,6 +127,10 @@ void theWelcomeScreen()
                                  &picker, &picker, juce::Time::getCurrentTime(), at, juce::Time::getCurrentTime(),
                                  1, false);
     picker.mouseUp(press);
+    // Told once the highlight has slid there (the user, 2026-12-05).
+    for (int i = 0; i < 40 && picker.isSliding(); ++i)
+        picker.advance(16.0);
+    pump();
     CHECK(sizes == std::vector<int>{200} && picker.getPercent() == 200);
 }
 
