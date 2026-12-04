@@ -47,15 +47,14 @@ public:
     }
     const juce::String& whenShown() const { return when; }
 
-    /** On a frosted panel: held, it lifts as the cards do (PressLift), its
-     *  colour that of the mouse over it (the user, 2026-12-05). */
-    void setGlass(bool on) { glass = on; }
+    /** Held, it lifts as the cards do (PressLift), whatever the backdrop,
+     *  its colour that of the mouse over it (the user, 2026-12-05). */
     wizardui::PressLift& lift() { return lifting; }
 
     void mouseDown(const juce::MouseEvent& e) override
     {
         juce::Button::mouseDown(e);
-        if (glass && isEnabled())
+        if (isEnabled())
         {
             toFront(false); // above its neighbours while it moves
             lifting.press(e.position);
@@ -77,7 +76,7 @@ public:
         auto area = getLocalBounds().toFloat().reduced(0.0f, 2.0f);
         if (over || down)
         {
-            g.setColour(juce::Colours::white.withAlpha(down && !glass ? 0.09f : 0.06f));
+            g.setColour(juce::Colours::white.withAlpha(0.06f)); // held: as under the mouse, it lifts
             g.fillRoundedRectangle(area, 7.0f);
         }
         auto row = getLocalBounds().reduced(10, 0);
@@ -113,7 +112,6 @@ public:
     static constexpr float kLift = 1.02f; // a wide row: 5 % would reach past the panel
 
 private:
-    bool glass = false;
     wizardui::PressLift lifting{*this, kLift};
     // The folder, its end kept when it does not fit: "…/Sing/(Rei".
     juce::String folderText(int width) const
@@ -220,14 +218,40 @@ WelcomeOverlay::WelcomeOverlay()
             onBackdropChanged(name);
     };
     addAndMakeVisible(backdropChoice);
+    // Held, the screen's controls lift, whatever the backdrop (the user,
+    // 2026-12-05: the flat card had none of it).
+    freeModeCard.setLiftOnPress(true);
+    guidedCard.setLiftOnPress(true);
+    openFileButton.setLiftOnPress(true);
     backdrop.onReady = [this] { repaint(); }; // a new backdrop worked out
+    // A backdrop fading in or out: frames until it is done.
+    backdrop.onFrameWanted = [this]
+    {
+        if (fadeFrames != nullptr)
+            return;
+        fadeLast = juce::Time::getMillisecondCounterHiRes();
+        fadeFrames = std::make_unique<juce::VBlankAttachment>(this, [this] {
+            const double now = juce::Time::getMillisecondCounterHiRes();
+            backdrop.advanceFade(juce::jlimit(0.0, 50.0, now - fadeLast));
+            fadeLast = now;
+            repaint(card);
+            if (!backdrop.fading())
+                juce::MessageManager::callAsync([safe = juce::Component::SafePointer<WelcomeOverlay>(this)] {
+                    if (safe != nullptr && !safe->backdrop.fading())
+                        safe->fadeFrames.reset();
+                });
+        });
+    };
     refreshLocalisedText();
 }
 
 void WelcomeOverlay::setBackdrop(const juce::String& name)
 {
     welcomebackdrop::setCurrent(name);
-    backdropChoice.setChosen(welcomebackdrop::current());
+    // Picked on the row itself, its ring is already sliding there: set again,
+    // it would jump (the user, 2026-12-05: the slide never showed).
+    if (backdropChoice.getChosen() != welcomebackdrop::current())
+        backdropChoice.setChosen(welcomebackdrop::current());
     refreshLocalisedText(); // the glass on or off
     resized();               // the row's inset with it
 }
@@ -241,8 +265,6 @@ void WelcomeOverlay::refreshLocalisedText()
         const bool glass = welcomebackdrop::chosen() != nullptr;
         freeModeCard.setGlass(glass);
         guidedCard.setGlass(glass);
-        for (auto& row : recentButtons)
-            row->setGlass(glass);
         openFileButton.setGlass(glass);
         scaleChoice.setGlass(glass, glass); // the size in use in white
     }
@@ -273,7 +295,6 @@ void WelcomeOverlay::setRecentFiles(const juce::StringArray& paths, const std::m
             if (onOpenRecent)
                 onOpenRecent(file);
         };
-        button->setGlass(welcomebackdrop::chosen() != nullptr);
         addAndMakeVisible(*button);
         recentButtons.push_back(std::move(button));
         if (static_cast<int>(recentButtons.size()) >= kMaxRecent)

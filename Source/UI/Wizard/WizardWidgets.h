@@ -5,7 +5,7 @@
 #include "../../Utils/UI/Theme.h"
 #include "../../Utils/Localization.h"
 #include "../../Models/Project.h"
-#include "../../Utils/PlatformUtils.h"
+#include "../Components/Motion.h"
 
 #include <utility>
 #include <vector>
@@ -47,11 +47,7 @@ public:
     explicit PressLift(juce::Component& owner, float lifted = kScale) : component(owner), liftedScale(lifted) {}
 
     /** Whether to keep still (the system's Reduce Motion; tests set it). */
-    static std::function<bool()>& stillWanted()
-    {
-        static std::function<bool()> wanted = [] { return PlatformUtils::prefersReducedMotion(); };
-        return wanted;
-    }
+    static std::function<bool()>& stillWanted() { return motion::stillWanted(); }
 
     void press(juce::Point<float> at)
     {
@@ -220,9 +216,9 @@ public:
             colour = juce::Colour(0xFF3A3A3Au);
         else if (glass && !primary && (down || over))
             colour = juce::Colours::white.withAlpha(kGlassOver);
-        else if (down)
+        else if (down && !liftOnPress)
             colour = colour.darker(0.2f);
-        else if (over)
+        else if (over || down) // one that lifts when held keeps its colour
             colour = colour.brighter(0.12f);
         g.setColour(colour);
         g.fillRoundedRectangle(getLocalBounds().toFloat(), static_cast<float>(getHeight()) * 0.5f);
@@ -238,11 +234,14 @@ public:
         repaint();
     }
     PressLift& lift() { return lifting; }
+    /** Held, it lifts (PressLift) and keeps its colour - the welcome
+     *  screen's controls, whatever its backdrop (the user, 2026-12-05). */
+    void setLiftOnPress(bool on) { liftOnPress = on; }
 
     void mouseDown(const juce::MouseEvent& e) override
     {
         juce::TextButton::mouseDown(e);
-        if (glass && isEnabled())
+        if (liftOnPress && isEnabled())
             lifting.press(e.position);
     }
     void mouseDrag(const juce::MouseEvent& e) override
@@ -260,6 +259,7 @@ private:
     bool primary = false;
     bool glass = false;
     PressLift lifting{*this};
+    bool liftOnPress = false;
 };
 
 /** A line of text to press: "Open a project…", a recent file. */
@@ -352,7 +352,7 @@ public:
         }
         else if (isEnabled())
         {
-            g.setColour(down ? kRaised.darker(0.15f) : over ? kRaised.brighter(0.08f) : kRaised);
+            g.setColour(down && !liftOnPress ? kRaised.darker(0.15f) : over || down ? kRaised.brighter(0.08f) : kRaised);
             g.fillRoundedRectangle(bounds, kCorner);
             g.setColour(over ? kChosen : kOutline);
             g.drawRoundedRectangle(bounds, kCorner, over ? 1.5f : 1.0f);
@@ -389,11 +389,14 @@ public:
         repaint();
     }
     PressLift& lift() { return lifting; }
+    /** Held, it lifts (PressLift) and keeps its colour - the welcome
+     *  screen's controls, whatever its backdrop (the user, 2026-12-05). */
+    void setLiftOnPress(bool on) { liftOnPress = on; }
 
     void mouseDown(const juce::MouseEvent& e) override
     {
         juce::Button::mouseDown(e);
-        if (glass && isEnabled())
+        if (liftOnPress && isEnabled())
             lifting.press(e.position);
     }
     void mouseDrag(const juce::MouseEvent& e) override
@@ -411,6 +414,7 @@ private:
     juce::String title, detail;
     bool glass = false;
     PressLift lifting{*this};
+    bool liftOnPress = false;
 };
 
 /** A key of the key check: pressed, it is heard and chosen. The one chosen

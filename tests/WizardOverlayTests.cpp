@@ -4,6 +4,7 @@
 // (MainComponent_Wizard.cpp).
 #include "../Source/UI/MixerPanel.h"
 #include "../Source/UI/Wizard/WelcomeOverlay.h"
+#include "../Source/UI/Components/Motion.h"
 #include "../Source/UI/Wizard/WizardOverlay.h"
 #include "TestAssert.h"
 
@@ -1052,6 +1053,19 @@ void aHeldControlLifts()
     parent.addAndMakeVisible(card);
     card.setBounds(100, 70, 200, 60);
     card.setGlass(true);
+    // Not one of the welcome screen's: held, it stays (the wizard's cards).
+    {
+        static_cast<juce::Component&>(card).mouseDown(juce::MouseEvent(
+            juce::Desktop::getInstance().getMainMouseSource(), {200, 30}, {}, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, &card,
+            &card, juce::Time::getCurrentTime(), {200, 30}, juce::Time::getCurrentTime(), 1, false));
+        for (int i = 0; i < 30; ++i)
+            card.lift().advance(16.0);
+        CHECK(card.lift().currentScale() == 1.0f);
+        static_cast<juce::Component&>(card).mouseUp(juce::MouseEvent(
+            juce::Desktop::getInstance().getMainMouseSource(), {500, 500}, {}, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, &card,
+            &card, juce::Time::getCurrentTime(), {200, 30}, juce::Time::getCurrentTime(), 1, false));
+    }
+    card.setLiftOnPress(true);
     auto& lift = card.lift();
     const auto resting = wizardui::drawnBounds(card);
     lift.press({200, 60});
@@ -1097,9 +1111,9 @@ void aHeldControlLifts()
     PressLift::stillWanted() = [] { return false; };
 }
 
-// A recent file's row lifts too when held over a backdrop (the user,
-// 2026-12-05), 2 % (a wide row: 5 % would reach past the panel); on the
-// flat card it stays.
+// A recent file's row lifts too when held (the user, 2026-12-05), 2 % (a
+// wide row: 5 % would reach past the panel), on the flat card as on a
+// backdrop.
 void aRecentRowLifts()
 {
     using wizardui::PressLift;
@@ -1123,9 +1137,8 @@ void aRecentRowLifts()
                                        juce::Time::getCurrentTime(), 1, false));
         for (int i = 0; i < 60; ++i)
             welcome.recentLift(0).advance(16.0);
-        const bool glass = juce::String(backdrop) != "plain";
-        CHECK(std::abs(welcome.recentLift(0).currentScale() - (glass ? 1.02f : 1.0f)) < 0.001f);
-        CHECK((wizardui::drawnBounds(row) == resting) == !glass);
+        CHECK(std::abs(welcome.recentLift(0).currentScale() - 1.02f) < 0.001f); // on either
+        CHECK(wizardui::drawnBounds(row) != resting);
         welcome.recentLift(0).release();
         for (int i = 0; i < 60; ++i)
             welcome.recentLift(0).advance(16.0);
@@ -1135,52 +1148,185 @@ void aRecentRowLifts()
     folder.deleteRecursively();
 }
 
+// On the flat card too, the welcome screen's controls lift when held (the
+// user, 2026-12-05: the flat card had none of it).
+void theFlatCardLifts()
+{
+    motion::stillWanted() = [] { return false; };
+    welcomebackdrop::setCurrent("plain");
+    WelcomeOverlay welcome;
+    welcome.setSize(1000, 720);
+    for (auto* button : {&welcome.freeCard(), &welcome.wizardCard(), &welcome.openButton()})
+    {
+        const auto resting = wizardui::drawnBounds(*button);
+        const auto at = button->getLocalBounds().getCentre().toFloat();
+        static_cast<juce::Component&>(*button).mouseDown(juce::MouseEvent(
+            juce::Desktop::getInstance().getMainMouseSource(), at, {}, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, button, button,
+            juce::Time::getCurrentTime(), at, juce::Time::getCurrentTime(), 1, false));
+        auto* card = dynamic_cast<wizardui::ChoiceCard*>(button);
+        auto* pill = dynamic_cast<wizardui::PillButton*>(button);
+        auto& lift = card != nullptr ? card->lift() : pill->lift();
+        for (int i = 0; i < 60; ++i)
+            lift.advance(16.0);
+        CHECK(std::abs(lift.currentScale() - 1.05f) < 0.001f && wizardui::drawnBounds(*button) != resting);
+        lift.release();
+        for (int i = 0; i < 60; ++i)
+            lift.advance(16.0);
+        CHECK(wizardui::drawnBounds(*button) == resting);
+    }
+}
+
 // A change of backdrop is worked out on a thread of its own (the user,
 // 2026-12-05: switching lagged): the first paint at once; after a change the
 // picture there was stays until the new one is ready, then a repaint is asked.
 void theBackdropWorkedOutAside()
 {
     using namespace welcomebackdrop;
+    motion::stillWanted() = [] { return false; };
     welcomebackdrop::Cache cache;
-    int asked = 0;
+    int asked = 0, frames = 0;
     cache.onReady = [&] { ++asked; };
+    cache.onFrameWanted = [&] { ++frames; };
     juce::Image canvas(juce::Image::ARGB, 200, 120, true);
     const juce::Rectangle<int> area(0, 0, 200, 120);
     const auto pixel = [&] { return canvas.getPixelAt(100, 2); };
+    const auto paint = [&] {
+        canvas.clear(canvas.getBounds());
+        juce::Graphics g(canvas);
+        return cache.draw(g, area, 10.0f);
+    };
 
-    setCurrent("plain");
-    {
-        juce::Graphics g(canvas);
-        CHECK(!cache.draw(g, area, 10.0f)); // the flat card: none drawn
-    }
+    // What is there at first is just there: at once, no fade.
     setCurrent("indigo");
-    {
-        juce::Graphics g(canvas);
-        CHECK(cache.draw(g, area, 10.0f)); // the first: at once
-    }
-    CHECK(!cache.busy() && asked == 0);
+    CHECK(paint());
+    CHECK(!cache.busy() && !cache.fading() && asked == 0 && frames == 0);
     const auto indigoTop = pixel();
+    // Another: worked out aside, the old one shown meanwhile.
     setCurrent("lowtide");
-    {
-        juce::Graphics g(canvas);
-        CHECK(cache.draw(g, area, 10.0f));
-    }
-    CHECK(pixel() == indigoTop); // the old one, meanwhile
+    CHECK(paint());
+    CHECK(cache.busy() && pixel() == indigoTop);
     for (int i = 0; i < 100 && (cache.busy() || asked == 0); ++i)
         pump();
     CHECK(!cache.busy() && asked == 1);
-    {
-        juce::Graphics g(canvas);
-        CHECK(cache.draw(g, area, 10.0f));
-    }
-    CHECK(pixel() != indigoTop); // the new one
-    // The same again: nothing worked out, nothing asked.
-    {
-        juce::Graphics g(canvas);
-        cache.draw(g, area, 10.0f);
-    }
-    CHECK(!cache.busy() && asked == 1);
+    // Ready: it fades in over the old one (frames asked), then is all there.
+    CHECK(paint());
+    CHECK(cache.fading() && frames == 1 && pixel() == indigoTop); // the fade's first frame
+    cache.advanceFade(Cache::kFadeMs * 0.5);
+    CHECK(paint());
+    const auto halfway = pixel();
+    CHECK(halfway != indigoTop);
+    cache.advanceFade(Cache::kFadeMs);
+    CHECK(!cache.fading());
+    CHECK(paint());
+    const auto lowtideTop = pixel();
+    CHECK(lowtideTop != indigoTop && lowtideTop != halfway);
+    // The same again: nothing worked out, nothing faded.
+    CHECK(paint());
+    CHECK(!cache.busy() && !cache.fading() && asked == 1 && frames == 1);
+    // The flat card: the last one fades out over it.
     setCurrent("plain");
+    CHECK(!paint());
+    CHECK(cache.fading() && frames == 2);
+    cache.advanceFade(Cache::kFadeMs * 0.5);
+    CHECK(!paint());
+    CHECK(pixel().getAlpha() > 0 && pixel().getAlpha() < 255); // half gone
+    cache.advanceFade(Cache::kFadeMs);
+    CHECK(!paint());
+    CHECK(!cache.fading() && pixel().getAlpha() == 0);
+    // Reduce Motion: a shorter fade only.
+    motion::stillWanted() = [] { return true; };
+    setCurrent("lowtide");
+    paint();
+    for (int i = 0; i < 100 && cache.busy(); ++i)
+        pump();
+    paint();
+    CHECK(cache.fading());
+    cache.advanceFade(Cache::kStillFadeMs);
+    CHECK(!cache.fading());
+    motion::stillWanted() = [] { return false; };
+    setCurrent("plain");
+}
+
+// Picked on the welcome screen itself (the user, 2026-12-05: the ring did
+// not slide - the screen set the ring again, at once, as it changed the
+// backdrop): the ring slides, and the new backdrop, once worked out, fades in.
+void theRingSlidesOnTheScreen()
+{
+    motion::stillWanted() = [] { return false; };
+    welcomebackdrop::setCurrent("indigo");
+    WelcomeOverlay welcome;
+    welcome.setSize(1000, 720);
+    welcome.setBackdrop("indigo");
+    juce::String told;
+    welcome.onBackdropChanged = [&](const juce::String& name) { told = name; };
+    welcome.createComponentSnapshot(welcome.getLocalBounds()); // its first paint
+    auto& picker = welcome.backdropPicker();
+    picker.choose(4);
+    CHECK(told == "lowtide" && welcomebackdrop::current() == "lowtide");
+    CHECK(picker.isSliding()); // not set again at once
+    welcome.createComponentSnapshot(welcome.getLocalBounds()); // asks for it
+    bool faded = false;
+    for (int i = 0; i < 100 && !faded; ++i)
+    {
+        pump();
+        welcome.createComponentSnapshot(welcome.getLocalBounds());
+        faded = welcome.backdropFading();
+    }
+    CHECK(faded);
+    welcomebackdrop::setCurrent("plain");
+}
+
+// The shared curve (motion.md): cubic-bezier(0.32, 0.72, 0, 1).
+void theEasingCurve()
+{
+    CHECK(motion::ease(0.0f) == 0.0f && motion::ease(1.0f) == 1.0f);
+    CHECK(motion::ease(-1.0f) == 0.0f && motion::ease(2.0f) == 1.0f);
+    float last = 0.0f;
+    for (int i = 1; i <= 100; ++i)
+    {
+        const float now = motion::ease(i / 100.0f);
+        CHECK(now >= last);
+        last = now;
+    }
+    // Quick away, a long soft landing: well past half by a third of the way.
+    CHECK(motion::ease(1.0f / 3.0f) > 0.7f && motion::ease(0.5f) > 0.85f);
+}
+
+// The backdrop's ring slides to a sample pressed (the user, 2026-12-05):
+// its leading edge first, so it stretches into a pill on the way, at most
+// 15 % less tall; it ends round on the new sample; pressed on the way, it
+// goes on from where it is; with Reduce Motion it is there at once.
+void theRingSlides()
+{
+    using welcomebackdrop::Choice;
+    motion::stillWanted() = [] { return false; };
+    Choice picker;
+    picker.setSize(picker.widthNeeded(), 26);
+    picker.setChosen("plain");
+    const auto ringAt = [&](int index) { return picker.swatchBounds(index).expanded(Choice::kRing); };
+    CHECK(picker.ringBounds() == ringAt(0));
+    picker.choose(3); // rightward
+    CHECK(picker.isSliding() && picker.getChosen() == "harbor");
+    picker.advance(Choice::kSlideMs * 0.4);
+    auto ring = picker.ringBounds();
+    const float base = ringAt(0).getWidth();
+    CHECK(ring.getWidth() > base + 4.0f);           // stretched
+    CHECK(ring.getRight() > ringAt(1).getRight());  // the leading edge well on
+    CHECK(ring.getHeight() < base && ring.getHeight() >= base * (1.0f - Choice::kSqueeze) - 0.01f);
+    // Pressed on the way, back leftward: from where it is.
+    const auto midway = picker.ringBounds();
+    picker.choose(1);
+    picker.advance(16.0);
+    ring = picker.ringBounds();
+    CHECK(std::abs(ring.getRight() - midway.getRight()) < 12.0f); // no jump
+    CHECK(ring.getX() < midway.getX());                            // the left edge leads now
+    picker.advance(Choice::kSlideMs);
+    CHECK(!picker.isSliding() && picker.ringBounds() == ringAt(1));
+    // Reduce Motion: there at once.
+    motion::stillWanted() = [] { return true; };
+    picker.choose(4);
+    CHECK(!picker.isSliding() && picker.ringBounds() == ringAt(4));
+    motion::stillWanted() = [] { return false; };
 }
 } // namespace
 
@@ -1265,8 +1411,12 @@ int main()
     theWelcomeScreen();
     theWelcomeBackdrop();
     theBackdropWorkedOutAside();
+    theEasingCurve();
+    theRingSlides();
+    theRingSlidesOnTheScreen();
     aHeldControlLifts();
     aRecentRowLifts();
+    theFlatCardLifts();
     theFilesNoteFollowsTheRows();
     theFilesOfANewProject();
     severalLeadsOnTheFilesPage();

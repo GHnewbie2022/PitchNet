@@ -54,6 +54,7 @@ public:
     /** Shows the backdrop in use, without a callback. */
     void setBackdrop(const juce::String& name);
     welcomebackdrop::Choice& backdropPicker() { return backdropChoice; }
+    bool backdropFading() const { return backdrop.fading(); } // tests
 
     /** Shows the interface size in use, without a callback. */
     void setUiScale(int percent) { scaleChoice.setPercent(percent); }
@@ -94,6 +95,8 @@ private:
     std::vector<juce::File> recentFiles;
     juce::Rectangle<int> card, panel, footer;
     welcomebackdrop::Cache backdrop; // the card's gradient (WelcomeBackdrop.h)
+    std::unique_ptr<juce::VBlankAttachment> fadeFrames; // while the backdrop fades
+    double fadeLast = 0.0;
 
     LocalisationWatcher languageWatcher{[this] { refreshLocalisedText(); }};
 

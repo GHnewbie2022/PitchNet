@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../../JuceHeader.h"
+#include "../Components/Motion.h"
 
 #include <cmath>
 #include <functional>
@@ -347,15 +348,39 @@ public:
 
     ~Cache() { state->owner = nullptr; }
 
+    static constexpr float kFadeMs = 220.0f, kStillFadeMs = 150.0f; // Reduce Motion: a short fade only
+
     /** Draws the backdrop into `area` with its corners rounded, and the
-     *  panes on it; false with none chosen (the caller fills the flat card). */
+     *  panes on it; false with none chosen (the caller fills the flat card).
+     *  A new picture fades in over the one shown before (the flat card's
+     *  when there was none), and the flat card chosen, the last one fades
+     *  out over it (the user, 2026-12-05; motion.md): `onFrameWanted` asks
+     *  for frames while it fades, advanceFade() steps it. */
     bool draw(juce::Graphics& g, juce::Rectangle<int> area, float corner, const std::vector<Pane>& panes = {})
     {
         const auto* look = chosen();
+        const auto whole = area.toFloat();
+        const bool firstPaint = !painted; // what is there at first is just there: no fade
+        painted = true;
         if (look == nullptr || area.isEmpty())
+        {
+            // The flat card: what was shown fades out over it.
+            if (shownKey.look != nullptr)
+                startFade(shownPictures, {}, {});
+            if (fading() && !previous.backdrop.isNull())
+            {
+                juce::Graphics::ScopedSaveState save(g);
+                juce::Path rounded;
+                rounded.addRoundedRectangle(whole, corner);
+                g.reduceClipRegion(rounded);
+                g.setOpacity(1.0f - fadeAmount());
+                g.drawImage(previous.backdrop, whole);
+            }
             return false;
+        }
         Key key{look, {area.getWidth(), area.getHeight()}, g.getInternalContext().getPhysicalPixelScaleFactor()};
         Pictures shown;
+        Key readyKey;
         {
             const juce::ScopedLock lock(state->lock);
             if (!(state->readyKey == key) && !(state->pendingKey == key))
@@ -389,13 +414,29 @@ public:
                 }
             }
             shown = state->ready;
+            readyKey = state->readyKey;
         }
-        const auto whole = area.toFloat();
+        // Another look than the one shown, now ready (or the flat card's
+        // before): fade to it. A new size or scale of the same look: no fade.
+        if (readyKey.look != shownKey.look && !firstPaint)
+            startFade(shownKey.look != nullptr ? shownPictures : Pictures{}, shown, readyKey);
+        else
+        {
+            shownPictures = shown;
+            shownKey = readyKey;
+        }
+        const float amount = fading() ? fadeAmount() : 1.0f;
+        const bool under = fading() && !previous.backdrop.isNull();
+
         juce::Graphics::ScopedSaveState save(g);
         juce::Path rounded;
         rounded.addRoundedRectangle(whole, corner);
         g.reduceClipRegion(rounded);
+        if (under)
+            g.drawImage(previous.backdrop, whole);
+        g.setOpacity(amount);
         g.drawImage(shown.backdrop, whole);
+        g.setOpacity(1.0f);
         for (const auto& pane : panes)
         {
             juce::Path shape;
@@ -403,7 +444,11 @@ public:
             {
                 juce::Graphics::ScopedSaveState inPane(g);
                 g.reduceClipRegion(shape);
+                if (under)
+                    g.drawImage(previous.frost, whole);
+                g.setOpacity(under ? amount : 1.0f);
                 g.drawImage(shown.frost, whole);
+                g.setOpacity(1.0f);
                 g.setColour(juce::Colours::black.withAlpha(pane.darken));
                 g.fillRect(pane.bounds);
             }
@@ -412,6 +457,19 @@ public:
             g.drawRoundedRectangle(pane.bounds.reduced(0.5f), pane.corner, 1.0f);
         }
         return true;
+    }
+
+    std::function<void()> onFrameWanted; // message thread: frames while it fades
+
+    bool fading() const { return fadeLeft > 0.0f; }
+    /** How far the fade has come (0..1, on the shared curve). */
+    float fadeAmount() const { return fading() ? motion::ease(1.0f - fadeLeft / fadeTotal) : 1.0f; }
+    /** One step of `ms` of the fade (the screen's frames; tests). */
+    void advanceFade(double ms)
+    {
+        fadeLeft = juce::jmax(0.0f, fadeLeft - static_cast<float>(ms));
+        if (!fading())
+            previous = {};
     }
 
     /** Whether a change is still being worked out (tests). */
@@ -453,6 +511,23 @@ private:
         return made;
     }
 
+    void startFade(const Pictures& from, const Pictures& to, const Key& toKey)
+    {
+        previous = from;
+        shownPictures = to;
+        shownKey = toKey;
+        fadeTotal = motion::stillWanted()() ? kStillFadeMs : kFadeMs;
+        fadeLeft = fadeTotal;
+        if (onFrameWanted)
+            onFrameWanted();
+    }
+
+    // Message thread: what is shown, what fades out under it, how far.
+    Pictures shownPictures, previous;
+    Key shownKey;
+    float fadeLeft = 0.0f, fadeTotal = kFadeMs;
+    bool painted = false;
+
     std::shared_ptr<State> state = [this] {
         auto made = std::make_shared<State>();
         made->owner = this;
@@ -461,21 +536,38 @@ private:
 };
 
 /** The row of round samples the backdrop is chosen with: the flat card,
- *  then the gradients; the one in use ringed. Its tooltip names the one
- *  under the mouse (`nameOf`). */
+ * then the gradients; the one in use ringed. Its tooltip names the one
+ * under the mouse (`nameOf`).
+ *
+ * The ring slides to a sample pressed (the user, 2026-12-05; motion.md):
+ * about 300 ms on the shared curve, its leading edge first and its trailing
+ * edge after, so it stretches into a pill on the way (at most 15 % less
+ * tall) and settles round; pressed again on the way, it goes on from where
+ * it is. With Reduce Motion it is at the new sample at once. */
 class Choice : public juce::Component, public juce::SettableTooltipClient
 {
 public:
     static constexpr int kSwatch = 18, kGap = 8;
+    static constexpr float kRing = 2.5f;      // the ring's room round a sample
+    static constexpr float kSlideMs = 300.0f;
+    static constexpr float kLead = 0.25f;     // how far ahead the leading edge sets off
+    static constexpr float kSqueeze = 0.15f;  // how much less tall, stretched most
 
     std::function<void(const juce::String&)> onChosen;
     std::function<juce::String(const juce::String&)> nameOf;
 
     Choice() { setMouseCursor(juce::MouseCursor::PointingHandCursor); }
     int widthNeeded() const { return choices().size() * (kSwatch + kGap) - kGap + 4; }
+
+    /** Shows `name` as chosen, the ring there at once (no slide). */
     void setChosen(const juce::String& name)
     {
         chosenName = known(name);
+        sliding = false;
+        frames.reset();
+        const auto rest = restingRing();
+        left = rest.getX();
+        right = rest.getRight();
         repaint();
     }
     juce::String getChosen() const { return chosenName; }
@@ -494,32 +586,105 @@ public:
         return -1;
     }
 
+    /** The ring as drawn now (tests). */
+    juce::Rectangle<float> ringBounds() const
+    {
+        const float base = kSwatch + 2.0f * kRing;
+        const float stretch = juce::jlimit(0.0f, 1.0f, (right - left - base) / static_cast<float>(kSwatch + kGap));
+        const float height = base * (1.0f - kSqueeze * stretch);
+        const float centreY = static_cast<float>(getHeight()) * 0.5f;
+        return {left, centreY - height * 0.5f, right - left, height};
+    }
+    bool isSliding() const { return sliding; }
+
+    void resized() override
+    {
+        if (!sliding)
+            setChosen(chosenName);
+    }
+
     void paint(juce::Graphics& g) override
     {
         for (int i = 0; i < choices().size(); ++i)
         {
             const auto area = swatchBounds(i);
             paintSwatch(g, area, lookOf(choices()[i]));
-            const bool on = choices()[i] == chosenName;
-            g.setColour(juce::Colours::white.withAlpha(on ? 0.95f : i == hovered ? 0.6f : 0.28f));
-            g.drawEllipse(on ? area.expanded(2.5f) : area.reduced(0.5f), on ? 1.5f : 1.0f);
+            g.setColour(juce::Colours::white.withAlpha(i == hovered ? 0.6f : 0.28f));
+            g.drawEllipse(area.reduced(0.5f), 1.0f);
         }
+        const auto ring = ringBounds();
+        g.setColour(juce::Colours::white.withAlpha(0.95f));
+        g.drawRoundedRectangle(ring, ring.getHeight() * 0.5f, 1.5f);
     }
     void mouseMove(const juce::MouseEvent& e) override { hover(indexAt(e.position)); }
     void mouseExit(const juce::MouseEvent&) override { hover(-1); }
     void mouseUp(const juce::MouseEvent& e) override { choose(indexAt(e.position)); }
 
-    /** The sample at `index` pressed: chosen and told, unless it already was. */
+    /** The sample at `index` pressed: chosen and told, unless it already was;
+     *  the ring slides there. */
     void choose(int index)
     {
         if (index < 0 || index >= choices().size() || choices()[index] == chosenName)
             return;
-        setChosen(choices()[index]);
+        chosenName = choices()[index];
+        slideTo(restingRing());
         if (onChosen)
             onChosen(chosenName);
     }
 
+    /** One step of `ms` (the screen's frames; tests). */
+    void advance(double ms)
+    {
+        if (!sliding)
+            return;
+        elapsed += static_cast<float>(ms);
+        const float t = elapsed / kSlideMs;
+        const float lead = motion::ease(t / (1.0f - kLead));
+        const float trail = motion::ease((t - kLead) / (1.0f - kLead));
+        const bool rightward = toLeft >= fromLeft;
+        const auto mix = [](float a, float b, float k) { return a + (b - a) * k; };
+        right = mix(fromRight, toRight, rightward ? lead : trail);
+        left = mix(fromLeft, toLeft, rightward ? trail : lead);
+        if (t >= 1.0f)
+        {
+            left = toLeft;
+            right = toRight;
+            sliding = false;
+            frames.reset(); // still: no more frames
+        }
+        repaint();
+    }
+
 private:
+    juce::Rectangle<float> restingRing() const
+    {
+        const int index = juce::jmax(0, choices().indexOf(chosenName));
+        return swatchBounds(index).expanded(kRing);
+    }
+    void slideTo(juce::Rectangle<float> to)
+    {
+        if (motion::stillWanted()())
+        {
+            setChosen(chosenName);
+            return;
+        }
+        fromLeft = left;
+        fromRight = right;
+        toLeft = to.getX();
+        toRight = to.getRight();
+        elapsed = 0.0f;
+        sliding = true;
+        if (frames == nullptr)
+        {
+            last = juce::Time::getMillisecondCounterHiRes();
+            frames = std::make_unique<juce::VBlankAttachment>(this, [this] {
+                const double now = juce::Time::getMillisecondCounterHiRes();
+                const double ms = juce::jlimit(0.0, 50.0, now - last);
+                last = now;
+                advance(ms);
+            });
+        }
+    }
     void hover(int index)
     {
         if (index == hovered)
@@ -528,7 +693,13 @@ private:
         setTooltip(index >= 0 && nameOf ? nameOf(choices()[index]) : juce::String());
         repaint();
     }
+
     juce::String chosenName{"plain"};
     int hovered = -1;
+    float left = 0.0f, right = 0.0f; // the ring's edges now
+    float fromLeft = 0.0f, fromRight = 0.0f, toLeft = 0.0f, toRight = 0.0f, elapsed = 0.0f;
+    bool sliding = false;
+    std::unique_ptr<juce::VBlankAttachment> frames;
+    double last = 0.0;
 };
 } // namespace welcomebackdrop
