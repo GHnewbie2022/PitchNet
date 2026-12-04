@@ -17,10 +17,13 @@
 4. 背景（WelcomeBackdrop.h，使用者決定 2026-12-05）：
    1. 預設是平的深灰卡片（A）。底部「背景」那一排 5 個小圓色票可切換：預設、Indigo hour、Fuji morning、Harbor dawn、Low tide。點了馬上換，存在 config.json 的 `welcomeBackdrop`（plain／indigo／fuji／harbor／lowtide），全域；不認得的值當成預設。
    2. 4 種漸層取自 Damir Sokolovsky 公開分享、可自由取用的 20 組漸層，每組 5 個停點全用、上下漸層、深的一端在上（Fuji 與 Low tide 上下顛倒），讓白色標題讀得清楚。Indigo、Harbor、Low tide 加細顆粒，Fuji 加等高線帶。
-   3. 選了漸層時，模式卡、最近開啟面板、介面大小切換鈕、「開啟其他檔案」、底部「背景」那一排都是玻璃：後面的背景模糊、邊緣約 12 點把背景往內拉（折射厚度）、上緣亮下緣淡的反光、再調暗讓白字可讀。做法參考 Bilal Abdullah Gürşen 的 liquid glass（MIT，網頁 WebGL 元件），在這裡自己重寫。它的彈簧動畫還沒做（見 motion.md、todo.md）。
+   3. 選了漸層時，模式卡、最近開啟面板、介面大小切換鈕、「開啟其他檔案」、底部「背景」那一排都是平面霧面玻璃（使用者 2026-12-05，參考一個網站的霧面按鈕）：後面的背景模糊、顏色飽和度略提高、再依位置調暗讓白字可讀，四周一圈很淡的細線；沒有厚度、沒有反光。
+      1. 滑過：疊 10% 的白、細邊變亮。
+      2. 按住：顏色不變，放大 5%（最近開啟的列 2%）、朝滑鼠方向被拉過去最多 6 點，放開彈回（見 motion.md 第 3 節）。最近開啟的列在使用者 2026-12-05 要求下補上同樣的手感。
+      3. 介面大小選中的那一格：80% 白底、深色字。
    4. 背景與玻璃只在第一次畫、卡片大小或介面倍率改變、或換背景時算一次，存成圖片後直接貼。換背景時在背景執行緒算，算好之前先顯示原本的畫面（使用者 2026-12-05 回報切換會卡；介面 200%＋Retina 時主執行緒原本要停 50～90 ms）；第一次打開沒有舊畫面可顯示，當場算。玻璃的模糊在每點 1 像素的解析度上算再放大取樣。
    5. 「背景」那一排在預設（A）時也墊同樣大小的平底，色票位置不隨背景移動（使用者 2026-12-05）。
-   6. 不採用：只取各組最深一段（太單色）；不透明深灰卡片放在漸層上（像挖洞）；照原作方向的 Fuji（上方米色，白字看不清）。
+   6. 不採用：只取各組最深一段（太單色）；立體玻璃（邊緣折射＋上緣反光，參考 liquid glass 做的第一版，使用者覺得太立體）；主要動作整塊實心白（太亮）；按住時疊半透明白並改深色字（使用者要外型變化、不要變色）；不透明深灰卡片放在漸層上（像挖洞）；照原作方向的 Fuji（上方米色，白字看不清）。
    7. 只有歡迎畫面；小精靈其他頁、主畫面、外掛都沒有。
 
 ## 小精靈的流程
@@ -111,7 +114,7 @@
 ## 測試開關與工具
 
 1. PITCHNET_WIZARD_VOICE_FILE、PITCHNET_WIZARD_BACKING_FILE：小精靈選檔不開系統視窗。PITCHNET_WIZARD_SCRIPT：照文字檔按小精靈的按鈕。
-2. PITCHNET_WELCOME_BACKDROP=plain|indigo|fuji|harbor|lowtide：蓋過設定（截圖用，`WarpRender - 輸出.png --wizard-shot welcome`）。
+2. PITCHNET_WELCOME_BACKDROP=plain|indigo|fuji|harbor|lowtide：蓋過設定（截圖用，`WarpRender - 輸出.png --wizard-shot welcome`）。PITCHNET_WELCOME_STATES="free:over,wizard:down,open:over"：截圖時讓按鈕顯示成滑過或按住（只有顏色狀態，沒有放大動畫）。
 3. PITCHNET_SILENT_OUTPUT：輸出無聲、走帶照走。PITCHNET_SAVE_FILE：存檔不開系統視窗。
 4. WarpRender：--key（印出判調的中間數字）、--key-audition 伴奏 主音 起點秒數、--wizard-shot、--app-op key、--app-op lock、--shot 的 --keys／--lock／--scale on。
 5. 調式名稱在繁體中文介面維持英文（使用者要求）。
