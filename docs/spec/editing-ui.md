@@ -32,7 +32,7 @@
 1. 全域（config.json 的 `editPreferences`，一改就存、不必存檔、所有專案與所有外掛視窗共用；使用者決定 2026-12-03：「格線應該是要 global 才對」）：格線、橫軸（時間／節拍）、拖曳吸附的開關與模式、雙擊吸附、工具列 Snap。預設：自適應、節拍、拖曳吸附關（半音階）、雙擊吸附音高置中、Snap 關。
 2. 留在專案：速度、拍號、A4 基準、調性與格線底色的音階模式。MIDI 參考跟著那條人聲軌，除錯紀錄跟著專案。
 3. 專案檔與軌道檔不存、也不讀那 6 個值（舊檔裡有的略過）。
-4. 語言、亮度、介面大小、顯示呼吸聲與齒音本來就在 config.json。
+4. 語言、亮度、介面大小、顯示呼吸聲與齒音本來就在 config.json。歡迎畫面的背景（`welcomeBackdrop`）也在這裡，見 wizard-and-key.md。
 5. 「橫軸」區塊每項一行：○ 時間、○ 節拍、拍號、格線、速度，值對齊成一欄。標題叫「橫軸」是使用者指定（叫「時間」會跟選項重名）。
 6. 速度、A4、亮度不吃滾輪（滾輪留給面板捲動）；亮度 Cmd+點回 100%。面板在矮視窗可捲動。
 
@@ -102,4 +102,4 @@
 
 1. 環境變數：`PITCHNET_UI_SCALE_SCRIPT`、`PITCHNET_TOOLTIP_AT="x,y …"`（螢幕點）、`PITCHNET_LANG`、`PITCHNET_NOTE_COLOURING`、`PITCHNET_AUDITION_CHECK`。
 2. WarpRender 截圖：`--shot`（`--lane` 加伴奏列）、`--panel-shot`、`--toolbar-shot`（印出最小寬度）、`--tooltip-shot`。
-3. config.json（~/Library/PitchNet/）：`editPreferences`、`uiScalePercent`、`pluginUiScalePercent`、`noteColouring`、`trackListWidth`、`tidyTrackNames`、`recentOpened`。
+3. config.json（~/Library/PitchNet/）：`editPreferences`、`uiScalePercent`、`pluginUiScalePercent`、`welcomeBackdrop`、`noteColouring`、`trackListWidth`、`tidyTrackNames`、`recentOpened`。
