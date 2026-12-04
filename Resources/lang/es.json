@@ -420,6 +420,8 @@
   "export.mix_over_title": "La mezcla supera 0 dBFS",
   "export.mix_over": "El pico de la mezcla es de {peak} dBFS. En un archivo de 16 o 24 bits se recorta lo que supera 0 dBFS. Baja un fader y exporta de nuevo para evitarlo.",
   "welcome.clear_recent": "Borrar",
+  "welcome.backdrop": "Fondo",
+  "welcome.backdrop_plain": "Predeterminado",
   "welcome.recent": "Recientes",
   "welcome.open_other": "Abrir otro archivo…",
   "welcome.no_recent": "Aún no se ha abierto ningún archivo.",

@@ -121,6 +121,10 @@ public:
    *  and save all of it; the other may have chosen its size since), else
    *  `mine`. */
   static int sizeToSave(bool chosenHere, int mine, const juce::var &stored, const juce::Identifier &key);
+  /** The welcome screen's backdrop (WelcomeBackdrop.h: plain, indigo,
+   *  fuji, harbor, lowtide; the user, 2026-12-05: plain by default). */
+  juce::String getWelcomeBackdrop() const { return welcomeBackdrop; }
+  void setWelcomeBackdrop(const juce::String &name) { welcomeBackdrop = name; }
   bool getShowBreathsAndSibilance() const { return showBreathsAndSibilance; }
   void setNoiseVisibility(bool show) { showBreathsAndSibilance = show; }
   bool getLiveAuditionEnabled() const { return liveAuditionEnabled; }
@@ -226,6 +230,7 @@ private:
   juce::String audioDeviceState;
   juce::String skippedUpdateVersion;
   double uiBrightnessPercent = 100.0;
+  juce::String welcomeBackdrop{"plain"};
   int uiScalePercent = uiscale::kDefault;
   int pluginUiScalePercent = uiscale::kDefault;
   bool uiScaleChosenHere = false;

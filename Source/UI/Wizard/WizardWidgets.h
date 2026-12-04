@@ -79,8 +79,12 @@ public:
     void paintButton(juce::Graphics& g, bool over, bool down) override
     {
         auto colour = primary ? juce::Colour(0xFF3F7FC4u) : juce::Colour(0xFF5B5B5Bu);
+        if (glass && !primary)
+            colour = juce::Colours::transparentBlack; // the glass under it is the screen's
         if (!isEnabled())
             colour = juce::Colour(0xFF3A3A3Au);
+        else if (glass && !primary && (down || over))
+            colour = juce::Colours::white.withAlpha(down ? 0.04f : 0.10f);
         else if (down)
             colour = colour.darker(0.2f);
         else if (over)
@@ -92,8 +96,12 @@ public:
         g.drawFittedText(getButtonText(), getLocalBounds().reduced(10, 0), juce::Justification::centred, 1);
     }
 
+    /** Over a backdrop: see-through (WelcomeBackdrop.h). */
+    void setGlass(bool on) { glass = on; repaint(); }
+
 private:
     bool primary = false;
+    bool glass = false;
 };
 
 /** A line of text to press: "Open a project…", a recent file. */
@@ -171,7 +179,19 @@ public:
     void paintButton(juce::Graphics& g, bool over, bool down) override
     {
         const auto bounds = getLocalBounds().toFloat().reduced(1.0f);
-        if (isEnabled())
+        if (isEnabled() && glass)
+        {
+            // Over a backdrop: the glass under it is drawn by the screen
+            // (WelcomeBackdrop.h); here only a touch of light when over it.
+            if (over || down)
+            {
+                g.setColour(down ? juce::Colours::black.withAlpha(0.12f) : juce::Colours::white.withAlpha(0.06f));
+                g.fillRoundedRectangle(bounds, kCorner);
+                g.setColour(kChosen.withAlpha(0.8f));
+                g.drawRoundedRectangle(bounds, kCorner, 1.5f);
+            }
+        }
+        else if (isEnabled())
         {
             g.setColour(down ? kRaised.darker(0.15f) : over ? kRaised.brighter(0.08f) : kRaised);
             g.fillRoundedRectangle(bounds, kCorner);
@@ -203,8 +223,12 @@ public:
         g.drawFittedText(detail, text, juce::Justification::topLeft, 4, 0.9f);
     }
 
+    /** Over a backdrop: see-through (WelcomeBackdrop.h). */
+    void setGlass(bool on) { glass = on; repaint(); }
+
 private:
     juce::String title, detail;
+    bool glass = false;
 };
 
 /** A key of the key check: pressed, it is heard and chosen. The one chosen

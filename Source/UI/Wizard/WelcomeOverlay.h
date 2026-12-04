@@ -3,6 +3,7 @@
 #include "WizardWidgets.h"
 #include "../Components/UiScaleChoice.h"
 #include "../../Utils/Localization.h"
+#include "WelcomeBackdrop.h"
 
 #include <functional>
 #include <map>
@@ -48,6 +49,12 @@ public:
     /** Another interface size (100, 150, 200) was picked, top right. */
     std::function<void(int percent)> onUiScaleChanged;
 
+    /** Another backdrop was picked, at the bottom (WelcomeBackdrop.h). */
+    std::function<void(const juce::String& name)> onBackdropChanged;
+    /** Shows the backdrop in use, without a callback. */
+    void setBackdrop(const juce::String& name);
+    welcomebackdrop::Choice& backdropPicker() { return backdropChoice; }
+
     /** Shows the interface size in use, without a callback. */
     void setUiScale(int percent) { scaleChoice.setPercent(percent); }
 
@@ -73,15 +80,19 @@ private:
     void refreshLocalisedText();
     int cardHeight() const;
     int headingWidth() const; // "Recent", as painted
+    int backdropLabelWidth() const; // "Background", as painted
+    juce::Rectangle<int> footerPill() const; // the glass under "Background" and its samples
 
     class RecentRow;
     wizardui::ChoiceCard freeModeCard, guidedCard;
     wizardui::PillButton openFileButton;
     wizardui::LinkButton clearRecentButton;
     UiScaleChoice scaleChoice;
+    welcomebackdrop::Choice backdropChoice;
     std::vector<std::unique_ptr<RecentRow>> recentButtons;
     std::vector<juce::File> recentFiles;
-    juce::Rectangle<int> card, panel;
+    juce::Rectangle<int> card, panel, footer;
+    welcomebackdrop::Cache backdrop; // the card's gradient (WelcomeBackdrop.h)
 
     LocalisationWatcher languageWatcher{[this] { refreshLocalisedText(); }};
 

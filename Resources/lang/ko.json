@@ -420,6 +420,8 @@
   "export.mix_over_title": "믹스가 0 dBFS를 넘습니다",
   "export.mix_over": "믹스의 피크는 {peak} dBFS입니다. 16/24비트 파일에서는 0 dBFS를 넘는 부분이 클리핑됩니다. 페이더를 낮춘 뒤 다시 내보내면 피할 수 있습니다.",
   "welcome.clear_recent": "지우기",
+  "welcome.backdrop": "배경",
+  "welcome.backdrop_plain": "기본",
   "welcome.recent": "최근 연 파일",
   "welcome.open_other": "다른 파일 열기…",
   "welcome.no_recent": "아직 연 파일이 없습니다.",

@@ -18,6 +18,7 @@ constexpr int kRowHeight = 46;
 constexpr int kEmptyHeight = 44;
 constexpr int kOpenWidth = 150, kClearWidth = 56;
 constexpr int kKindWidth = 64, kWhenWidth = 92;
+constexpr int kFooterHeight = 26; // "Background" and its samples, under the panel
 
 const juce::Colour kKindColours[] = {juce::Colour(0xFFE8A33Du),  // a project of several tracks
                                      juce::Colour(0xFF6FB6FFu),  // a project
@@ -174,13 +175,46 @@ WelcomeOverlay::WelcomeOverlay()
             onUiScaleChanged(percent);
     };
     addAndMakeVisible(scaleChoice);
+    backdropChoice.setChosen(welcomebackdrop::current());
+    backdropChoice.nameOf = [](const juce::String& name)
+    {
+        if (name == "indigo") return juce::String("Indigo hour");
+        if (name == "fuji") return juce::String("Fuji morning");
+        if (name == "harbor") return juce::String("Harbor dawn");
+        if (name == "lowtide") return juce::String("Low tide");
+        return TR("welcome.backdrop_plain");
+    };
+    backdropChoice.onChosen = [this](const juce::String& name)
+    {
+        setBackdrop(name);
+        if (onBackdropChanged)
+            onBackdropChanged(name);
+    };
+    addAndMakeVisible(backdropChoice);
+    backdrop.onReady = [this] { repaint(); }; // a new backdrop worked out
     refreshLocalisedText();
+}
+
+void WelcomeOverlay::setBackdrop(const juce::String& name)
+{
+    welcomebackdrop::setCurrent(name);
+    backdropChoice.setChosen(welcomebackdrop::current());
+    refreshLocalisedText(); // the glass on or off
+    resized();               // the row's inset with it
 }
 
 void WelcomeOverlay::refreshLocalisedText()
 {
     // Names alone: the lines of what each does said nothing the name does
     // not (the user, 2026-11-27).
+    // Over a backdrop the cards, the picker and the button are see-through.
+    {
+        const bool glass = welcomebackdrop::chosen() != nullptr;
+        freeModeCard.setGlass(glass);
+        guidedCard.setGlass(glass);
+        openFileButton.setGlass(glass);
+        scaleChoice.setGlass(glass);
+    }
     freeModeCard.setTexts(TR("welcome.free"), {});
     guidedCard.setTexts(TR("welcome.wizard"), {});
     openFileButton.setButtonText(TR("welcome.open_other"));
@@ -234,7 +268,18 @@ int WelcomeOverlay::cardHeight() const
 {
     const int rows = recentButtons.empty() ? kEmptyHeight : kRowHeight * static_cast<int>(recentButtons.size());
     return kPad + kTitleHeight + kGap + kCardsHeight + kGap + 6 + kPanelPad + kPanelHeadHeight + 4 + rows +
-           kPanelPad + kPad;
+           kPanelPad + kGap + kFooterHeight + kPad - 6;
+}
+
+juce::Rectangle<int> WelcomeOverlay::footerPill() const
+{
+    return footer.withWidth(backdropChoice.getRight() - footer.getX() + 10).expanded(0, 2);
+}
+
+int WelcomeOverlay::backdropLabelWidth() const
+{
+    return static_cast<int>(std::ceil(juce::GlyphArrangement::getStringWidth(AppFont::getFont(13.0f),
+                                                                             TR("welcome.backdrop"))));
 }
 
 int WelcomeOverlay::headingWidth() const
@@ -260,6 +305,16 @@ void WelcomeOverlay::resized()
     guidedCard.setBounds(cards);
     area.removeFromTop(kGap + 6);
 
+    // Under the panel: "Background" and its samples.
+    footer = area.removeFromBottom(kFooterHeight);
+    area.removeFromBottom(kGap - 6);
+    // The row sits in a pill (of glass over a backdrop, flat on the plain
+    // card), the label a little in: the samples stay put as the backdrop
+    // changes (the user, 2026-12-05).
+    const int inset = 12;
+    backdropChoice.setBounds(footer.withTrimmedLeft(inset + backdropLabelWidth() + 10)
+                                 .withWidth(backdropChoice.widthNeeded()));
+
     // The panel: its head ("Recent", then "Open another file…" and "Clear"
     // at the right), then a row a file.
     panel = area;
@@ -277,24 +332,56 @@ void WelcomeOverlay::resized()
 void WelcomeOverlay::paint(juce::Graphics& g)
 {
     wizardui::paintCard(g, getLocalBounds(), card);
+    // The panes of glass, under the cards, the picker, the button and the panel.
+    std::vector<welcomebackdrop::Pane> panes;
+    const auto paneOf = [this](juce::Rectangle<int> r, float corner, float darken) {
+        return welcomebackdrop::Pane{r - card.getPosition(), corner, darken};
+    };
+    panes.push_back(paneOf(freeModeCard.getBounds().reduced(1), wizardui::kCorner, 0.32f));
+    panes.push_back(paneOf(guidedCard.getBounds().reduced(1), wizardui::kCorner, 0.32f));
+    panes.push_back(paneOf(panel, 8.0f, 0.5f));
+    panes.push_back(paneOf(scaleChoice.getBounds(), 5.0f, 0.32f));
+    panes.push_back(paneOf(openFileButton.getBounds(), static_cast<float>(openFileButton.getHeight()) * 0.5f, 0.2f));
+    // "Background" and its samples: a pill of glass, so they read on a light bottom.
+    panes.push_back(paneOf(footerPill(), static_cast<float>(footer.getHeight()) * 0.5f + 2.0f, 0.35f));
+    const bool backdropDrawn = backdrop.draw(g, card, wizardui::kCorner, panes);
     auto area = card.reduced(kPad);
-    g.setColour(wizardui::kText);
+    const bool dark = backdropDrawn && welcomebackdrop::darkText();
+    g.setColour(dark ? juce::Colour(0xFF2B2F3Fu) : wizardui::kText);
     g.setFont(AppFont::getBoldFont(19.0f));
     auto titleRow = area.removeFromTop(kTitleHeight);
     {
         // "Interface size", right-aligned against the picker.
         auto label = titleRow.withTrimmedRight(kScaleChoiceWidth + 10);
         g.drawText(TR("welcome.title"), titleRow, juce::Justification::centredLeft, true);
-        g.setColour(APP_COLOR_TEXT_MUTED);
+        g.setColour(dark ? juce::Colour(0xFF5A5F70u) : APP_COLOR_TEXT_MUTED);
         g.setFont(AppFont::getFont(13.0f));
         g.drawText(TR("param.ui_scale"), label, juce::Justification::centredRight, true);
     }
+    // "Background", before its samples (on its glass, in the text's colour).
+    g.setColour(backdropDrawn ? wizardui::kText.withAlpha(0.85f) : APP_COLOR_TEXT_MUTED);
+    g.setFont(AppFont::getFont(13.0f));
+    if (!backdropDrawn)
+    {
+        // The same pill as over a backdrop, flat: a well of the card.
+        const auto pill = footerPill().toFloat();
+        g.setColour(wizardui::kInset);
+        g.fillRoundedRectangle(pill, pill.getHeight() * 0.5f);
+        g.setColour(wizardui::kOutline.withAlpha(0.5f));
+        g.drawRoundedRectangle(pill.reduced(0.5f), pill.getHeight() * 0.5f, 0.75f);
+    }
+    g.setColour(backdropDrawn ? wizardui::kText.withAlpha(0.85f) : APP_COLOR_TEXT_MUTED);
+    g.drawText(TR("welcome.backdrop"), footer.withTrimmedLeft(12), juce::Justification::centredLeft, true);
 
     // The panel of recent files: a well of its own, its head in the text's colour.
-    g.setColour(wizardui::kInset);
-    g.fillRoundedRectangle(panel.toFloat(), 8.0f);
-    g.setColour(wizardui::kOutline.withAlpha(0.5f));
-    g.drawRoundedRectangle(panel.toFloat().reduced(0.5f), 8.0f, 0.75f);
+    // Over the backdrop the well is a pane of glass, drawn with it.
+    if (!backdropDrawn)
+    {
+        g.setColour(wizardui::kInset);
+        g.fillRoundedRectangle(panel.toFloat(), 8.0f);
+        g.setColour(wizardui::kOutline.withAlpha(0.5f));
+        g.drawRoundedRectangle(panel.toFloat().reduced(0.5f), 8.0f, 0.75f);
+    }
     auto inside = panel.reduced(kPanelPad);
     auto head = inside.removeFromTop(kPanelHeadHeight);
     g.setColour(wizardui::kText);

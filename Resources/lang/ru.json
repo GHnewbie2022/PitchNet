@@ -462,6 +462,8 @@
   "export.mix_over_title": "Микс превышает 0 dBFS",
   "export.mix_over": "Пик микса — {peak} dBFS. В 16- и 24-битном файле всё, что выше 0 dBFS, обрезается. Убавьте фейдер и экспортируйте снова.",
   "welcome.clear_recent": "Очистить",
+  "welcome.backdrop": "Фон",
+  "welcome.backdrop_plain": "По умолчанию",
   "welcome.recent": "Недавние",
   "welcome.open_other": "Открыть другой файл…",
   "welcome.no_recent": "Пока нет открытых файлов.",

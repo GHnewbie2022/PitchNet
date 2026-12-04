@@ -982,6 +982,104 @@ void theDoorOnTheLeftPanel()
     pump();
     CHECK(opened == 1);
 }
+
+// The welcome screen's backdrop (WelcomeBackdrop.h; the user, 2026-12-05):
+// the flat card by default; four gradients to choose at the bottom; a name
+// that is not one of them is the flat card; the picker says what is chosen.
+void theWelcomeBackdrop()
+{
+    using namespace welcomebackdrop;
+    CHECK(choices() == juce::StringArray({"plain", "indigo", "fuji", "harbor", "lowtide"}));
+    CHECK(known("plain") == "plain" && known("fuji") == "fuji" && known("lowtide") == "lowtide");
+    CHECK(known("") == "plain" && known("cedar") == "plain" && known("kyoto") == "plain");
+    CHECK(lookOf("plain") == nullptr && lookOf("indigo") != nullptr && lookOf("cedar") == nullptr);
+    for (const auto& name : choices())
+        if (name != "plain")
+        {
+            const auto* look = lookOf(name);
+            CHECK(look != nullptr && look->stops.size() == 5 && look->vertical && !look->darkText);
+        }
+    CHECK(lookOf("fuji")->bands > 0);
+
+    setCurrent("plain");
+    WelcomeOverlay welcome;
+    welcome.setSize(1000, 700);
+    CHECK(welcomebackdrop::chosen() == nullptr); // the flat card
+    CHECK(welcome.backdropPicker().getChosen() == "plain");
+    const int flatHeight = welcome.naturalCardSize().y;
+    const auto flatRow = welcome.backdropPicker().getBounds();
+    // The row sits inside the card, under the panel.
+    CHECK(welcome.cardBounds().contains(welcome.backdropPicker().getBounds()));
+    CHECK(welcome.backdropPicker().getY() >= welcome.recentPanelBounds().getBottom());
+
+    // Picked by its sample: told, and in use.
+    juce::String told;
+    welcome.onBackdropChanged = [&](const juce::String& name) { told = name; };
+    auto& picker = welcome.backdropPicker();
+    const auto at = picker.swatchBounds(2).getCentre(); // Fuji morning
+    picker.choose(picker.indexAt(at));
+    CHECK(told == "fuji" && current() == "fuji" && picker.getChosen() == "fuji" && welcomebackdrop::chosen() == lookOf("fuji"));
+    CHECK(welcome.naturalCardSize().y == flatHeight); // the card keeps its size
+    // The same again: nothing said.
+    told = {};
+    picker.choose(picker.indexAt(at));
+    CHECK(told.isEmpty());
+    // Shown from the saved preference, without a word; an unknown one is flat.
+    welcome.setBackdrop("harbor");
+    CHECK(current() == "harbor" && picker.getChosen() == "harbor" && told.isEmpty());
+    // The samples stay where they were (the user, 2026-12-05: they moved).
+    CHECK(picker.getBounds() == flatRow);
+    welcome.setBackdrop("cedar");
+    CHECK(current() == "plain" && picker.getChosen() == "plain" && welcomebackdrop::chosen() == nullptr);
+}
+
+// A change of backdrop is worked out on a thread of its own (the user,
+// 2026-12-05: switching lagged): the first paint at once; after a change the
+// picture there was stays until the new one is ready, then a repaint is asked.
+void theBackdropWorkedOutAside()
+{
+    using namespace welcomebackdrop;
+    welcomebackdrop::Cache cache;
+    int asked = 0;
+    cache.onReady = [&] { ++asked; };
+    juce::Image canvas(juce::Image::ARGB, 200, 120, true);
+    const juce::Rectangle<int> area(0, 0, 200, 120);
+    const auto pixel = [&] { return canvas.getPixelAt(100, 2); };
+
+    setCurrent("plain");
+    {
+        juce::Graphics g(canvas);
+        CHECK(!cache.draw(g, area, 10.0f)); // the flat card: none drawn
+    }
+    setCurrent("indigo");
+    {
+        juce::Graphics g(canvas);
+        CHECK(cache.draw(g, area, 10.0f)); // the first: at once
+    }
+    CHECK(!cache.busy() && asked == 0);
+    const auto indigoTop = pixel();
+    setCurrent("lowtide");
+    {
+        juce::Graphics g(canvas);
+        CHECK(cache.draw(g, area, 10.0f));
+    }
+    CHECK(pixel() == indigoTop); // the old one, meanwhile
+    for (int i = 0; i < 100 && (cache.busy() || asked == 0); ++i)
+        pump();
+    CHECK(!cache.busy() && asked == 1);
+    {
+        juce::Graphics g(canvas);
+        CHECK(cache.draw(g, area, 10.0f));
+    }
+    CHECK(pixel() != indigoTop); // the new one
+    // The same again: nothing worked out, nothing asked.
+    {
+        juce::Graphics g(canvas);
+        cache.draw(g, area, 10.0f);
+    }
+    CHECK(!cache.busy() && asked == 1);
+    setCurrent("plain");
+}
 } // namespace
 
 // What the rows are is said under them from a drop on, as they are now (the
@@ -1063,6 +1161,8 @@ int main()
 {
     juce::ScopedJuceInitialiser_GUI juce;
     theWelcomeScreen();
+    theWelcomeBackdrop();
+    theBackdropWorkedOutAside();
     theFilesNoteFollowsTheRows();
     theFilesOfANewProject();
     severalLeadsOnTheFilesPage();

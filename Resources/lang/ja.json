@@ -450,6 +450,8 @@
   "export.mix_over_title": "ミックスが 0 dBFS を超えています",
   "export.mix_over": "ミックスのピークは {peak} dBFS です。16／24 ビットのファイルでは 0 dBFS を超えた部分がクリップします。フェーダーを下げて書き出し直すと回避できます。",
   "welcome.clear_recent": "クリア",
+  "welcome.backdrop": "背景",
+  "welcome.backdrop_plain": "デフォルト",
   "welcome.recent": "最近開いたファイル",
   "welcome.open_other": "他のファイルを開く…",
   "welcome.no_recent": "まだ開いたファイルはありません。",

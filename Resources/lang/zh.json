@@ -451,6 +451,8 @@
   "export.mix_over_title": "总轨超过 0 dBFS",
   "export.mix_over": "总轨峰值为 {peak} dBFS。16 或 24 位文件会削掉超过 0 dBFS 的部分；降低音量后重新导出即可避免。",
   "welcome.clear_recent": "清除",
+  "welcome.backdrop": "背景",
+  "welcome.backdrop_plain": "默认",
   "welcome.recent": "最近打开",
   "welcome.open_other": "打开其他文件…",
   "welcome.no_recent": "还没有打开过的文件。",

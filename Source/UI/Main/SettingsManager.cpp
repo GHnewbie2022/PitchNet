@@ -272,6 +272,8 @@ void SettingsManager::loadConfig()
         if (configObj->hasProperty("liveAuditionEnabled"))
           liveAuditionEnabled =
               static_cast<bool>(configObj->getProperty("liveAuditionEnabled"));
+        if (configObj->hasProperty("welcomeBackdrop"))
+          welcomeBackdrop = configObj->getProperty("welcomeBackdrop").toString();
         if (configObj->hasProperty("noteColouring"))
           noteColouring = juce::jlimit(0, 2, static_cast<int>(configObj->getProperty("noteColouring")));
         if (configObj->hasProperty("tidyTrackNames"))
@@ -365,6 +367,7 @@ void SettingsManager::saveConfig()
   config->setProperty("liveAuditionEnabled", liveAuditionEnabled);
   config->setProperty("followPlayback", followPlayback);
   config->setProperty("noteColouring", noteColouring);
+  config->setProperty("welcomeBackdrop", welcomeBackdrop);
   config->setProperty("tidyTrackNames", tidyTrackNames);
   config->setProperty("trackListWidth", trackListWidth);
   config->setProperty("editPreferences", editPreferences.toJson());

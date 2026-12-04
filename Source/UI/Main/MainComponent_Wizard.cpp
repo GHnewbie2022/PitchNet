@@ -52,7 +52,16 @@ void MainComponent::showWelcome() {
     welcomeOverlay->onOpenRecent = [this](const juce::File &file) { openRecentFile(file); };
     welcomeOverlay->onClearRecent = [this] { clearRecentFiles(); };
     welcomeOverlay->onUiScaleChanged = [this](int percent) { chooseUiScale(percent); };
+    // The backdrop picked at the bottom, kept with the other preferences.
+    welcomeOverlay->onBackdropChanged = [this](const juce::String &name) {
+      if (settingsManager == nullptr)
+        return;
+      settingsManager->setWelcomeBackdrop(name);
+      settingsManager->saveConfig();
+    };
   }
+  if (settingsManager != nullptr)
+    welcomeOverlay->setBackdrop(settingsManager->getWelcomeBackdrop());
   welcomeOverlay->setRecentFiles(recentFiles, settingsManager ? settingsManager->getRecentOpened()
                                                               : std::map<juce::String, juce::Time>{});
   welcomeOverlay->setUiScale(shownUiScalePercent());
