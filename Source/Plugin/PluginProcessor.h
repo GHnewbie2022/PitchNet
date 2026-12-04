@@ -7,6 +7,7 @@
 #include "../JuceHeader.h"
 #include "../UI/IMainView.h"
 #include "../Undo/PitchUndoManager.h"
+#include "HeldAudition.h"
 #include "HostCompatibility.h"
 #include "NonAraCaptureController.h"
 #include <atomic>
@@ -300,6 +301,8 @@ public:
   // never runs and the ARA preview path handles auditioning instead.
   void startPluginPreview(double startSeconds, double endSeconds);
   void stopPluginPreview();
+  // A stretch played once that the audio thread has not played out yet.
+  bool isPluginPreviewSounding() const;
   void startPluginAudition(const juce::AudioBuffer<float> &buffer,
                            double sampleRate, bool keepPosition = false,
                            int loopOverlapSamples = 8192);
@@ -611,6 +614,8 @@ private:
     std::atomic<bool> restart{false};
     std::atomic<double> startSeconds{0.0};
     std::atomic<double> endSeconds{0.0};
+    // Set by the audio thread once the stretch has played out.
+    std::atomic<bool> finished{false};
   };
   PluginPreviewState pluginPreview;
   juce::int64 pluginPreviewCursor = 0;
@@ -627,6 +632,11 @@ private:
   std::atomic<int> pluginAuditionLoopOverlap{8192};
   int activePluginAuditionOverlap = 8192;
   int previousPluginAuditionOverlap = 8192;
+  // Audio thread: the loop was put out in the block before, and its fade
+  // once the note is let go (HeldAudition.h).
+  bool pluginAuditionSounding = false;
+  heldaudition::Release pluginAuditionRelease;
+  void renderPluginAuditionLoop(juce::AudioBuffer<float> &buffer);
 
   // Plugin state version for forward/backward compatibility
   static constexpr int PLUGIN_STATE_VERSION = 1;

@@ -1,4 +1,5 @@
 #include "../Audio/SourceAudio.h"
+#include "../Audio/AuditionShape.h"
 #include "../Audio/TailPad.h"
 #include "MainComponent.h"
 #include "PianoRoll/VisualWaveformEnvelope.h"
@@ -2183,10 +2184,11 @@ void MainComponent::runAuditionScript()
   static auto range = juce::StringArray::fromTokens(
       juce::SystemStats::getEnvironmentVariable("PITCHNET_AUDITION_CHECK", {}), ",", "");
   auto *engine = editorController ? editorController->getAudioEngine() : nullptr;
-  if (range.size() != 2 || isPluginMode() || engine == nullptr || getProject() == nullptr ||
+  if (range.size() < 2 || isPluginMode() || engine == nullptr || getProject() == nullptr ||
       engine->getDuration() <= 0.0 || isPlaying || previewRegionActive)
     return;
   const double start = range[0].getDoubleValue(), end = range[1].getDoubleValue();
+  const juce::String then = range.size() > 2 ? range[2] : juce::String();
   range.clear();
   // A cursor position kept from before, past the stretch's end: what used to
   // finish an audition as soon as it began.
@@ -2196,6 +2198,69 @@ void MainComponent::runAuditionScript()
       " s with a stale cursor at " + juce::String(end + 5.0, 3) + " s");
   previewNoteRegion(secondsToFrames(static_cast<float>(start)),
                     secondsToFrames(static_cast<float>(end)));
+  if (then.isEmpty())
+    return;
+
+  // What the window and the engine are at, at a moment of the check.
+  juce::Component::SafePointer<MainComponent> safe(this);
+  const auto say = [safe](const juce::String &when) {
+    auto *audio = safe != nullptr && safe->editorController
+                      ? safe->editorController->getAudioEngine()
+                      : nullptr;
+    if (audio == nullptr)
+      return;
+    LOG("audition check: " + when + ": transport " +
+        juce::String(safe->isPlaying ? "playing" : "stopped") + ", engine " +
+        juce::String(audio->isPlaying() ? "playing" : "paused") + ", stretch " +
+        juce::String(audio->isPlayingRange() ? "sounding" : "over") + ", audition " +
+        juce::String(safe->previewRegionActive ? "on" : "off") + ", held note " +
+        juce::String(safe->noteDragAuditionActive ? "on" : "off") + ", engine at " +
+        juce::String(audio->getPosition(), 3) + " s");
+  };
+  const auto after = [](int ms, std::function<void()> step) {
+    juce::Timer::callAfterDelay(ms, std::move(step));
+  };
+  after(150, [safe, say, then, start] {
+    if (safe == nullptr)
+      return;
+    say("before " + then);
+    if (then == "play")
+    {
+      // As the space bar (CommandIDs::playPause).
+      if (safe->isPlaying)
+        safe->pause();
+      else
+        safe->play();
+    }
+    else if (then == "hold" && safe->getProject() != nullptr)
+    {
+      // As a note pressed and held, 400 ms.
+      const int from = secondsToFrames(static_cast<float>(start));
+      for (const auto &note : safe->getProject()->getNotes())
+        if (!note.isRest() && note.getEndFrame() > from)
+        {
+          LOG("audition check: holding the note at frames " +
+              juce::String(note.getStartFrame()) + "-" + juce::String(note.getEndFrame()) +
+              (safe->dragAuditionEnabled ? "" : " (live audition is off: nothing sounds)"));
+          safe->auditionDraggedNote(note);
+          break;
+        }
+      juce::Timer::callAfterDelay(400, [safe, say] {
+        if (safe == nullptr)
+          return;
+        say("held");
+        safe->finishDraggedNoteAudition();
+        say("let go");
+      });
+    }
+    say("right after " + then);
+  });
+  after(250, [say, then] { say("100 ms after " + then); });
+  after(650, [say, then] { say("500 ms after " + then); });
+  after(1400, [say, then] {
+    say("at the end of " + then);
+    LOG("audition check: done");
+  });
 }
 
 // PITCHNET_PLAYHEAD_TIMER=1: the playhead as it moved until 2026-12-03, put
@@ -2401,12 +2466,26 @@ void MainComponent::timerCallback()
         1000.0;
     const double previewDuration =
         std::max(0.0, previewRegionEndTime - previewRegionStartTime);
-    if (previewDuration > 0.0)
+    // The host began to play (its own space bar: the window is only told):
+    // the audition is over, and the playback goes on (AuditionShape.h).
+    if (auditionshape::hostTookOver(
+            isPlaying, previewRegionWasProjectPlaying,
+            (juce::Time::getMillisecondCounterHiRes() - hostPlayingSinceMs) / 1000.0))
+    {
+      finishPreviewRegion(false);
+    }
+    else if (previewDuration > 0.0)
     {
       if (elapsedSeconds >= previewDuration)
       {
         pianoRoll.setPreviewPlaybackPosition(previewRegionEndTime);
-        finishPreviewRegion(true);
+        // The host began to play it a little after it was asked to: stopped
+        // on the note's length alone, its end was cut off (2026-12-04, the
+        // user in Cubase: the headphone audition ended with a hard cut).
+        const bool sounding =
+            onIsBackendPreviewSounding && onIsBackendPreviewSounding();
+        if (auditionshape::onceOver(elapsedSeconds, previewDuration, sounding))
+          finishPreviewRegion(true);
       }
       else
       {
@@ -3255,6 +3334,15 @@ void MainComponent::play()
   if (!isPluginMode() && session.editableCount() > 1)
     LOG("play: " + sessionMixer.describeLeads());
 
+  // Over an audition from the headphones: that one ends here, where it is,
+  // and the playback begins. Left on, the standalone's playback was paused
+  // again by the audition's own end a moment later - the toolbar said
+  // "playing" and nothing played (found 2026-12-04 with
+  // PITCHNET_AUDITION_CHECK=…,play) - and the plug-in's went on sounding on
+  // top of the host's playback.
+  if (previewRegionActive)
+    finishPreviewRegion(false);
+
   // In plugin mode, playback is controlled by the host. Update immediately for
   // responsiveness; host/ARA callbacks will keep the state in sync.
   if (isPluginMode())
@@ -3529,6 +3617,14 @@ void MainComponent::auditionDraggedNote(const Note &note)
   const float midi = note.getAdjustedMidiNote();
   if (!noteDragAuditionActive)
   {
+    // An audition from the headphones still sounding: over, before the
+    // note's loop begins. Left on, the two sounded together in the plug-in,
+    // and the audition's end later stopped the loop under the finger; in
+    // the standalone the playback set off from where the audition had got
+    // to when the note was let go (2026-12-04, the user: the headphones,
+    // then a note held at once).
+    if (previewRegionActive)
+      finishPreviewRegion(true);
     noteDragAuditionActive = true;
     noteDragAuditionBackendPreviewStarted = false;
     noteDragAuditionPending = false;
@@ -3674,16 +3770,20 @@ void MainComponent::playDraggedNoteFromComposite(bool keepPosition)
   // The loop join falls inside the silence: no crossfade needed.
   if (isPluginMode())
   {
-    // Start the host's preview signal flow once; each take then replaces
-    // its source.
+    // The take first, then (once) the host's preview signal flow for the
+    // note's region. The other way round the render thread found a region
+    // selected and no take yet - converting the take to the host's rate
+    // takes a while - and played the region's own preview until the take
+    // came: the note's beginning twice (2026-12-04, the user in Cubase:
+    // "卡卡爆音" as the note is pressed, at times).
+    if (onRequestDragAudition)
+      onRequestDragAudition(clip, sampleRate, keepPosition, 1);
     if (!noteDragAuditionBackendPreviewStarted && onRequestBackendPreview)
     {
       onRequestBackendPreview(*project, noteDragAuditionStartFrame,
                               noteDragAuditionEndFrame);
       noteDragAuditionBackendPreviewStarted = true;
     }
-    if (onRequestDragAudition)
-      onRequestDragAudition(clip, sampleRate, keepPosition, 1);
     return;
   }
   engine->beginAuditionLoop(clip, sampleRate, keepPosition, 1);
@@ -3756,43 +3856,41 @@ void MainComponent::auditionPianoKey(int midiNote)
   constexpr double fallbackSampleRate = 44100.0;
   constexpr float amplitude = 0.18f;
   constexpr int fadeSamples = 256;
+  constexpr int loopOverlap = 8192;
 
   const double sampleRate =
       getProject() && getProject()->getAudioData().sampleRate > 0
           ? static_cast<double>(getProject()->getAudioData().sampleRate)
           : fallbackSampleRate;
-  const int samples =
-      juce::jmax(2, juce::roundToInt(bufferDurationSeconds * sampleRate));
-  juce::AudioBuffer<float> tone(1, samples);
   const double frequency = 440.0 * std::pow(2.0, (midiNote - 69) / 12.0);
+  // A tone that loops without a seam: held, it sounds on steadily
+  // (2026-12-04, the user: a held key was louder and quieter in turns - the
+  // tone faded out at its end and was crossfaded into its head at whatever
+  // phase the two were).
+  const auto tone = auditionshape::makeLoopTone(frequency, sampleRate,
+                                                bufferDurationSeconds, loopOverlap,
+                                                amplitude, fadeSamples);
 
-  for (int sample = 0; sample < samples; ++sample)
-  {
-    const float fadeIn =
-        juce::jmin(1.0f, static_cast<float>(sample) / fadeSamples);
-    const float fadeOut = juce::jmin(
-        1.0f, static_cast<float>(samples - 1 - sample) / fadeSamples);
-    const float value = amplitude * fadeIn * fadeOut *
-                        std::sin(juce::MathConstants<double>::twoPi * frequency *
-                                 static_cast<double>(sample) / sampleRate);
-    tone.setSample(0, sample, value);
-  }
+  // (As a note held: auditionDraggedNote.)
+  if (previewRegionActive)
+    finishPreviewRegion(true);
 
   if (isPluginMode())
   {
-    // ARA starts the host preview signal flow for a range; the temporary tone
-    // buffer then replaces that source in the established audition path.
+    // The tone first, then the host preview signal flow for a range (as
+    // playDraggedNoteFromComposite: the other way round the range's own
+    // preview could sound before the tone).
+    if (onRequestDragAudition)
+      onRequestDragAudition(tone, sampleRate, false, loopOverlap);
     if (auto *project = getProject(); project && onRequestBackendPreview)
       onRequestBackendPreview(*project, 0, 1);
-    if (onRequestDragAudition)
-      onRequestDragAudition(tone, sampleRate, false, 8192);
   }
   else if (auto *engine = editorController ? editorController->getAudioEngine()
                                             : nullptr)
   {
     pianoKeyAuditionWasPlaying = engine->isPlaying();
     pianoKeyAuditionReturnTime = engine->getPosition();
-    engine->beginAuditionLoop(tone, sampleRate);
+    engine->beginAuditionLoop(tone, static_cast<int>(sampleRate), false, loopOverlap);
   }
   else
   {
@@ -4575,6 +4673,13 @@ void MainComponent::updateHostPlaybackState(bool hostIsPlaying)
 {
   if (!isPluginMode())
     return;
+
+  // For an audition from the headphones (timerCallback): since when the
+  // host has played; one begun while it played gives way the next time.
+  if (hostIsPlaying && !isPlaying)
+    hostPlayingSinceMs = juce::Time::getMillisecondCounterHiRes();
+  if (!hostIsPlaying)
+    previewRegionWasProjectPlaying = false;
 
   isPlaying = hostIsPlaying;
   toolbar.setPlaying(hostIsPlaying);

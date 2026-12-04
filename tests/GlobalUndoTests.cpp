@@ -89,6 +89,7 @@ struct Rig
 
     Rig()
     {
+        engine.setEdgeFades(false); // compared sample for sample (the fades: AudioEngineLoopTests 9)
         engine.prepareToPlay(512, kRate);
         a = session.addTrack(Kind::editable, {}, "A");
         b = session.addTrack(Kind::editable, {}, "B");

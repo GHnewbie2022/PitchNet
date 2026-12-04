@@ -1,5 +1,6 @@
 #include "ARADocumentController.h"
 #include "../Utils/AudioResampler.h"
+#include "../Audio/AuditionShape.h"
 
 #if JucePlugin_Enable_ARA
 
@@ -388,6 +389,7 @@ void PitchNetPlaybackRenderer::prepareToPlay(
     AlwaysNonRealtime alwaysNonRealtime) {
   sampleRate = sampleRateIn;
   numChannels = numChannelsIn;
+  playEdges.reset();
   tempBuffer =
       std::make_unique<juce::AudioBuffer<float>>(numChannels, maxBlockSize);
 
@@ -395,6 +397,8 @@ void PitchNetPlaybackRenderer::prepareToPlay(
   juce::ignoreUnused(useBuffered);
 
   if (auto *docCtrl = getDocController()) {
+    rendertrace::mark(*docCtrl->getPreviewState().trace, 'P', 'p', this,
+                      maxBlockSize);
     docCtrl->ensureHeadlessPlaybackBinding();
     docCtrl->prepareDocumentPlayback(sampleRate, maxBlockSize);
     docCtrl->processPlaybackRegions(getPlaybackRegions(), sampleRate);
@@ -416,6 +420,8 @@ void PitchNetPlaybackRenderer::prepareToPlay(
 }
 
 void PitchNetPlaybackRenderer::releaseResources() {
+  if (auto *docCtrl = getDocController())
+    rendertrace::mark(*docCtrl->getPreviewState().trace, 'P', 'r', this);
   readers.clear();
   rawResamplingStates.clear();
   processedResamplingStates.clear();
@@ -579,6 +585,21 @@ bool PitchNetPlaybackRenderer::renderProcessedRegions(
 bool PitchNetPlaybackRenderer::processBlock(
     juce::AudioBuffer<float> &buffer, juce::AudioProcessor::Realtime realtime,
     const juce::AudioPlayHead::PositionInfo &posInfo) noexcept {
+  // What it was asked for and what it put out (RenderTrace.h).
+  auto *docCtrl = getDocController();
+  if (!docCtrl)
+    return processBlockUntraced(buffer, realtime, posInfo);
+  const auto row = rendertrace::begin(
+      'P', this, buffer, realtime == juce::AudioProcessor::Realtime::yes, posInfo);
+  tracePath = '?';
+  const bool result = processBlockUntraced(buffer, realtime, posInfo);
+  rendertrace::end(*docCtrl->getPreviewState().trace, row, buffer, tracePath);
+  return result;
+}
+
+bool PitchNetPlaybackRenderer::processBlockUntraced(
+    juce::AudioBuffer<float> &buffer, juce::AudioProcessor::Realtime realtime,
+    const juce::AudioPlayHead::PositionInfo &posInfo) noexcept {
   // Get document controller for accessing MainComponent
   auto *docCtrl = getDocController();
   if (!docCtrl) {
@@ -596,6 +617,7 @@ bool PitchNetPlaybackRenderer::processBlock(
   // cycle.
   const auto processingLock = docCtrl->getProcessingLock();
   if (!processingLock.isLocked()) {
+    tracePath = 'l';
     buffer.clear();
     return true;
   }
@@ -641,19 +663,38 @@ bool PitchNetPlaybackRenderer::processBlock(
     }
   };
 
+  // The edges of what the host plays (AuditionShape.h, HostEdges): in real
+  // time only, so that what is exported stays as it is.
+  const bool edgesOn = realtime == juce::AudioProcessor::Realtime::yes;
+  const double nowMs = juce::Time::getMillisecondCounterHiRes();
+
   if (!isPlaying) {
+    tracePath = 's';
     notifyHostPlayState(false);
     notifyHostStopped();
     buffer.clear();
+    // The host stopped after the last block: what would have come next,
+    // faded out, instead of the cut the host makes.
+    if (edgesOn && hasPlaybackRegions &&
+        playEdges.stopped(numSamples, sampleRate, nowMs)) {
+      renderProcessedRegions(buffer, playEdges.next, numSamples);
+      playEdges.fadeOut(buffer, sampleRate);
+      tracePath = 'f';
+    } else {
+      playEdges.reset();
+    }
     return true;
   }
 
   if (!hasPlaybackRegions) {
+    tracePath = 'n';
     notifyHostPlayState(true);
+    playEdges.reset();
     buffer.clear();
     return true;
   }
 
+  tracePath = 'R';
   notifyHostPlayState(true);
 
   // ARA transport playback is strictly per-region (VocalNet's model): a region
@@ -664,6 +705,10 @@ bool PitchNetPlaybackRenderer::processBlock(
   // wrong audio across tracks and masked publication bugs.
   buffer.clear();
   renderProcessedRegions(buffer, timeInSamples, numSamples);
+  if (edgesOn)
+    playEdges.played(buffer, timeInSamples, sampleRate, nowMs);
+  else
+    playEdges.reset();
   return true;
 }
 
@@ -684,11 +729,14 @@ PitchNetEditorRenderer::~PitchNetEditorRenderer() {
 }
 
 void PitchNetEditorRenderer::prepareToPlay(
-    double sampleRateIn, int, int numChannelsIn,
+    double sampleRateIn, int maxBlockSize, int numChannelsIn,
     juce::AudioProcessor::ProcessingPrecision,
     AlwaysNonRealtime alwaysNonRealtime) {
   sampleRate = sampleRateIn;
   numChannels = numChannelsIn;
+  if (auto *docCtrl = getDocController())
+    rendertrace::mark(*docCtrl->getPreviewState().trace, 'E', 'p', this,
+                      maxBlockSize);
   previewBuffer = std::make_shared<juce::AudioBuffer<float>>(
       numChannels, static_cast<int>(std::ceil(sampleRate)));
   previewBuffer->clear();
@@ -702,9 +750,19 @@ void PitchNetEditorRenderer::prepareToPlay(
   lastPreviewRegion = nullptr;
   lastPreviewRenderProducedAudio = false;
   wasPreviewing = false;
-  loopReleaseRemaining = 0;
-  if (auto *docCtrl = getDocController())
-    docCtrl->getPreviewState().editorRendererSampleRate.store(sampleRate);
+  loopRelease.clear();
+  releaseScratch.setSize(std::max(1, numChannels), std::max(1, maxBlockSize));
+  onceTail.setSize(std::max(1, numChannels),
+                   std::max(1, juce::roundToInt(heldaudition::kReleaseSeconds *
+                                                sampleRate)));
+  onceTailLength = 0;
+  onceTailPosition = 0;
+  if (auto *docCtrl = getDocController()) {
+    auto &state = docCtrl->getPreviewState();
+    state.editorRendererSampleRate.store(sampleRate);
+    if (state.auditionActive.load())
+      state.auditionCounts->prepared.fetch_add(1);
+  }
   previewLoopRange = {};
   previewLoopPosition = 0;
 
@@ -756,25 +814,44 @@ void PitchNetEditorRenderer::willRemoveRegionSequence(
   assignedSequenceCount.store(static_cast<int>(listenedRegionSequences.size()));
 }
 
+void PitchNetEditorRenderer::noteAssignment(AraPreviewState &state) {
+  if (!knownAssigned)
+    return;
+  state.assignedRendererSeenMs.store(juce::Time::getMillisecondCounter());
+  state.assignedRendererSeen.store(true);
+}
+
 bool PitchNetEditorRenderer::claimPreview(AraPreviewState &state) {
   const bool assigned =
       !getPlaybackRegions().empty() || assignedSequenceCount.load() > 0;
+  knownAssigned = assigned;
   auto *claimed = state.previewClaimedRenderer.load();
-  if (claimed == this)
+  const bool assignedRendering = heldaudition::assignedRendering(
+      state.assignedRendererSeen.load(), juce::Time::getMillisecondCounter(),
+      state.assignedRendererSeenMs.load());
+  switch (heldaudition::claimFor(claimed == this, assigned, claimed == nullptr,
+                                 state.previewClaimedHasAssignment.load(),
+                                 assignedRendering)) {
+  case heldaudition::Claim::Mine:
     return true;
-  // An assigned renderer takes the preview over from an unassigned one.
-  if (assigned && (claimed == nullptr || !state.previewClaimedHasAssignment.load())) {
+  case heldaudition::Claim::Take:
+    // An assigned renderer takes the preview over from an unassigned one.
     state.previewClaimedRenderer.store(this);
     state.previewClaimedHasAssignment.store(true);
     return true;
-  }
-  if (claimed == nullptr) {
+  case heldaudition::Claim::TakeIfFree: {
     PitchNetEditorRenderer *expected = nullptr;
     if (state.previewClaimedRenderer.compare_exchange_strong(expected, this)) {
       state.previewClaimedHasAssignment.store(assigned);
       return true;
     }
+    return false;
   }
+  case heldaudition::Claim::No:
+    break;
+  }
+  if (!assigned && claimed == nullptr && state.auditionActive.load())
+    state.auditionCounts->stoodBack.fetch_add(1);
   return false;
 }
 
@@ -811,6 +888,8 @@ void PitchNetEditorRenderer::configure() {
 }
 
 void PitchNetEditorRenderer::releaseResources() {
+  if (auto *docCtrl = getDocController())
+    rendertrace::mark(*docCtrl->getPreviewState().trace, 'E', 'r', this);
   readers.clear();
   previewBuffer.reset();
 }
@@ -933,11 +1012,17 @@ void PitchNetEditorRenderer::renderPreviewBuffer(
   const auto previewSamples = static_cast<int>(
       std::max<juce::int64>(1, std::llround(previewRange.getLength() *
                                             sampleRate)));
-  previewBuffer->setSize(numChannels, previewSamples, false, false, true);
-  previewBuffer->clear();
-
-  juce::AudioBuffer<float> input(numChannels, previewBuffer->getNumSamples());
-  input.clear();
+  // A buffer of its own for every render, never the one previewBuffer points
+  // at: after a held audition that is the audition's take, which the other
+  // editor renderer, previousPreviewBuffer and the preview state hold too.
+  // Resizing and filling it here, on a render thread, pulled its channel
+  // pointers from under whoever else had it (2026-12-04, Cubase 14 crashed in
+  // makeCopyOf below, writing through a null channel pointer, on a preview
+  // with the headphone button after held auditions).
+  auto rendered =
+      std::make_shared<juce::AudioBuffer<float>>(numChannels, previewSamples);
+  rendered->clear();
+  auto &input = *rendered;
 
   bool renderedPreview = false;
   std::optional<juce::SpinLock::ScopedTryLockType> processedLock;
@@ -973,7 +1058,11 @@ void PitchNetEditorRenderer::renderPreviewBuffer(
     return;
   }
 
-  previewBuffer->makeCopyOf(input);
+  // Faded in and out as the standalone's engine plays a stretch once
+  // (AuditionShape.h). It had a 1 ms ramp at its start and nothing at its
+  // end: a hard cut at both, on a note taken from the middle of a phrase.
+  auditionshape::fadeOnce(*rendered, sampleRate);
+  previewBuffer = std::move(rendered);
 
   previewLoopRange = juce::Range<juce::int64>::withStartAndLength(
       0, previewBuffer->getNumSamples());
@@ -1043,9 +1132,9 @@ void PitchNetEditorRenderer::writePreviewLoop(
     float value = source.getSample(channel, static_cast<int>(position));
     if (position >= overlapStart) {
       const float t = static_cast<float>(position - overlapStart) / overlap;
-      value = value * std::cos(t * juce::MathConstants<float>::halfPi) +
+      value = value * auditionshape::joinTail(t) +
               source.getSample(channel, static_cast<int>(position - overlapStart)) *
-                  std::sin(t * juce::MathConstants<float>::halfPi);
+                  auditionshape::joinHead(t);
     }
     return value;
   };
@@ -1070,8 +1159,9 @@ void PitchNetEditorRenderer::writePreviewLoop(
                         ? static_cast<float>(position - crossfadeStart) /
                               static_cast<float>(crossfade)
                         : 0.0f;
-    const float tailGain = std::cos(t * juce::MathConstants<float>::halfPi);
-    const float headGain = std::sin(t * juce::MathConstants<float>::halfPi);
+    // (AuditionShape.h: as the standalone's engine joins its loop.)
+    const float tailGain = auditionshape::joinTail(t);
+    const float headGain = auditionshape::joinHead(t);
     for (int ch = 0; ch < channelsToCopy; ++ch) {
       const int sourceChannel = sourceChannels == 1 ? 0 : ch;
       float value = previewBuffer->getSample(sourceChannel, position);
@@ -1142,17 +1232,226 @@ bool PitchNetEditorRenderer::readFromARARegions(
 bool PitchNetEditorRenderer::processBlock(
     juce::AudioBuffer<float> &buffer, juce::AudioProcessor::Realtime realtime,
     const juce::AudioPlayHead::PositionInfo &posInfo) noexcept {
-  juce::ignoreUnused(realtime);
+  auditionWroteBlock = false;
+  auto *docCtrl = getDocController();
+  // What it was asked for and what it put out (RenderTrace.h).
+  rendertrace::Row row;
+  if (docCtrl)
+    row = rendertrace::begin('E', this, buffer,
+                             realtime == juce::AudioProcessor::Realtime::yes,
+                             posInfo);
+  tracePath = '?';
+  const bool result = processBlockUnmeasured(buffer, posInfo);
+  // The loop's own beginning and end, before a cut preview's tail goes on
+  // top of it (a held note right after the headphones).
+  if (docCtrl)
+    auditionEdges.block(*docCtrl->getPreviewState().auditionCounts, buffer,
+                        auditionWroteBlock);
+  mixOnceTail(buffer);
+  if (docCtrl)
+    rendertrace::end(*docCtrl->getPreviewState().trace, row, buffer, tracePath,
+                     previewLoopPosition);
+  return result;
+}
 
+// The audio of one take of the held audition, or the next stretch of it.
+void PitchNetEditorRenderer::renderAuditionTake(
+    juce::AudioBuffer<float> &buffer, AraPreviewState &previewState,
+    const std::shared_ptr<juce::AudioBuffer<float>> &audition) {
+  auto &counts = *previewState.auditionCounts;
+  loopRelease.clear(); // taken up again while the last one faded
+  if (audition != lastAuditionBuffer) {
+    // Over a preview played once that still sounds (the headphones, then a
+    // note held at once): that one fades out under the loop, 12 ms
+    // (cutOncePreview). Handed over as one take is to the next, it went
+    // round as a loop and sounded on with the note for 85 ms (2026-12-04,
+    // the user in Cubase: "兩個試聽的聲音重疊").
+    if (wasPreviewing && previewBuffer && previewBuffer != lastAuditionBuffer &&
+        !previewLoopRange.isEmpty()) {
+      counts.afterRegion.fetch_add(1);
+      cutOncePreview(previewState, heldaudition::OnceCut::HeldNote);
+      previewLoopRange = {};
+    }
+    // Allocated storage is not necessarily rendered audio. Only crossfade
+    // from a take that is still playing, never the initial scratch buffer
+    // or a completed/stopped preview.
+    const bool hasActivePreview = wasPreviewing && previewBuffer &&
+                                  !previewLoopRange.isEmpty();
+    counts.takes.fetch_add(1);
+    const juce::int64 carried = hasActivePreview ? previewLoopPosition : 0;
+    const bool keep = hasActivePreview &&
+                      previewState.auditionKeepPosition.load();
+    previousPreviewBuffer = hasActivePreview ? std::move(previewBuffer)
+                                             : nullptr;
+    previousPreviewLoopPosition = carried;
+    previousPreviewLoopOverlap = previewLoopOverlap;
+    previewLoopOverlap = previewState.auditionLoopOverlap.load();
+    previewTransitionTotal = 4096;
+    previewTransitionRemaining = previousPreviewBuffer ? previewTransitionTotal : 0;
+    previewBuffer = audition;
+    previewLoopRange = juce::Range<juce::int64>::withStartAndLength(
+        0, previewBuffer->getNumSamples());
+    // A new take of the same note carries on where the old one was.
+    previewLoopPosition =
+        keep ? juce::jlimit<juce::int64>(0, previewBuffer->getNumSamples() - 1,
+                                         carried)
+             : previewLoopRange.getStart();
+    lastAuditionBuffer = audition;
+  }
+  writePreviewLoop(buffer);
+  if (!std::exchange(wasPreviewing, true))
+    buffer.applyGainRamp(0, std::min(50, buffer.getNumSamples()), 0.0f,
+                         1.0f);
+  auditionWroteBlock = true;
+  counts.blocks.fetch_add(1);
+  if (!knownAssigned)
+    counts.unassignedBlocks.fetch_add(1);
+}
+
+void PitchNetEditorRenderer::cutOncePreview(AraPreviewState &state,
+                                            heldaudition::OnceCut why) {
+  const bool sounding = wasPreviewing && previewBuffer != nullptr &&
+                        previewBuffer != lastAuditionBuffer &&
+                        !previewLoopRange.isEmpty();
+  if (!sounding || onceTail.getNumSamples() <= 0)
+    return;
+  const auto left = previewLoopRange.getEnd() - previewLoopPosition;
+  auto &counts = *state.onceCounts;
+  counts.cut.fetch_add(1);
+  if (why == heldaudition::OnceCut::HostPlaying)
+    counts.cutPlaying.fetch_add(1);
+  else if (why == heldaudition::OnceCut::HeldNote)
+    counts.cutHeld.fetch_add(1);
+  heldaudition::OnceCounts::raise(
+      counts.cutLeftMs,
+      juce::roundToInt(1000.0 * static_cast<double>(left) / std::max(1.0, sampleRate)));
+
+  // What it goes on to, into the tail (writePreviewOnce clears the rest when
+  // less is left), faded to nothing over its length.
+  writePreviewOnce(onceTail);
+  heldaudition::Release fade;
+  fade.remaining = fade.total = onceTail.getNumSamples();
+  fade.apply(onceTail, 0, onceTail.getNumSamples());
+  onceTailLength = onceTail.getNumSamples();
+  onceTailPosition = 0;
+  previewLoopRange = {};
+}
+
+void PitchNetEditorRenderer::mixOnceTail(juce::AudioBuffer<float> &buffer) {
+  if (onceTailPosition >= onceTailLength)
+    return;
+  const int count =
+      std::min(buffer.getNumSamples(), onceTailLength - onceTailPosition);
+  for (int ch = 0; ch < buffer.getNumChannels(); ++ch)
+    buffer.addFrom(ch, 0, onceTail, std::min(ch, onceTail.getNumChannels() - 1),
+                   onceTailPosition, count);
+  onceTailPosition += count;
+}
+
+void PitchNetEditorRenderer::endHeldAudition() {
+  loopRelease.clear();
+  lastAuditionBuffer.reset();
+  lastPreviewStartTime = -1.0;
+  lastPreviewEndTime = -1.0;
+  lastPreviewRegion = nullptr;
+  previewLoopRange = {};
+  previewLoopPosition = 0;
+  wasPreviewing = false;
+}
+
+// The held audition this renderer already sounds, and its fade once the note
+// is let go. Both read only this renderer's own buffers and the preview
+// state's atomics, so they run before the two locks below: a host editing its
+// graph or a reader being rebuilt must not punch a hole in the loop or cut
+// its fade (2026-12-04, the user in Cubase: clicks when the note is pressed
+// and when it is let go, at times). Taking the audition up to begin with
+// still goes through the locks (claimPreview looks at the assigned regions).
+bool PitchNetEditorRenderer::continueHeldAudition(
+    juce::AudioBuffer<float> &buffer, AraPreviewState &previewState,
+    const juce::AudioPlayHead::PositionInfo &posInfo) {
+  auto &counts = *previewState.auditionCounts;
+  const bool sounding = wasPreviewing && previewBuffer != nullptr &&
+                        previewBuffer == lastAuditionBuffer &&
+                        !previewLoopRange.isEmpty();
+  const bool active = previewState.auditionActive.load();
+  auto audition = active ? std::atomic_load(&previewState.auditionBuffer)
+                         : std::shared_ptr<juce::AudioBuffer<float>>{};
+  auto *claimed = previewState.previewClaimedRenderer.load();
+  const auto step = heldaudition::stepFor(sounding, loopRelease.fading(), active,
+                                          audition != nullptr, claimed == this);
+  if (step == heldaudition::Step::NotSounding)
+    return false;
+  if (step == heldaudition::Step::Play) {
+    if (posInfo.getIsPlaying())
+      counts.hostPlaying.fetch_add(1);
+    renderAuditionTake(buffer, previewState, audition);
+    return true;
+  }
+
+  // Let go (stopPreview), or the renderer the host listens to took it over:
+  // what the loop goes on to, faded out over 12 ms.
+  if (!loopRelease.fading()) {
+    loopRelease.begin(sampleRate);
+    wasPreviewing = false;
+    counts.fades.fetch_add(1);
+    if (active && claimed != nullptr && claimed != this)
+      counts.takenOver.fetch_add(1);
+  }
+  if (previewBuffer == nullptr || previewLoopRange.isEmpty()) {
+    endHeldAudition();
+    return false;
+  }
+  const int numSamples = buffer.getNumSamples();
+  if (!posInfo.getIsPlaying()) {
+    writePreviewLoop(buffer);
+    loopRelease.apply(buffer, 0, numSamples);
+    auditionWroteBlock = true;
+  } else {
+    // The host began to play: the playback renderer's audio is in the block
+    // already, and the fade goes on top of it.
+    counts.hostPlaying.fetch_add(1);
+    if (releaseScratch.getNumSamples() >= numSamples &&
+        releaseScratch.getNumChannels() >= buffer.getNumChannels()) {
+      juce::AudioBuffer<float> scratch(releaseScratch.getArrayOfWritePointers(),
+                                       buffer.getNumChannels(), numSamples);
+      writePreviewLoop(scratch);
+      loopRelease.apply(scratch, 0, numSamples);
+      for (int ch = 0; ch < buffer.getNumChannels(); ++ch)
+        buffer.addFrom(ch, 0, scratch, ch, 0, numSamples);
+    } else {
+      loopRelease.clear();
+    }
+  }
+  if (!loopRelease.fading())
+    endHeldAudition();
+  return true;
+}
+
+bool PitchNetEditorRenderer::processBlockUnmeasured(
+    juce::AudioBuffer<float> &buffer,
+    const juce::AudioPlayHead::PositionInfo &posInfo) noexcept {
   auto *docCtrl = getDocController();
   if (!docCtrl)
     return true;
 
+  // Before anything can return: the renderers with nothing assigned stand
+  // back from a preview while this one is rendering (claimPreview).
+  noteAssignment(docCtrl->getPreviewState());
+
+  if (continueHeldAudition(buffer, docCtrl->getPreviewState(), posInfo)) {
+    tracePath = 'H';
+    return true;
+  }
+
   // See PitchNetPlaybackRenderer::processBlock(): the editor renderer reads
   // the same regions and needs the same exclusion during host graph edits.
   const auto processingLock = docCtrl->getProcessingLock();
-  if (!processingLock.isLocked())
+  if (!processingLock.isLocked()) {
+    tracePath = 'L';
+    if (docCtrl->getPreviewState().auditionActive.load())
+      docCtrl->getPreviewState().auditionCounts->lockedOut.fetch_add(1);
     return true;
+  }
 
   // Editor-renderer region assignment is allowed while rendering, so the
   // editing lock above does not cover it (see AraAsyncConfigurationCallback).
@@ -1162,10 +1461,19 @@ bool PitchNetEditorRenderer::processBlock(
   // renderer has already written this block into the same buffer
   // (processBlockForARA calls it first), and clearing would silence it.
   const auto configLock = asyncConfigCallback.tryLockForRender();
-  if (!configLock.isLocked())
+  if (!configLock.isLocked()) {
+    tracePath = 'C';
+    if (docCtrl->getPreviewState().auditionActive.load())
+      docCtrl->getPreviewState().auditionCounts->lockedOut.fetch_add(1);
     return true;
+  }
 
   auto &previewState = docCtrl->getPreviewState();
+  // Every block, not only when a preview is asked for: by the time one is,
+  // the other renderers must know already whether this one has regions.
+  knownAssigned =
+      !getPlaybackRegions().empty() || assignedSequenceCount.load() > 0;
+  noteAssignment(previewState);
   const bool previewRequested = previewState.auditionActive.load() ||
                                 previewState.previewedRegion.load() != nullptr;
   // Some ARA hosts momentarily report a playing transport while asking the
@@ -1176,40 +1484,14 @@ bool PitchNetEditorRenderer::processBlock(
     auto audition = std::atomic_load(&previewState.auditionBuffer);
     if (previewState.auditionActive.load() && audition) {
       if (!claimPreview(previewState)) {
+        tracePath = 'a';
         buffer.clear();
         return true;
       }
-      loopReleaseRemaining = 0; // taken up again while the last one faded
-      if (audition != lastAuditionBuffer) {
-        // Allocated storage is not necessarily rendered audio. Only crossfade
-        // from a preview that is still playing, never the initial scratch
-        // buffer or a completed/stopped preview.
-        const bool hasActivePreview = wasPreviewing && previewBuffer &&
-                                      !previewLoopRange.isEmpty();
-        const juce::int64 carried = hasActivePreview ? previewLoopPosition : 0;
-        const bool keep = hasActivePreview &&
-                          previewState.auditionKeepPosition.load();
-        previousPreviewBuffer = hasActivePreview ? std::move(previewBuffer)
-                                                 : nullptr;
-        previousPreviewLoopPosition = carried;
-        previousPreviewLoopOverlap = previewLoopOverlap;
-        previewLoopOverlap = previewState.auditionLoopOverlap.load();
-        previewTransitionTotal = 4096;
-        previewTransitionRemaining = previousPreviewBuffer ? previewTransitionTotal : 0;
-        previewBuffer = audition;
-        previewLoopRange = juce::Range<juce::int64>::withStartAndLength(
-            0, previewBuffer->getNumSamples());
-        // A new take of the same note carries on where the old one was.
-        previewLoopPosition =
-            keep ? juce::jlimit<juce::int64>(0, previewBuffer->getNumSamples() - 1,
-                                             carried)
-                 : previewLoopRange.getStart();
-        lastAuditionBuffer = audition;
-      }
-      writePreviewLoop(buffer);
-      if (!std::exchange(wasPreviewing, true))
-        buffer.applyGainRamp(0, std::min(50, buffer.getNumSamples()), 0.0f,
-                             1.0f);
+      if (posInfo.getIsPlaying())
+        previewState.auditionCounts->hostPlaying.fetch_add(1);
+      tracePath = 'A';
+      renderAuditionTake(buffer, previewState, audition);
       return true;
     }
     auto *previewRegion = previewState.previewedRegion.load();
@@ -1231,31 +1513,15 @@ bool PitchNetEditorRenderer::processBlock(
     }();
 
     if (!previewRegion || !previewRegionIsAssigned) {
-      // A held note let go (stopPreview): what its loop goes on to, faded
-      // out over 12 ms, as the standalone's engine does
-      // (AudioEngine::endAuditionLoop; 2026-12-03, the user: let go half
-      // way through a note it clicked - the loop was cut where it stood).
-      if (wasPreviewing && previewBuffer != nullptr && previewBuffer == lastAuditionBuffer &&
-          !previewLoopRange.isEmpty()) {
-        loopReleaseTotal = std::max(1, juce::roundToInt(0.012 * sampleRate));
-        loopReleaseRemaining = loopReleaseTotal;
-        wasPreviewing = false;
-      }
-      if (loopReleaseRemaining > 0 && previewBuffer != nullptr && !previewLoopRange.isEmpty()) {
-        writePreviewLoop(buffer);
-        for (int sample = 0; sample < buffer.getNumSamples(); ++sample) {
-          const float gain = static_cast<float>(loopReleaseRemaining) /
-                             static_cast<float>(loopReleaseTotal);
-          for (int ch = 0; ch < buffer.getNumChannels(); ++ch)
-            buffer.setSample(ch, sample, buffer.getSample(ch, sample) * gain);
-          loopReleaseRemaining = std::max(0, loopReleaseRemaining - 1);
-        }
-        if (loopReleaseRemaining > 0)
-          return true; // the rest of it in the next block
-      } else {
-        buffer.clear();
-      }
-      loopReleaseRemaining = 0;
+      tracePath = 'N';
+      // (A held note let go fades in continueHeldAudition, before this.)
+      // A preview played once that is stopped before its end: its faded
+      // tail goes out after this (processBlock, mixOnceTail).
+      cutOncePreview(previewState, posInfo.getIsPlaying()
+                                       ? heldaudition::OnceCut::HostPlaying
+                                       : heldaudition::OnceCut::Stopped);
+      buffer.clear();
+      loopRelease.clear();
       lastAuditionBuffer.reset();
       lastPreviewStartTime = -1.0;
       lastPreviewEndTime = -1.0;
@@ -1269,7 +1535,10 @@ bool PitchNetEditorRenderer::processBlock(
     }
 
     if (!claimPreview(previewState)) {
-      buffer.clear();
+      tracePath = 'c';
+      // (While the host plays the block is the playback's: left as it is.)
+      if (!posInfo.getIsPlaying())
+        buffer.clear();
       return true;
     }
 
@@ -1299,19 +1568,58 @@ bool PitchNetEditorRenderer::processBlock(
                                    !lastPreviewRenderProducedAudio;
     lastReaderConfigGeneration = readerConfig;
 
+    auto &onceCounts = *previewState.onceCounts;
     if (explicitRequest || spanChanged || retryFailedRender) {
+      // Asked for again while the last one still sounds: that one fades
+      // out under the new one instead of being cut where it stands.
+      cutOncePreview(previewState, heldaudition::OnceCut::Stopped);
       renderPreviewBuffer(previewRegion, previewStartTime, previewEndTime);
       lastPreviewRenderProducedAudio = !previewLoopRange.isEmpty();
+      (lastPreviewRenderProducedAudio ? onceCounts.begun : onceCounts.silent)
+          .fetch_add(1);
+      onceHost.begin(posInfo.getIsPlaying());
       lastPreviewGeneration = previewGeneration;
       lastPreviewStartTime = previewStartTime;
       lastPreviewEndTime = previewEndTime;
       lastPreviewRegion = previewRegion;
     }
 
+    // The host began to play under it: it gives way, faded out on top of
+    // the playback, and from then on the block is the playback's - written
+    // here, the preview would also wipe what the playback renderer put in
+    // it (AuditionShape.h, HostTakeover; 2026-12-04, the user in Cubase:
+    // the space bar did not end the headphone audition).
+    const bool hostPlaying = posInfo.getIsPlaying();
+    const bool wasOver = onceHost.over;
+    if (onceHost.block(hostPlaying, buffer.getNumSamples(), sampleRate,
+                       posInfo.getTimeInSamples().orFallback(
+                           auditionshape::kNoHostPosition)) ||
+        (hostPlaying && previewLoopRange.isEmpty())) {
+      if (!wasOver && onceHost.over)
+        cutOncePreview(previewState, heldaudition::OnceCut::HostPlaying);
+      previewLoopRange = {};
+      wasPreviewing = false;
+      previewState.previewDoneGeneration.store(lastPreviewGeneration);
+      tracePath = 'T';
+      return true;
+    }
+    if (hostPlaying)
+      onceCounts.hostBlocks.fetch_add(1);
+
+    const bool hadMore = !previewLoopRange.isEmpty();
     writePreviewOnce(buffer);
     if (!std::exchange(wasPreviewing, true))
       buffer.applyGainRamp(0, std::min(50, buffer.getNumSamples()), 0.0f,
                            1.0f);
+    // Played out (or nothing to play): the window may stop the preview now
+    // (PitchNetDocumentController::isPreviewSounding).
+    tracePath = 'P';
+    if (previewLoopRange.isEmpty()) {
+      tracePath = 'E';
+      if (hadMore)
+        onceCounts.playedOut.fetch_add(1);
+      previewState.previewDoneGeneration.store(lastPreviewGeneration);
+    }
     return true;
   }
 
@@ -1323,13 +1631,15 @@ bool PitchNetEditorRenderer::processBlock(
   // stereo source each channel doubles, which sounds like L and R were summed).
   // The editor renderer only auditions edits via the preview path above while
   // the transport is stopped; during playback it must contribute nothing.
+  tracePath = 'B';
+  cutOncePreview(docCtrl->getPreviewState(), heldaudition::OnceCut::HostPlaying);
   lastPreviewStartTime = -1.0;
   lastPreviewEndTime = -1.0;
   lastPreviewRegion = nullptr;
   previewLoopRange = {};
   previewLoopPosition = 0;
   wasPreviewing = false;
-  loopReleaseRemaining = 0;
+  loopRelease.clear();
   return true;
 }
 
@@ -2480,11 +2790,18 @@ void PitchNetDocumentController::startPreviewRange(
       previewRegion->getStartInPlaybackTime() - regionStartInMod;
   previewState.previewStartTime.store(startInMod + modificationToPlayback);
   previewState.previewEndTime.store(endInMod + modificationToPlayback);
-  previewState.previewClaimedRenderer.store(nullptr);
-  previewState.previewClaimedHasAssignment.store(false);
+  // With a held audition on (startPreviewAudio comes first for one), the
+  // renderer that plays it keeps it: letting go of the claim here would have
+  // another renderer start the loop over.
+  if (!previewState.auditionActive.load()) {
+    previewState.previewClaimedRenderer.store(nullptr);
+    previewState.previewClaimedHasAssignment.store(false);
+  }
   previewState.previewedRegion.store(previewRegion);
   // Last, so a render thread that observes the bump also sees the new range.
-  previewState.previewGeneration.fetch_add(1, std::memory_order_release);
+  const auto asked =
+      previewState.previewGeneration.fetch_add(1, std::memory_order_release) + 1;
+  rendertrace::mark(*previewState.trace, 'W', 'S', nullptr, asked);
 
   // Model thread. A host may preview a region it never assigned to an editor
   // renderer, in which case no assignment callback fires and the renderer has
@@ -2512,26 +2829,62 @@ void PitchNetDocumentController::startPreviewAudio(
   previewState.auditionLoopOverlap.store(std::max(
       1, static_cast<int>(std::lround(std::max(1, loopOverlapSamples) * scale))));
   previewState.auditionKeepPosition.store(keepPosition);
+  rendertrace::mark(*previewState.trace, 'W', 'A');
   std::atomic_store(&previewState.auditionBuffer, std::move(preview));
-  // startPreviewRange() has already selected a region and caused the host's
-  // normal preview signal flow to run. Keep that selection intact while the
-  // editor renderer substitutes this temporary resampled audition buffer.
-  // Do not release the selected renderer for each drag update: another ARA
-  // renderer may claim it and leave this editor's output silent.
-  if (!previewState.auditionActive.exchange(true))
+  // The first take of a held audition (the caller selects the region right
+  // after, startPreviewRange): every renderer may claim it anew. Not for each
+  // drag update: another ARA renderer would claim it and start the loop over.
+  // (Until 2026-12-04 the second line ran for every take, for want of braces:
+  // with two renderers that both have regions, each take changed hands.)
+  if (!previewState.auditionActive.exchange(true)) {
     previewState.previewClaimedRenderer.store(nullptr);
     previewState.previewClaimedHasAssignment.store(false);
+  }
 }
 
 void PitchNetDocumentController::stopPreview() {
-  previewState.auditionActive.store(false);
+  rendertrace::mark(*previewState.trace, 'W', 'X');
+  // The region first: a render thread that sees the audition off must not
+  // find a region still selected and play that instead for a block.
+  previewState.previewedRegion.store(nullptr);
+  const bool wasAudition = previewState.auditionActive.exchange(false);
   std::atomic_store(&previewState.auditionBuffer,
                     std::shared_ptr<juce::AudioBuffer<float>>{});
   previewState.previewStartTime.store(0.0);
   previewState.previewEndTime.store(0.0);
-  previewState.previewedRegion.store(nullptr);
   previewState.previewClaimedRenderer.store(nullptr);
   previewState.previewClaimedHasAssignment.store(false);
+
+  // What the renderers did with it, once its fade is over (HeldAudition.h).
+  if (!juce::MessageManager::getInstance()->isThisTheMessageThread())
+    return;
+  if (wasAudition) {
+    auto counts = previewState.auditionCounts;
+    juce::Timer::callAfterDelay(200, [counts] {
+      LOG("held audition (ARA): " + counts->takeLine());
+    });
+  } else {
+    auto counts = previewState.onceCounts;
+    auto trace = previewState.trace;
+    juce::Timer::callAfterDelay(200, [counts, trace] {
+      // The host began to play under it: what the renderers were asked for
+      // and put out around that moment goes to a file of its own, a second
+      // on, so that what follows the hand-over is in it (RenderTrace.h).
+      const bool hostPlayed =
+          counts->cutPlaying.load() > 0 || counts->hostBlocks.load() > 0;
+      if (counts->any())
+        LOG("preview once (ARA): " + counts->takeLine());
+      if (hostPlayed)
+        juce::Timer::callAfterDelay(1000, [trace] {
+          const auto file = PlatformPaths::getLogFile(
+              "preview_trace_" +
+              juce::Time::getCurrentTime().formatted("%Y%m%d_%H%M%S") + ".txt");
+          const int rows = rendertrace::write(*trace, 5.0, file);
+          LOG("preview trace: " + juce::String(rows) + " rows, " +
+              file.getFullPathName());
+        });
+    });
+  }
 }
 
 juce::ARAPlaybackRenderer *

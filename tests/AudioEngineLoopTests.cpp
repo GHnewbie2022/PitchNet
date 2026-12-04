@@ -9,6 +9,7 @@
 #include "TestAssert.h"
 
 #include "../Source/Audio/AudioEngine.h"
+#include "../Source/Audio/AuditionShape.h"
 
 #include <cmath>
 #include <cstdio>
@@ -74,6 +75,7 @@ void theWrapIsCrossfaded()
     const int length = static_cast<int>(kRate * 3);
     const auto voice = ramp(length);
     AudioEngine engine;
+    engine.setEdgeFades(false); // compared sample for sample (the fades: AudioEngineLoopTests 9)
     engine.prepareToPlay(kBlock, kRate);
     engine.loadWaveform(voice, static_cast<int>(kRate), false);
     engine.setLoopRange(1.0, 1.3);
@@ -102,6 +104,7 @@ void theLayersAreCrossfadedToo()
     const int length = static_cast<int>(kRate * 3);
     const auto voice = ramp(length), backing = ramp(length, -1.0f);
     AudioEngine engine;
+    engine.setEdgeFades(false); // compared sample for sample (the fades: AudioEngineLoopTests 9)
     engine.prepareToPlay(kBlock, kRate);
     engine.loadWaveform(voice, static_cast<int>(kRate), false);
     engine.setLayer(kBand, backing, static_cast<int>(kRate));
@@ -130,6 +133,7 @@ void noneAndAShortLoop()
     const int length = static_cast<int>(kRate * 3);
     const auto voice = ramp(length);
     AudioEngine engine;
+    engine.setEdgeFades(false); // compared sample for sample (the fades: AudioEngineLoopTests 9)
     engine.prepareToPlay(kBlock, kRate);
     engine.loadWaveform(voice, static_cast<int>(kRate), false);
     engine.setLoopRange(1.0, 1.3);
@@ -163,6 +167,7 @@ void noClickAtTheWrap()
     const auto largestStep = [&](int fadeSamples)
     {
         AudioEngine engine;
+        engine.setEdgeFades(false); // compared sample for sample (the fades: AudioEngineLoopTests 9)
         engine.prepareToPlay(kBlock, kRate);
         engine.loadWaveform(voice, static_cast<int>(kRate), false);
         engine.setLoopRange(1.0, 1.0 + 0.3011); // ends a third of a wave off
@@ -196,6 +201,7 @@ void aStretchPlayedOnce()
         backing.setSample(0, i, -0.25f);
     }
     AudioEngine engine;
+    engine.setEdgeFades(false); // compared sample for sample (the fades: AudioEngineLoopTests 9)
     engine.prepareToPlay(kBlock, kRate);
     engine.loadWaveform(voice, static_cast<int>(kRate), false);
     engine.setLayer(kBand, backing, static_cast<int>(kRate));
@@ -241,6 +247,7 @@ void seekingEndsIt()
         backing.setSample(0, i, -0.25f);
     }
     AudioEngine engine;
+    engine.setEdgeFades(false); // compared sample for sample (the fades: AudioEngineLoopTests 9)
     engine.prepareToPlay(kBlock, kRate);
     engine.loadWaveform(voice, static_cast<int>(kRate), false);
     engine.setLayer(kBand, backing, static_cast<int>(kRate));
@@ -287,6 +294,7 @@ void aHeldNoteLetGoFadesOut()
     for (const bool wasPlaying : {false, true})
     {
         AudioEngine engine;
+        engine.setEdgeFades(false); // compared sample for sample (the fades: AudioEngineLoopTests 9)
         engine.prepareToPlay(kBlock, kRate);
         engine.loadWaveform(voice, static_cast<int>(kRate), false);
         engine.beginAuditionLoop(held, static_cast<int>(kRate), false, 1);
@@ -319,6 +327,7 @@ void aHeldNoteLetGoFadesOut()
     // Taken up again while the last one fades: heard in full from its start.
     {
         AudioEngine engine;
+        engine.setEdgeFades(false); // compared sample for sample (the fades: AudioEngineLoopTests 9)
         engine.prepareToPlay(kBlock, kRate);
         engine.loadWaveform(voice, static_cast<int>(kRate), false);
         engine.beginAuditionLoop(held, static_cast<int>(kRate), false, 1);
@@ -335,6 +344,7 @@ void aHeldNoteLetGoFadesOut()
     // Let go with nothing playing (the device stopped it): over at once.
     {
         AudioEngine engine;
+        engine.setEdgeFades(false); // compared sample for sample (the fades: AudioEngineLoopTests 9)
         engine.prepareToPlay(kBlock, kRate);
         engine.loadWaveform(voice, static_cast<int>(kRate), false);
         engine.beginAuditionLoop(held, static_cast<int>(kRate), false, 1);
@@ -344,6 +354,357 @@ void aHeldNoteLetGoFadesOut()
         const auto out = playBlocks(engine, 2);
         for (int i = 0; i < out.getNumSamples(); ++i)
             CHECK(out.getSample(0, i) == 0.0f);
+    }
+}
+
+// 8. A held piano key (AuditionShape.h, makeLoopTone) through the engine:
+// one steady sine through every join of its loop - at the device's rate
+// sample for sample, converted from another rate steady all the same
+// (2026-12-04, the user: held, it was louder and quieter in turns).
+void aHeldToneStaysSteady()
+{
+    const int length = static_cast<int>(kRate * 3);
+    juce::AudioBuffer<float> voice(1, length);
+    voice.clear();
+    const int overlap = 8192;
+    for (const double frequency : {440.0, 277.1826, 1760.0})
+    {
+        const auto tone = auditionshape::makeLoopTone(frequency, kRate, 1.0, overlap, 0.18f, 256);
+        const int repeat = tone.getNumSamples() - overlap;
+        const double periods = std::round(frequency * repeat / kRate);
+        AudioEngine engine;
+        engine.setEdgeFades(false); // compared sample for sample (the fades: AudioEngineLoopTests 9)
+        engine.prepareToPlay(kBlock, kRate);
+        engine.loadWaveform(voice, static_cast<int>(kRate), false);
+        engine.beginAuditionLoop(tone, static_cast<int>(kRate), false, overlap);
+        const auto out = playBlocks(engine, 400); // 4.27 s: 4 joins
+        float worst = 0.0f;
+        for (int i = 256; i < out.getNumSamples(); ++i)
+        {
+            const double wanted = 0.18 * std::sin(2.0 * kPi * periods * (i % repeat) / repeat);
+            worst = std::max(worst, std::abs(out.getSample(0, i) - static_cast<float>(wanted)));
+        }
+        // (The fade-in's trace in the head: 0.8 % at most, AuditionShapeTests.)
+        CHECK(worst <= 0.18f * 256.0f / (4.0f * 8192.0f) + 1.0e-4f);
+    }
+
+    // Made at 44.1 kHz for a device at 48 kHz: the engine converts the tone
+    // and its overlap. Its loudness, 5 ms at a time, stays within 2 %.
+    {
+        const auto tone = auditionshape::makeLoopTone(440.0, 44100.0, 1.0, overlap, 0.18f, 256);
+        AudioEngine engine;
+        engine.setEdgeFades(false); // compared sample for sample (the fades: AudioEngineLoopTests 9)
+        engine.prepareToPlay(kBlock, kRate);
+        engine.loadWaveform(voice, static_cast<int>(kRate), false);
+        engine.beginAuditionLoop(tone, 44100, false, overlap);
+        const auto out = playBlocks(engine, 400);
+        float lowest = 1.0f, highest = 0.0f;
+        const int window = 240;
+        for (int start = 4800; start + window <= out.getNumSamples(); start += window)
+        {
+            float peak = 0.0f;
+            for (int i = start; i < start + window; ++i)
+                peak = std::max(peak, std::abs(out.getSample(0, i)));
+            lowest = std::min(lowest, peak);
+            highest = std::max(highest, peak);
+        }
+        CHECK(lowest > 0.18f * 0.98f && highest < 0.18f * 1.02f);
+    }
+}
+
+// 9. The stream's edges (2026-12-04, the user: "被空白鍵打斷開始播放時都有
+// clicking 硬切，連單純空白鍵自己開始結束也會有硬切 … 希望要有 fade 處理"): what
+// plays is faded in where it begins (8 ms) and, where it stops, jumps or gives
+// way to something else, what it would have gone on to is faded out (12 ms).
+juce::AudioBuffer<float> playSized(AudioEngine &engine, int blocks, int size)
+{
+    juce::AudioBuffer<float> out(2, blocks * size);
+    juce::AudioBuffer<float> block(2, size);
+    for (int k = 0; k < blocks; ++k)
+    {
+        juce::AudioSourceChannelInfo info(&block, 0, size);
+        engine.getNextAudioBlock(info);
+        for (int ch = 0; ch < 2; ++ch)
+            out.copyFrom(ch, k * size, block, ch, 0, size);
+    }
+    return out;
+}
+
+juce::AudioBuffer<float> joined(const juce::AudioBuffer<float> &a, const juce::AudioBuffer<float> &b)
+{
+    juce::AudioBuffer<float> out(1, a.getNumSamples() + b.getNumSamples());
+    out.copyFrom(0, 0, a, 0, 0, a.getNumSamples());
+    out.copyFrom(0, a.getNumSamples(), b, 0, 0, b.getNumSamples());
+    return out;
+}
+
+float largestJump(const juce::AudioBuffer<float> &out)
+{
+    float worst = 0.0f;
+    for (int i = 1; i < out.getNumSamples(); ++i)
+        worst = std::max(worst, std::abs(out.getSample(0, i) - out.getSample(0, i - 1)));
+    return worst;
+}
+
+void theStreamsEdges()
+{
+    using auditionshape::startWeight;
+    using auditionshape::stopWeight;
+    const int length = static_cast<int>(kRate * 3);
+    const int in = juce::roundToInt(auditionshape::kStartFadeSeconds * kRate);
+    const int outLen = juce::roundToInt(auditionshape::kStopFadeSeconds * kRate);
+    CHECK(in == 384 && outLen == 576);
+    // A steady tone, loud where the tests cut it: cut off, it is a step.
+    juce::AudioBuffer<float> voice(1, length);
+    for (int i = 0; i < length; ++i)
+        voice.setSample(0, i, 0.5f * static_cast<float>(std::sin(2.0 * kPi * 220.0 * i / kRate)));
+    const auto v = [&](int at) { return at >= 0 && at < length ? voice.getSample(0, at) : 0.0f; };
+    // The most the tone moves from one sample to the next: nothing the engine
+    // puts out may move more than a little over that.
+    const float slope = 0.5f * static_cast<float>(2.0 * kPi * 220.0 / kRate);
+    const float smooth = slope * 1.6f;
+    const int from = static_cast<int>(0.5 * kRate) + 55; // the tone is at 0.5 there: not a crossing
+    CHECK(std::abs(v(from)) > 0.4f);
+
+    for (const int size : {512, 64, 1024})
+    {
+        // Begun: faded in. Paused: what it would go on to, faded out.
+        AudioEngine engine;
+        engine.prepareToPlay(size, kRate);
+        engine.loadWaveform(voice, static_cast<int>(kRate), false);
+        engine.seek((from + 0.5) / kRate); // (the half: the engine rounds down)
+        engine.play();
+        const int blocks = 5120 / size;
+        const auto played = playSized(engine, blocks, size);
+        for (int i = 0; i < played.getNumSamples(); ++i)
+            CHECK(std::abs(played.getSample(0, i) - v(from + i) * startWeight(i, in)) < 1.0e-6f);
+        CHECK(std::abs(played.getSample(0, 0)) < 0.001f);
+        CHECK(played.getSample(1, 777) == played.getSample(0, 777));
+        const int at = from + played.getNumSamples();
+        CHECK(std::abs(v(at)) > 0.2f); // paused where the tone is loud
+        engine.pause();
+        const auto after = playSized(engine, 2048 / size, size);
+        for (int i = 0; i < after.getNumSamples(); ++i)
+            CHECK(std::abs(after.getSample(0, i) - v(at + i) * stopWeight(i, outLen)) < 1.0e-6f);
+        CHECK(after.getSample(0, outLen) == 0.0f && after.getSample(1, 100) == after.getSample(0, 100));
+        const float jump = largestJump(joined(played, after));
+        CHECK(jump < smooth);
+        if (size == 512)
+            std::printf("  play, pause: largest step %.4f (the tone's own %.4f)\n", jump, slope);
+
+        // Played again from where it was: a stream that begins.
+        engine.play();
+        const auto again = playSized(engine, 1024 / size, size);
+        for (int i = 0; i < again.getNumSamples(); ++i)
+            CHECK(std::abs(again.getSample(0, i) - v(at + i) * startWeight(i, in)) < 1.0e-6f);
+    }
+
+    // Without the fades (as it was): the pause is a step as large as the tone.
+    {
+        AudioEngine engine;
+        engine.setEdgeFades(false);
+        engine.prepareToPlay(kBlock, kRate);
+        engine.loadWaveform(voice, static_cast<int>(kRate), false);
+        engine.seek((from + 0.5) / kRate); // (the half: the engine rounds down)
+        engine.play();
+        const auto played = playBlocks(engine, 10);
+        engine.pause();
+        const auto after = playBlocks(engine, 2);
+        CHECK(std::abs(played.getSample(0, 0)) > 0.4f);
+        CHECK(largestJump(joined(played, after)) > 0.2f);
+        for (int i = 0; i < after.getNumSamples(); ++i)
+            CHECK(after.getSample(0, i) == 0.0f);
+    }
+
+    // Moved while it plays (a click on the ruler): the old place fades out
+    // while the new one fades in.
+    {
+        AudioEngine engine;
+        engine.prepareToPlay(kBlock, kRate);
+        engine.loadWaveform(voice, static_cast<int>(kRate), false);
+        engine.seek((from + 0.5) / kRate); // (the half: the engine rounds down)
+        engine.play();
+        const auto played = playBlocks(engine, 10);
+        const int at = from + played.getNumSamples();
+        const int to = static_cast<int>(2.0 * kRate) + 27;
+        engine.seek((to + 0.5) / kRate);
+        const auto after = playBlocks(engine, 4);
+        for (int i = 0; i < after.getNumSamples(); ++i)
+            CHECK(std::abs(after.getSample(0, i) -
+                           (v(at + i) * stopWeight(i, outLen) + v(to + i) * startWeight(i, in))) < 1.0e-6f);
+        CHECK(largestJump(joined(played, after)) < 2.0f * smooth);
+    }
+
+    // The accompaniment is in what fades out, as it is in what is heard.
+    {
+        juce::AudioBuffer<float> backing(2, length);
+        for (int i = 0; i < length; ++i)
+        {
+            backing.setSample(0, i, 0.2f * static_cast<float>(std::sin(2.0 * kPi * 330.0 * i / kRate)));
+            backing.setSample(1, i, -backing.getSample(0, i));
+        }
+        AudioEngine engine;
+        engine.prepareToPlay(kBlock, kRate);
+        engine.loadWaveform(voice, static_cast<int>(kRate), false);
+        engine.setLayer(kBand, backing, static_cast<int>(kRate));
+        engine.setLayerAudible(kBand, true);
+        engine.setLayerGainDb(kBand, 0.0f);
+        engine.seek((from + 0.5) / kRate); // (the half: the engine rounds down)
+        engine.play();
+        const auto played = playBlocks(engine, 10);
+        const int at = from + played.getNumSamples();
+        engine.stop();
+        const auto after = playBlocks(engine, 3);
+        for (int ch = 0; ch < 2; ++ch)
+            for (int i = 0; i < after.getNumSamples(); ++i)
+                CHECK(std::abs(after.getSample(ch, i) -
+                               (v(at + i) + backing.getSample(ch, at + i)) * stopWeight(i, outLen)) < 1.0e-6f);
+    }
+
+    // Paused while it still fades in: it goes out from the level it had got to.
+    {
+        AudioEngine engine;
+        engine.prepareToPlay(64, kRate);
+        engine.loadWaveform(voice, static_cast<int>(kRate), false);
+        engine.seek((from + 0.5) / kRate); // (the half: the engine rounds down)
+        engine.play();
+        const auto played = playSized(engine, 2, 64); // 128 of the 384
+        engine.pause();
+        const auto after = playSized(engine, 12, 64);
+        const float level = startWeight(128, in);
+        CHECK(level > 0.2f && level < 0.4f);
+        for (int i = 0; i < after.getNumSamples(); ++i)
+            CHECK(std::abs(after.getSample(0, i) - v(from + 128 + i) * level * stopWeight(i, outLen)) < 1.0e-6f);
+        CHECK(largestJump(joined(played, after)) < smooth);
+        // Played and paused again while that still goes out: both go out.
+        engine.play();
+        const auto second = playSized(engine, 1, 64);
+        engine.pause();
+        const auto rest = playSized(engine, 12, 64);
+        CHECK(largestJump(joined(joined(joined(played, after), second), rest)) < smooth);
+        CHECK(rest.getSample(0, rest.getNumSamples() - 1) == 0.0f);
+    }
+
+    // Paused, played and paused again within the first fade-out: what was
+    // still going out of the first goes on under the second.
+    {
+        AudioEngine engine;
+        engine.prepareToPlay(64, kRate);
+        engine.loadWaveform(voice, static_cast<int>(kRate), false);
+        engine.seek((from + 0.5) / kRate); // (the half: the engine rounds down)
+        engine.play();
+        const auto played = playSized(engine, 10, 64); // past the fade-in
+        const int at = from + played.getNumSamples();
+        engine.pause();
+        const auto first = playSized(engine, 2, 64); // 128 of its 576
+        engine.play();
+        const auto second = playSized(engine, 1, 64);
+        engine.pause();
+        const auto rest = playSized(engine, 12, 64);
+        for (int i = 0; i < second.getNumSamples(); ++i)
+            CHECK(std::abs(second.getSample(0, i) -
+                           (v(at + i) * startWeight(i, in) +
+                            v(at + 128 + i) * stopWeight(128 + i, outLen))) < 1.0e-6f);
+        const float level = startWeight(64, in);
+        for (int i = 0; i < rest.getNumSamples(); ++i)
+            CHECK(std::abs(rest.getSample(0, i) -
+                           (v(at + 192 + i) * stopWeight(192 + i, outLen) +
+                            v(at + 64 + i) * level * stopWeight(i, outLen))) < 1.0e-6f);
+        CHECK(std::abs(rest.getSample(0, 0)) > 0.05f); // the first one's tail is in it
+        CHECK(largestJump(joined(joined(joined(played, first), second), rest)) < smooth);
+    }
+
+    // A stretch played once (the headphones on a note), and the space bar
+    // over it, as MainComponent::play does: the stretch fades out, the
+    // playback fades in.
+    {
+        AudioEngine engine;
+        engine.prepareToPlay(kBlock, kRate);
+        engine.loadWaveform(voice, static_cast<int>(kRate), false);
+        const int stretch = static_cast<int>(1.0 * kRate);
+        engine.playRangeOnce(1.0, 2.0);
+        const auto played = playBlocks(engine, 10); // past its own fade-in
+        CHECK(std::abs(played.getSample(0, 3000) - v(stretch + 3000)) < 1.0e-6f);
+        const int at = stretch + played.getNumSamples();
+        engine.pause();
+        engine.seek((from + 0.5) / kRate); // (the half: the engine rounds down)
+        engine.play();
+        const auto after = playBlocks(engine, 4);
+        for (int i = 0; i < after.getNumSamples(); ++i)
+            CHECK(std::abs(after.getSample(0, i) -
+                           (v(at + i) * stopWeight(i, outLen) + v(from + i) * startWeight(i, in))) < 1.0e-6f);
+        CHECK(largestJump(joined(played, after)) < 2.0f * smooth);
+        CHECK(engine.isPlaying() && !engine.isPlayingRange());
+    }
+
+    // The same stretch, and a note held over it (MainComponent ends the
+    // audition, then begins the loop): the stretch fades out under the note.
+    {
+        const int noteLength = 4800;
+        juce::AudioBuffer<float> held(1, noteLength);
+        for (int i = 0; i < noteLength; ++i)
+            held.setSample(0, i, 0.3f);
+        juce::AudioBuffer<float> alone;
+        for (const bool overAStretch : {false, true})
+        {
+            AudioEngine engine;
+            engine.prepareToPlay(kBlock, kRate);
+            engine.loadWaveform(voice, static_cast<int>(kRate), false);
+            int at = 0;
+            if (overAStretch)
+            {
+                const int stretch = static_cast<int>(1.0 * kRate);
+                engine.playRangeOnce(1.0, 2.0);
+                const auto played = playBlocks(engine, 10);
+                at = stretch + played.getNumSamples();
+                engine.pause();
+            }
+            engine.beginAuditionLoop(held, static_cast<int>(kRate), false, 1);
+            const auto out = playBlocks(engine, 4);
+            if (!overAStretch)
+            {
+                alone = out;
+                continue;
+            }
+            for (int i = 0; i < out.getNumSamples(); ++i)
+                CHECK(std::abs(out.getSample(0, i) -
+                               (alone.getSample(0, i) + v(at + i) * stopWeight(i, outLen))) < 1.0e-6f);
+        }
+    }
+
+    // A stretch that plays to its end is as it was: its own fades, no more.
+    {
+        juce::AudioBuffer<float> with, without;
+        for (const bool fades : {true, false})
+        {
+            AudioEngine engine;
+            engine.setEdgeFades(fades);
+            engine.prepareToPlay(kBlock, kRate);
+            engine.loadWaveform(voice, static_cast<int>(kRate), false);
+            engine.playRangeOnce(1.0, 1.1);
+            (fades ? with : without) = playBlocks(engine, 14);
+        }
+        for (int i = 0; i < with.getNumSamples(); ++i)
+            CHECK(with.getSample(0, i) == without.getSample(0, i));
+    }
+
+    // A loop that goes round is as it was, after the fade-in at its start.
+    {
+        juce::AudioBuffer<float> with, without;
+        for (const bool fades : {true, false})
+        {
+            AudioEngine engine;
+            engine.setEdgeFades(fades);
+            engine.prepareToPlay(kBlock, kRate);
+            engine.loadWaveform(voice, static_cast<int>(kRate), false);
+            engine.setLoopRange(1.0, 1.1);
+            engine.setLoopEnabled(true);
+            engine.seek(1.0);
+            engine.play();
+            (fades ? with : without) = playBlocks(engine, 40); // 4 wraps
+        }
+        for (int i = 0; i < with.getNumSamples(); ++i)
+            CHECK(std::abs(with.getSample(0, i) - without.getSample(0, i) * startWeight(i, in)) < 1.0e-6f);
     }
 }
 } // namespace
@@ -358,6 +719,8 @@ int main()
     aStretchPlayedOnce();
     seekingEndsIt();
     aHeldNoteLetGoFadesOut();
+    aHeldToneStaysSteady();
+    theStreamsEdges();
     std::printf("AudioEngineLoopTests: all passed\n");
     return 0;
 }

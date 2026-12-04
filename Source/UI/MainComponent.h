@@ -216,6 +216,9 @@ public:
   void setOnStopBackendPreview(std::function<void()> callback) override {
     onStopBackendPreview = std::move(callback);
   }
+  void setOnIsBackendPreviewSounding(std::function<bool()> callback) override {
+    onIsBackendPreviewSounding = std::move(callback);
+  }
   void setOnRequestDragAudition(
       std::function<void(const juce::AudioBuffer<float> &, double, bool, int)> callback) override {
     onRequestDragAudition = std::move(callback);
@@ -306,6 +309,7 @@ public:
   std::function<void(const Project &)> onRequestBackendRender;
   std::function<void(const Project &, int, int)> onRequestBackendPreview;
   std::function<void()> onStopBackendPreview;
+  std::function<bool()> onIsBackendPreviewSounding;
   std::function<void(const juce::AudioBuffer<float> &, double, bool, int)> onRequestDragAudition;
   std::function<void()> onStopDragAudition;
 
@@ -491,6 +495,8 @@ private:
   std::unique_ptr<juce::ApplicationCommandManager> commandManager;
   bool toolGroupEnabled = true;
   bool previewRegionActive = false;
+  // Plug-in: since when the host has played (updateHostPlaybackState).
+  double hostPlayingSinceMs = 0.0;
   double previewRegionEndTime = 0.0;
   double previewRegionReturnTime = 0.0;
   double previewRegionStartTime = 0.0;
@@ -661,7 +667,10 @@ private:
   void runTooltipScript();
   // UI tests only: PITCHNET_AUDITION_CHECK="start,end" (seconds): once a
   // project is open, that stretch auditioned as the headphones do, with a
-  // cursor position from before it left waiting past its end.
+  // cursor position from before it left waiting past its end. A third part,
+  // "start,end,play" or "start,end,hold": 150 ms into it the space bar, or
+  // a note pressed and held 400 ms; the log says what the window and the
+  // engine were at along the way.
   void runAuditionScript();
   // UI tests only: PITCHNET_PLAYHEAD_CHECK=1 (Main/PlayheadCheck.cpp): the
   // playhead through playing, jumps, a pause, a loop, a stop, an audition,

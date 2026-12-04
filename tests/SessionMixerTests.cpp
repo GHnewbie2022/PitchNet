@@ -86,6 +86,7 @@ struct Rig
 
     Rig()
     {
+        engine.setEdgeFades(false); // compared sample for sample (the fades: AudioEngineLoopTests 9)
         engine.prepareToPlay(kBlock, kRate);
         engine.loadWaveform(voice, kRate, false);
         session.addTrack(Kind::editable);

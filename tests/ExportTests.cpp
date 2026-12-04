@@ -216,6 +216,7 @@ void theWholeIsWhatIsPlayed()
     const auto mutedFile = writeWav("played muted.wav", tone(2, rate, 550.0, 0.5, rate), rate);
 
     AudioEngine engine;
+    engine.setEdgeFades(false); // compared sample for sample (the fades: AudioEngineLoopTests 9)
     engine.prepareToPlay(block, rate);
     engine.loadWaveform(voice, rate, false);
     Session session;

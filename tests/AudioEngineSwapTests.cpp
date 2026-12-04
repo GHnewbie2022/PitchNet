@@ -56,6 +56,7 @@ void swapWaitsForThePlayheadToLeaveTheChangedPart()
 {
     juce::ScopedJuceInitialiser_GUI juce;
     AudioEngine engine;
+    engine.setEdgeFades(false); // compared sample for sample (the fades: AudioEngineLoopTests 9)
     engine.prepareToPlay(512, kRate);
     const int length = static_cast<int>(kRate * 4);
     auto before = tone(length, 0.0);
@@ -91,6 +92,7 @@ void forcedSwapLeavesTheNewAudioUntouched()
 {
     juce::ScopedJuceInitialiser_GUI juce;
     AudioEngine engine;
+    engine.setEdgeFades(false); // compared sample for sample (the fades: AudioEngineLoopTests 9)
     engine.prepareToPlay(512, kRate);
     const int length = static_cast<int>(kRate * 4);
     auto before = tone(length, 0.0);

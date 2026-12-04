@@ -1,4 +1,5 @@
 #include "AudioEngine.h"
+#include "AuditionShape.h"
 #include "../Utils/AppLogger.h"
 #include "../Utils/AudioResampler.h"
 #include "SourceAudio.h"
@@ -123,7 +124,49 @@ void AudioEngine::prepareToPlay(int samplesPerBlockExpected,
 
 void AudioEngine::releaseResources() {}
 
+// The stream the last block left does not go on from where it was: what it
+// would have gone on to, faded out, goes out from this block on - added to
+// what is left of one that was going out already.
+void AudioEngine::streamInterrupted() {
+  for (auto channel = 0u; channel < edges.out.size(); ++channel) {
+    auto &out = edges.out[channel];
+    const auto &next = edges.next[channel];
+    const int left = std::max(0, edges.outLength - edges.outPosition);
+    for (int i = 0; i < kEdgeCapacity; ++i) {
+      const float going = i < left ? out[static_cast<size_t>(edges.outPosition + i)] : 0.0f;
+      out[static_cast<size_t>(i)] =
+          going + (i < edges.nextLength ? next[static_cast<size_t>(i)] : 0.0f);
+    }
+  }
+  edges.outLength =
+      std::max(std::max(0, edges.outLength - edges.outPosition), edges.nextLength);
+  edges.outPosition = 0;
+  edges.nextLength = 0;
+  edges.expected = false;
+  edges.startLength = edges.startDone = 0;
+}
+
 void AudioEngine::getNextAudioBlock(
+    const juce::AudioSourceChannelInfo &bufferToFill) {
+  edges.visited = false;
+  renderNextBlock(bufferToFill);
+
+  // Paused or stopped, a held note in its place, the audio being replaced:
+  // the transport's part was not reached, and the stream ends here.
+  if (!edges.visited && edges.expected)
+    streamInterrupted();
+  if (edges.outPosition < edges.outLength && bufferToFill.buffer != nullptr) {
+    const int count =
+        std::min(bufferToFill.numSamples, edges.outLength - edges.outPosition);
+    for (int ch = 0; ch < bufferToFill.buffer->getNumChannels(); ++ch)
+      bufferToFill.buffer->addFrom(
+          ch, bufferToFill.startSample,
+          edges.out[static_cast<size_t>(std::min(ch, 1))].data() + edges.outPosition, count);
+    edges.outPosition += count;
+  }
+}
+
+void AudioEngine::renderNextBlock(
     const juce::AudioSourceChannelInfo &bufferToFill) {
   // Install any waveform published since the last block. This runs before the
   // !playing early-out so a swap published while paused still lands promptly.
@@ -177,10 +220,12 @@ void AudioEngine::getNextAudioBlock(
 
       float value = sampleAt(position);
       if (position >= overlapStart) {
+        // (AuditionShape.h: gains that add up to 1, so a steady tone made to
+        // loop stays steady. At equal power a held piano key swelled and
+        // sank at every join.)
         const float t = static_cast<float>((position - overlapStart) / overlap);
-        value = value * std::cos(t * juce::MathConstants<float>::halfPi) +
-                sampleAt(position - overlapStart) *
-                    std::sin(t * juce::MathConstants<float>::halfPi);
+        value = value * auditionshape::joinTail(t) +
+                sampleAt(position - overlapStart) * auditionshape::joinHead(t);
       }
       position += sampleRatio;
       while (position >= sampleCount)
@@ -280,6 +325,25 @@ void AudioEngine::getNextAudioBlock(
   const int64_t playEnd =
       ranged ? juce::jlimit<int64_t>(0, waveformLength, rangeEndSample.load())
              : waveformLength;
+
+  // Whether this block carries on the stream the last one left: the same
+  // kind, from where that one stopped reading. If not, that one ends (faded
+  // out, streamInterrupted) and this is one that begins (faded in below; a
+  // stretch played once has its own fade, onceWeight).
+  const bool carriesOn =
+      edges.expected && edges.ranged == ranged && edges.position == pos;
+  if (edges.expected && !carriesOn)
+    streamInterrupted();
+  edges.expected = false;
+  edges.visited = true;
+  if (!carriesOn) {
+    edges.startDone = 0;
+    edges.startLength =
+        ranged || !edgeFades.load() ? 0
+               : juce::jlimit(0, kEdgeCapacity,
+                              juce::roundToInt(auditionshape::kStartFadeSeconds *
+                                               currentSampleRate));
+  }
 
   bool loopActive = !ranged && (auditioning || loopEnabled.load());
   int64_t loopStart = auditioning ? 0 : loopStartSample.load();
@@ -432,18 +496,16 @@ void AudioEngine::getNextAudioBlock(
 
   // A stretch played once: faded in from its start and out to its end.
   if (ranged) {
+    // (AuditionShape.h: the plug-in fades its own the same way.)
     const double rangeStart = static_cast<double>(rangeStartSample.load());
-    const double fade = std::max(
-        1.0, std::min(kRangeFadeSeconds * waveformSampleRate,
-                      (static_cast<double>(playEnd) - rangeStart) / 4.0));
+    const double rangeLength = static_cast<double>(playEnd) - rangeStart;
     const int written = numOutputSamples - samplesRemaining;
     for (int i = 0; i < written; ++i) {
       const double at = static_cast<double>(blockStart) + i * activePlaybackRatio + 0.5;
-      const double edge = std::min(at - rangeStart, static_cast<double>(playEnd) - at);
-      if (edge >= fade)
+      const float weight =
+          auditionshape::onceWeight(at - rangeStart, rangeLength, waveformSampleRate);
+      if (weight >= 1.0f)
         continue;
-      const float t = static_cast<float>(juce::jlimit(0.0, 1.0, edge / fade));
-      const float weight = t * t * (3.0f - 2.0f * t);
       for (int ch = 0; ch < outputBuffer->getNumChannels(); ++ch)
         outputBuffer->getWritePointer(ch, startSample)[i] *= weight;
     }
@@ -538,6 +600,63 @@ void AudioEngine::getNextAudioBlock(
     fadeOver(from, written);
   } else {
     loopFadeLength = loopFadeDone = 0;
+  }
+
+  // The stream's edges (AuditionShape.h). One that began is faded in; and
+  // what this one would go on to after this block is kept, faded out, for
+  // the block that does not carry it on (getNextAudioBlock).
+  {
+    const int written = numOutputSamples - samplesRemaining;
+    for (int i = 0; i < written && edges.startDone < edges.startLength;
+         ++i, ++edges.startDone) {
+      const float weight =
+          auditionshape::startWeight(edges.startDone, edges.startLength);
+      for (int ch = 0; ch < outputBuffer->getNumChannels(); ++ch)
+        outputBuffer->getWritePointer(ch, startSample)[i] *= weight;
+    }
+
+    const bool goesOn = samplesRemaining == 0;
+    edges.nextLength = 0;
+    if (goesOn && unity && edgeFades.load()) {
+      const int length = juce::jlimit(
+          1, kEdgeCapacity,
+          juce::roundToInt(auditionshape::kStopFadeSeconds * currentSampleRate));
+      // Still fading in: it goes out from the level it had got to.
+      const float begun =
+          auditionshape::startWeight(edges.startDone, edges.startLength);
+      const double rangeStart = static_cast<double>(rangeStartSample.load());
+      const double rangeLength = static_cast<double>(playEnd) - rangeStart;
+      const int64_t voiceEnd = ranged ? playEnd : waveformLength;
+      for (int i = 0; i < length; ++i) {
+        const int64_t at = pos + i;
+        float weight = auditionshape::stopWeight(i, length) * begun;
+        if (ranged)
+          weight *= auditionshape::onceWeight(static_cast<double>(at) + 0.5 - rangeStart,
+                                              rangeLength, waveformSampleRate);
+        for (auto channel = 0u; channel < edges.next.size(); ++channel) {
+          const int ch = static_cast<int>(channel);
+          float value = 0.0f;
+          if (at >= 0 && at < voiceEnd)
+            value = activeWaveform.getSample(std::min(ch, sourceChannels - 1),
+                                             static_cast<int>(at)) * gain;
+          if (!ranged)
+            for (const auto &layer : layers) {
+              const auto &audio = layer->audio;
+              const float level = layer->gain.load();
+              if (!layer->audible.load() || layer->rate != activeSampleRate ||
+                  !(level > 0.0f) || at < 0 || at >= audio.getNumSamples())
+                continue;
+              value += audio.getSample(std::min(ch, audio.getNumChannels() - 1),
+                                       static_cast<int>(at)) * level;
+            }
+          edges.next[channel][static_cast<size_t>(i)] = value * weight;
+        }
+      }
+      edges.nextLength = length;
+    }
+    edges.expected = goesOn;
+    edges.ranged = ranged;
+    edges.position = pos;
   }
 
   // The sound laid over once (the scale a key is confirmed with): from where
@@ -1008,6 +1127,13 @@ void AudioEngine::beginAuditionLoop(const juce::AudioBuffer<float> &sourceBuffer
     return;
   int sampleRate = sourceSampleRate;
   const auto buffer = toDeviceRate(sourceBuffer, sampleRate);
+  // The overlap is in the source's samples: converted along with the audio,
+  // or the tail and the head no longer meet where they were made to
+  // (AuditionShape.h, makeLoopTone).
+  if (sourceSampleRate > 0 && sampleRate != sourceSampleRate)
+    loopOverlapSamples = std::max(
+        1, juce::roundToInt(static_cast<double>(loopOverlapSamples) * sampleRate /
+                            sourceSampleRate));
 
   const juce::SpinLock::ScopedLockType lock(waveformLock);
   constexpr int kTransitionSamples = 4096;

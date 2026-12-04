@@ -101,6 +101,9 @@ public:
   virtual void setOnRequestBackendPreview(
       std::function<void(const Project &, int, int)> callback) = 0;
   virtual void setOnStopBackendPreview(std::function<void()> callback) = 0;
+  // Whether the backend is still playing the preview it was asked for (a
+  // stretch played once): the window stops it only when it has played out.
+  virtual void setOnIsBackendPreviewSounding(std::function<bool()> callback) = 0;
   virtual void setOnRequestDragAudition(
       std::function<void(const juce::AudioBuffer<float> &, double, bool, int)> callback) = 0;
   virtual void setOnStopDragAudition(std::function<void()> callback) = 0;

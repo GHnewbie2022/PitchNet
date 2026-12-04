@@ -82,6 +82,7 @@ void offItChangesNothing()
     const auto backing = tone(2, length, 330.0, 0.4);
 
     AudioEngine plain;
+    plain.setEdgeFades(false); // compared sample for sample (the fades: AudioEngineLoopTests 9)
     plain.prepareToPlay(kBlock, kRate);
     plain.loadWaveform(voice, static_cast<int>(kRate), false);
     plain.seek(0.25);
@@ -89,6 +90,7 @@ void offItChangesNothing()
     const auto before = playBlocks(plain, 40);
 
     AudioEngine engine;
+    engine.setEdgeFades(false); // compared sample for sample (the fades: AudioEngineLoopTests 9)
     engine.prepareToPlay(kBlock, kRate);
     engine.loadWaveform(voice, static_cast<int>(kRate), false);
     engine.setLayer(kBand, backing, static_cast<int>(kRate));
@@ -119,6 +121,7 @@ void theTwoAreAdded()
     const auto voice = tone(1, length, 220.0, 0.5);
     const auto backing = tone(2, length, 330.0, 0.4);
     AudioEngine engine;
+    engine.setEdgeFades(false); // compared sample for sample (the fades: AudioEngineLoopTests 9)
     engine.prepareToPlay(kBlock, kRate);
     engine.loadWaveform(voice, static_cast<int>(kRate), false);
     engine.setLayer(kBand, backing, static_cast<int>(kRate));
@@ -182,6 +185,7 @@ void itFollowsTheTransport()
         backing.setSample(0, i, -static_cast<float>(i) / length);
     }
     AudioEngine engine;
+    engine.setEdgeFades(false); // compared sample for sample (the fades: AudioEngineLoopTests 9)
     engine.prepareToPlay(kBlock, kRate);
     engine.loadWaveform(voice, static_cast<int>(kRate), false);
     engine.setLayer(kBand, backing, static_cast<int>(kRate));
@@ -223,6 +227,7 @@ void shorterThanTheVoice()
     const auto voice = tone(1, length, 220.0, 0.5);
     const auto backing = tone(2, shorter, 330.0, 0.4);
     AudioEngine engine;
+    engine.setEdgeFades(false); // compared sample for sample (the fades: AudioEngineLoopTests 9)
     engine.prepareToPlay(kBlock, kRate);
     engine.loadWaveform(voice, static_cast<int>(kRate), false);
     engine.setLayer(kBand, backing, static_cast<int>(kRate));
@@ -253,6 +258,7 @@ void aSoundLaidOverOnce()
     const auto voice = tone(1, length, 220.0, 0.25);
     const auto scale = keyfinder::scaleTone(60, 0.0, kRate);
     AudioEngine engine;
+    engine.setEdgeFades(false); // compared sample for sample (the fades: AudioEngineLoopTests 9)
     engine.prepareToPlay(kBlock, kRate);
     engine.loadWaveform(voice, static_cast<int>(kRate), false);
     engine.setVoiceAudible(false);
@@ -332,6 +338,7 @@ void theDeviceChangesRate()
             backing.setSample(0, static_cast<int>(at * rate) + i, pulse * -0.5f);
         }
     AudioEngine engine;
+    engine.setEdgeFades(false); // compared sample for sample (the fades: AudioEngineLoopTests 9)
     engine.prepareToPlay(kBlock, rate);
     engine.loadWaveform(voice, rate, false);
     engine.setLayer(kBand, backing, rate);
@@ -395,6 +402,7 @@ void severalLayers()
     const auto guide = tone(1, length, 440.0, 0.2);
     const auto demo = tone(2, length, 550.0, 0.2);
     AudioEngine engine;
+    engine.setEdgeFades(false); // compared sample for sample (the fades: AudioEngineLoopTests 9)
     engine.prepareToPlay(kBlock, kRate);
     engine.loadWaveform(voice, static_cast<int>(kRate), false);
     engine.setLayer("band", band, static_cast<int>(kRate));
@@ -475,6 +483,7 @@ void severalLayers()
     engine.clearLayers();
     CHECK(engine.getNumLayers() == 0);
     AudioEngine plain;
+    plain.setEdgeFades(false); // compared sample for sample (the fades: AudioEngineLoopTests 9)
     plain.prepareToPlay(kBlock, kRate);
     plain.loadWaveform(voice, static_cast<int>(kRate), false);
     plain.seek(0.5);
@@ -510,6 +519,7 @@ void everyLayerFollowsTheTransport()
     for (int i = 0; i < shorter; ++i)
         shortOne.setSample(0, i, 0.25f);
     AudioEngine engine;
+    engine.setEdgeFades(false); // compared sample for sample (the fades: AudioEngineLoopTests 9)
     engine.prepareToPlay(kBlock, kRate);
     engine.loadWaveform(voice, static_cast<int>(kRate), false);
     for (const auto *id : {"half", "otherHalf"})
@@ -554,6 +564,7 @@ void aLayerAtAnotherRate()
     const int length = static_cast<int>(kRate * 1);
     const auto voice = tone(1, length, 220.0, 0.3);
     AudioEngine engine;
+    engine.setEdgeFades(false); // compared sample for sample (the fades: AudioEngineLoopTests 9)
     engine.prepareToPlay(kBlock, kRate);
     CHECK(engine.getDeviceRate() == static_cast<int>(kRate));
     engine.loadWaveform(voice, static_cast<int>(kRate), false);
@@ -576,6 +587,7 @@ void theCostOfEightLayers()
     const auto measure = [&](int layerCount)
     {
         AudioEngine engine;
+        engine.setEdgeFades(false); // compared sample for sample (the fades: AudioEngineLoopTests 9)
         engine.prepareToPlay(kBlock, kRate);
         engine.loadWaveform(voice, static_cast<int>(kRate), false);
         for (int k = 0; k < layerCount; ++k)

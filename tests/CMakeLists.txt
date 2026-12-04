@@ -118,6 +118,16 @@ target_link_libraries(KeptRangeTests PRIVATE pitchnet_ui)
 target_compile_features(KeptRangeTests PRIVATE cxx_std_17)
 add_test(NAME KeptRangeTests COMMAND KeptRangeTests)
 
+add_executable(HeldAuditionTests HeldAuditionTests.cpp)
+target_link_libraries(HeldAuditionTests PRIVATE pitchnet_ui)
+target_compile_features(HeldAuditionTests PRIVATE cxx_std_17)
+add_test(NAME HeldAuditionTests COMMAND HeldAuditionTests)
+
+add_executable(AuditionShapeTests AuditionShapeTests.cpp)
+target_link_libraries(AuditionShapeTests PRIVATE pitchnet_ui)
+target_compile_features(AuditionShapeTests PRIVATE cxx_std_17)
+add_test(NAME AuditionShapeTests COMMAND AuditionShapeTests)
+
 add_executable(MixerPanelTests MixerPanelTests.cpp)
 target_link_libraries(MixerPanelTests PRIVATE pitchnet_ui)
 target_compile_features(MixerPanelTests PRIVATE cxx_std_17)

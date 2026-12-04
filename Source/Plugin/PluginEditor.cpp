@@ -565,6 +565,8 @@ void PitchNetAudioProcessorEditor::setupARAMode() {
       });
   mainView->setOnStopBackendPreview(
       [pitchDocController]() { pitchDocController->stopPreview(); });
+  mainView->setOnIsBackendPreviewSounding(
+      [pitchDocController]() { return pitchDocController->isPreviewSounding(); });
   mainView->setOnRequestDragAudition(
       [pitchDocController](const juce::AudioBuffer<float> &buffer,
                            double sampleRate, bool keepPosition,
@@ -1530,6 +1532,8 @@ void PitchNetAudioProcessorEditor::setupNonARAMode() {
       });
   mainView->setOnStopBackendPreview(
       [this]() { audioProcessor.stopPluginPreview(); });
+  mainView->setOnIsBackendPreviewSounding(
+      [this]() { return audioProcessor.isPluginPreviewSounding(); });
   mainView->setOnRequestDragAudition(
       [this](const juce::AudioBuffer<float> &buffer, double sampleRate,
              bool keepPosition, int loopOverlapSamples) {

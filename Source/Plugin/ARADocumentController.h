@@ -5,6 +5,9 @@
 #include "../Audio/RealtimePitchProcessor.h"
 #include "../JuceHeader.h"
 #include "AraTempoMap.h"
+#include "HeldAudition.h"
+#include "../Audio/AuditionShape.h"
+#include "RenderTrace.h"
 
 #include <atomic>
 #include <cmath>
@@ -115,6 +118,13 @@ struct AraPreviewState {
   // region sequences to. Previews go to that one; a renderer with nothing
   // assigned plays only while no assigned renderer has claimed the preview.
   std::atomic<bool> previewClaimedHasAssignment{false};
+  // When a renderer with regions assigned last rendered a block
+  // (juce::Time::getMillisecondCounter). While one is rendering, a renderer
+  // with nothing assigned does not take a preview up at all: taking it for a
+  // block and handing it over had the preview begin twice, once in each
+  // (heldaudition::claimFor).
+  std::atomic<bool> assignedRendererSeen{false};
+  std::atomic<juce::uint32> assignedRendererSeenMs{0};
   std::shared_ptr<juce::AudioBuffer<float>> auditionBuffer;
   std::atomic<double> editorRendererSampleRate{0.0};
   std::atomic<bool> auditionActive{false};
@@ -123,6 +133,22 @@ struct AraPreviewState {
   // loop join crossfades this many samples (as AudioEngine::beginAuditionLoop).
   std::atomic<bool> auditionKeepPosition{false};
   std::atomic<int> auditionLoopOverlap{8192};
+  // What the renderers did with the held audition, for the log (stopPreview).
+  std::shared_ptr<heldaudition::Counts> auditionCounts =
+      std::make_shared<heldaudition::Counts>();
+  // A preview played once (the headphones on a note): the generation of the
+  // last one a renderer played to its end, or could not render. The window
+  // waits for it before it stops the preview: stopping it when the note's
+  // length had passed since it was asked for cut its end off, as the
+  // renderer begins a little later (PitchNetDocumentController::
+  // isPreviewSounding).
+  std::atomic<std::uint32_t> previewDoneGeneration{0};
+  std::shared_ptr<heldaudition::OnceCounts> onceCounts =
+      std::make_shared<heldaudition::OnceCounts>();
+  // What each renderer was asked for and put out, block by block, for the
+  // file written when the host began to play under a preview (RenderTrace.h).
+  std::shared_ptr<rendertrace::Trace> trace =
+      std::make_shared<rendertrace::Trace>();
 };
 
 /**
@@ -147,6 +173,14 @@ public:
   PitchNetDocumentController *getDocController() const;
 
 private:
+  bool processBlockUntraced(
+      juce::AudioBuffer<float> &buffer, juce::AudioProcessor::Realtime realtime,
+      const juce::AudioPlayHead::PositionInfo &positionInfo) noexcept;
+  // Which way the last block went (RenderTrace.h).
+  char tracePath = '?';
+  // Where the host begins and stops playing (AuditionShape.h).
+  auditionshape::HostEdges playEdges;
+
   struct HostUiSyncState {
     std::atomic<bool> latestPlaying{false};
     std::atomic<double> latestLoopStartSeconds{0.0};
@@ -277,6 +311,21 @@ private:
       const std::vector<sourceaudio::Piece> *pieces = nullptr);
   void writePreviewOnce(juce::AudioBuffer<float> &buffer);
   void writePreviewLoop(juce::AudioBuffer<float> &buffer);
+  bool processBlockUnmeasured(
+      juce::AudioBuffer<float> &buffer,
+      const juce::AudioPlayHead::PositionInfo &positionInfo) noexcept;
+  // The held audition this renderer is already sounding: its next stretch,
+  // or its fade once let go. False when it has none going.
+  bool continueHeldAudition(juce::AudioBuffer<float> &buffer, AraPreviewState &state,
+                            const juce::AudioPlayHead::PositionInfo &positionInfo);
+  void renderAuditionTake(juce::AudioBuffer<float> &buffer, AraPreviewState &state,
+                          const std::shared_ptr<juce::AudioBuffer<float>> &audition);
+  void endHeldAudition();
+  // A preview played once that is still sounding and is stopped, or begun
+  // again: the next 12 ms of it, faded out, are kept to go out on top of
+  // whatever follows (mixOnceTail) instead of a cut.
+  void cutOncePreview(AraPreviewState &state, heldaudition::OnceCut why);
+  void mixOnceTail(juce::AudioBuffer<float> &buffer);
   bool readFromARARegions(juce::AudioBuffer<float> &buffer,
                           juce::int64 timeInSamples, int numSamples);
   PitchNetDocumentController *getDocController() const;
@@ -319,6 +368,9 @@ private:
   // Claims the preview for this renderer when it should play it (see
   // AraPreviewState::previewClaimedHasAssignment); false when another does.
   bool claimPreview(AraPreviewState &state);
+  // Tells the other editor renderers that one with regions assigned is
+  // rendering (AraPreviewState::assignedRendererSeenMs).
+  void noteAssignment(AraPreviewState &state);
   AraAsyncConfigurationCallback asyncConfigCallback{[this] { configure(); }};
   // Offline rendering intentionally starts with no readers and does not run on
   // a realtime thread, so it may still create one on demand mid-render.
@@ -346,10 +398,24 @@ private:
   juce::ARAPlaybackRegion *lastPreviewRegion = nullptr;
   bool wasPreviewing = false;
   std::shared_ptr<juce::AudioBuffer<float>> lastAuditionBuffer;
-  // A held note let go: the samples its loop still fades out over, and how
-  // long the fade is (as AudioEngine::endAuditionLoop).
-  int loopReleaseRemaining = 0;
-  int loopReleaseTotal = 0;
+  // A held note let go: the fade of what its loop goes on to (as
+  // AudioEngine::endAuditionLoop).
+  heldaudition::Release loopRelease;
+  // For the fade while the host is playing: it is added to what the playback
+  // renderer put in the block.
+  juce::AudioBuffer<float> releaseScratch;
+  // A preview played once, and the host's playback (AuditionShape.h).
+  auditionshape::HostTakeover onceHost;
+  // Which way the last block went (RenderTrace.h).
+  char tracePath = '?';
+  // The faded end of a preview played once that was cut (cutOncePreview).
+  juce::AudioBuffer<float> onceTail;
+  int onceTailLength = 0;
+  int onceTailPosition = 0;
+  // For the log (AraPreviewState::auditionCounts).
+  heldaudition::EdgeMeter auditionEdges;
+  bool auditionWroteBlock = false;
+  bool knownAssigned = false;
   double sampleRate = 44100.0;
   int numChannels = 2;
 };
@@ -471,6 +537,12 @@ public:
                          double sampleRate, bool keepPosition = false,
                          int loopOverlapSamples = 8192);
   void stopPreview();
+  // A preview played once that no renderer has played out yet.
+  bool isPreviewSounding() const {
+    return previewState.previewedRegion.load() != nullptr &&
+           previewState.previewDoneGeneration.load() !=
+               previewState.previewGeneration.load();
+  }
   AraPreviewState &getPreviewState() { return previewState; }
   const AraPreviewState &getPreviewState() const { return previewState; }
 

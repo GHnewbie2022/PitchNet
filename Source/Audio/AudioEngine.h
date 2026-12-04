@@ -50,8 +50,13 @@ public:
   // the end, and the finish callback is not called. play(), pause(), stop()
   // and seek() end it.
   void playRangeOnce(double startSeconds, double endSeconds);
+  // What plays is faded in where it begins, and faded out where it stops,
+  // jumps or gives way (AuditionShape.h: kStartFadeSeconds, kStopFadeSeconds).
+  // Always on in the app; the tests of other things turn it off to compare
+  // the output with the audio sample for sample.
+  void setEdgeFades(bool on) { edgeFades.store(on); }
   bool isPlayingRange() const { return rangeActive.load(); }
-  static constexpr double kRangeFadeSeconds = 0.008;
+  static constexpr double kRangeFadeSeconds = 0.008; // = auditionshape::kOnceFadeSeconds
 
   // Loop control (seconds)
   void setLoopRange(double startSeconds, double endSeconds);
@@ -351,6 +356,26 @@ private:
   // only) one carried from a block into the next - how far it has got, how
   // long it is, and where what followed the loop's end was read from.
   std::atomic<int> loopCrossfadeOverride{-1};
+  // The edges of the stream (AuditionShape.h: kStartFadeSeconds,
+  // kStopFadeSeconds) - the audio thread's own. Each block that leaves a
+  // stream going keeps what it would go on to, faded out (next); a block
+  // that does not carry it on - paused, moved, a stretch or a held note in
+  // its place - puts that out on top of whatever it holds (out).
+  static constexpr int kEdgeCapacity = 4096;
+  std::atomic<bool> edgeFades{true};
+  struct StreamEdges {
+    bool expected = false; // the last block left a stream that goes on
+    bool ranged = false;   // ... a stretch played once
+    int64_t position = 0;  // ... and reads here next
+    bool visited = false;  // this block came by the transport
+    int startLength = 0, startDone = 0; // the fade-in of one that began
+    int nextLength = 0;
+    int outLength = 0, outPosition = 0;
+    std::array<std::array<float, kEdgeCapacity>, 2> next{}, out{};
+  } edges;
+  void streamInterrupted();
+  void renderNextBlock(const juce::AudioSourceChannelInfo &bufferToFill);
+
   std::atomic<bool> loopFadeCancel{false};
   int loopFadeLength = 0, loopFadeDone = 0;
   int64_t loopFadeTailAt = 0;
