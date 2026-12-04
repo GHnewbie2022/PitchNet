@@ -3355,7 +3355,7 @@ void MainComponent::play()
     return;
   }
 
-  if (!project || project->getAudioData().waveform.getNumSamples() == 0)
+  if (!project || project->getAudioData().getDuration() <= 0.0f)
   {
     isPlaying = false;
     toolbar.setPlaying(false);
@@ -5096,7 +5096,7 @@ void MainComponent::getCommandInfo(juce::CommandID commandID,
     break;
   case CommandIDs::projectLength:
     result.setInfo(TR("command.project_length"), TR("command.project_length.desp"), TR("menu.file"), 0);
-    result.setActive(!isPluginMode() && !isLoadingAudio.load() && hasAnalyzedProject());
+    result.setActive(!isPluginMode() && !isLoadingAudio.load() && leadTracks.hasLength());
     break;
   case CommandIDs::showWizard:
     result.setInfo(TR("command.wizard"), TR("command.wizard.desp"), TR("menu.file"), 0);

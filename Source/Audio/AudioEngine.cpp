@@ -5,6 +5,7 @@
 #include "SourceAudio.h"
 #include "Mixdown.h"
 #include "BufferHashes.h"
+#include "../Utils/Constants.h"
 #include <array>
 #include <cmath>
 #include <tuple>
@@ -821,6 +822,16 @@ AudioEngine::toDeviceRate(const juce::AudioBuffer<float> &buffer,
 
 void AudioEngine::loadProjectAudio(const AudioData &audioData,
                                    bool preservePosition) {
+  // No recording, but a length (AudioData::emptyTimelineSeconds): silence as
+  // long, so the layers - the accompaniment, the other leads - have a
+  // timeline to play on.
+  if (audioData.waveform.getNumSamples() == 0 && audioData.getDuration() > 0.0f) {
+    juce::AudioBuffer<float> silence(
+        1, static_cast<int>(std::ceil(static_cast<double>(audioData.getDuration()) * SAMPLE_RATE)));
+    silence.clear();
+    loadWaveform(silence, SAMPLE_RATE, preservePosition);
+    return;
+  }
   const auto playback = sourceaudio::build(audioData);
   loadWaveform(playback.audio, playback.sampleRate, preservePosition);
 }

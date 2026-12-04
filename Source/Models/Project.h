@@ -123,10 +123,17 @@ struct AudioData
     std::vector<std::pair<int, int>> segmentChunkRanges; // [N] GAME slicer chunks in frame range [start, end)
     std::vector<SegmentDebugChunk> segmentDebugChunks;   // raw GAME outputs for debug visualization
 
+    // A lead with no recording yet, in a project that has an accompaniment
+    // (the user, 2026-12-04: such a project plays too): the project's
+    // length, so the timeline, the grid and the transport have one. Set by
+    // LeadTracks (the standalone); never saved; nothing once there is a
+    // recording.
+    float emptyTimelineSeconds = 0.0f;
+
     float getDuration() const
     {
         if (waveform.getNumSamples() == 0)
-            return 0.0f;
+            return emptyTimelineSeconds;
         return static_cast<float>(waveform.getNumSamples()) / sampleRate;
     }
 

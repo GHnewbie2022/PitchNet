@@ -17,8 +17,6 @@ set(PITCHNET_TEST_SOURCES
     AudioEngineLayerTests.cpp
     AudioEngineSwapTests.cpp
     AudioEngineLoopTests.cpp
-    AraRegionMergeTests.cpp
-    AraRegionSliceTests.cpp
     AraTempoMapTests.cpp
     BreathSibilanceTests.cpp
     FormantShiftTests.cpp

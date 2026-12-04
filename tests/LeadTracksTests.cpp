@@ -526,6 +526,58 @@ void heardThroughout()
     allHeard("its removal undone");
     tailpad::setEnabled(false);
 }
+
+// 18. A lead with no recording on the canvas (the user, 2026-12-04: a
+// project with only an accompaniment plays too): it is as long as the
+// project, the engine plays silence that long under the layers, and it
+// follows the project's length. With nothing at all, nothing to play.
+void playsWithoutARecording()
+{
+    tailpad::setEnabled(true);
+    Rig rig;
+    auto* band = rig.session.find(rig.band);
+    band->sampleRate = 48000;
+    band->samples = 48000 * 12; // 12 s
+    rig.session.setInstrumental(rig.band);
+    rig.leads.fitLengths();
+    rig.leads.activate(rig.b); // B: nothing in it
+    rig.leads.fitLengths();
+    const double project = rig.leads.timelineFrames() * static_cast<double>(HOP_SIZE) / SAMPLE_RATE;
+    CHECK(project >= 12.0);
+    const auto& empty = rig.canvas.project->getAudioData();
+    CHECK(!sessionsave::hasContent(*rig.canvas.project));
+    CHECK(rig.leads.hasLength()); // its length can be shown and set
+    CHECK(std::abs(empty.getDuration() - project) < 1e-3);
+    rig.engine.loadProjectAudio(empty);
+    CHECK(std::abs(rig.engine.getDuration() - project) < 1e-3);
+    rig.engine.play();
+    CHECK(rig.engine.isPlaying());
+    rig.engine.stop();
+    // A holds no length of its own: nothing saved changes.
+    CHECK(rig.leads.projectOf(rig.a)->getAudioData().emptyTimelineSeconds == 0.0f);
+    // A longer project: B follows.
+    rig.leads.setProjectLength(20.0, "length");
+    CHECK(std::abs(rig.canvas.project->getAudioData().getDuration() - 20.0f) < 0.05f);
+    tailpad::setEnabled(false);
+
+    // Nothing at all: no length, nothing to play.
+    {
+        Session session;
+        SessionMixer mixer{session};
+        FakeCanvas canvas;
+        LeadTracks leads{session, mixer, canvas};
+        const auto only = session.addTrack(Kind::editable, {}, "A");
+        leads.reset(only);
+        CHECK(!leads.hasLength());
+    }
+    Project nothing;
+    CHECK(nothing.getAudioData().getDuration() == 0.0f);
+    AudioEngine engine;
+    engine.prepareToPlay(512, kRate);
+    engine.loadProjectAudio(nothing.getAudioData());
+    engine.play();
+    CHECK(!engine.isPlaying());
+}
 } // namespace
 
 // A session's leads in one bar (the user, 2026-11-29: back to 0 % for each
@@ -591,6 +643,7 @@ int main()
     locatorsShared();
     openingLeadByLead();
     heardThroughout();
+    playsWithoutARecording();
     std::printf("LeadTracksTests: all passed\n");
     return 0;
 }

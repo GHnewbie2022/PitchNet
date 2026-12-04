@@ -2874,7 +2874,7 @@ void PitchNetDocumentController::stopPreview() {
           counts->cutPlaying.load() > 0 || counts->hostBlocks.load() > 0;
       if (counts->any())
         LOG("preview once (ARA): " + counts->takeLine());
-      if (hostPlayed)
+      if (hostPlayed && rendertrace::enabled())
         juce::Timer::callAfterDelay(1000, [trace] {
           const auto file = PlatformPaths::getLogFile(
               "preview_trace_" +

@@ -177,6 +177,15 @@ public:
     int contentFrames() const;
     int timelineFrames() const;
 
+    /** The length a lead with no recording is given while it is on the
+     *  canvas (AudioData::emptyTimelineSeconds): the project's. */
+    float emptyTimelineSeconds() const;
+
+    /** Whether the project has a length to show and set (the end marker,
+     *  File > Project Length...): an accompaniment alone gives it one (the
+     *  user, 2026-12-04). */
+    bool hasLength() const { return timelineFrames() > 0; }
+
     /** A session's leads are being read one after another: until it ends
      *  (false), the project is never shorter than a lead already read is
      *  (each was saved at the project's length; one read later may be what

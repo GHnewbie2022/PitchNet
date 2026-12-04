@@ -42,7 +42,6 @@ public:
   int &selectedScaleRootNote;
 
   juce::int64 &lastDragRepaintTime;
-  static constexpr juce::int64 minDragRepaintInterval = 16;
 
   std::function<void(Note *)> &onNoteSelected;
   std::function<void()> &onPitchEdited;

@@ -429,6 +429,10 @@ void MainComponent::showLead(std::unique_ptr<Project> project, PitchUndoManager 
   useUndoManager(&history);
   if (shown == nullptr)
     return;
+  // With no recording it is as long as the project (LeadTracks::fitLengths
+  // keeps it so from here on).
+  if (!isPluginMode() && !sessionsave::hasContent(*shown))
+    shown->getAudioData().emptyTimelineSeconds = leadTracks.emptyTimelineSeconds();
   const auto &audio = shown->getAudioData();
   if (auto *engine = editorController->getAudioEngine()) {
     try {
@@ -443,8 +447,10 @@ void MainComponent::showLead(std::unique_ptr<Project> project, PitchUndoManager 
   }
   toolbar.setTotalTime(audio.getDuration());
   toolbar.setLoopEnabled(shown->getLoopRange().enabled);
-  // A lead with nothing in it has nothing to play (nor do the others play without it).
-  toolbar.setTransportEnabled(sessionsave::hasContent(*shown));
+  // Nothing to play only when the project has no length: a lead with nothing
+  // in it still plays the accompaniment and the other leads (the user,
+  // 2026-12-04).
+  toolbar.setTransportEnabled(audio.getDuration() > 0.0f);
   refreshKeyDisplays();
   setPlayhead(juce::jlimit(0.0, static_cast<double>(audio.getDuration()), at), false);
   pianoRoll.invalidateWaveformCache();
@@ -525,6 +531,7 @@ void MainComponent::reloadCanvasAudio() {
     }
   }
   toolbar.setTotalTime(project->getAudioData().getDuration());
+  toolbar.setTransportEnabled(project->getAudioData().getDuration() > 0.0f);
   pianoRoll.invalidateWaveformCache();
   pianoRollView.refreshOverview();
   refreshProjectEnd();
@@ -534,13 +541,12 @@ void MainComponent::reloadCanvasAudio() {
 void MainComponent::refreshProjectEnd() {
   if (isPluginMode())
     return;
-  const auto *project = getProject();
   pianoRoll.setProjectEnd(leadTracks.timelineFrames() * static_cast<double>(HOP_SIZE) / SAMPLE_RATE,
-                          project != nullptr && sessionsave::hasContent(*project));
+                          getProject() != nullptr && leadTracks.hasLength());
 }
 
 void MainComponent::askProjectLength() {
-  if (isPluginMode() || !hasAnalyzedProject())
+  if (isPluginMode() || !leadTracks.hasLength())
     return;
   const auto set = [this](const juce::String &text) {
     // Seconds, or minutes:seconds.

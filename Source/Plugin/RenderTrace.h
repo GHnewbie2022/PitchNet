@@ -25,6 +25,16 @@
  */
 namespace rendertrace
 {
+/** Off unless PITCHNET_RENDER_TRACE is set when the plugin loads (the user,
+ *  2026-12-04: off by default, the clicks it was written for are fixed):
+ *  nothing is kept and no file is written. */
+inline bool enabled()
+{
+  static const bool on =
+      juce::SystemStats::getEnvironmentVariable("PITCHNET_RENDER_TRACE", {}).isNotEmpty();
+  return on;
+}
+
 struct Row
 {
   double ms = 0.0;         // juce::Time::getMillisecondCounterHiRes
@@ -62,7 +72,7 @@ public:
   /** Any thread, never waits. Not kept while a file is being written. */
   void add(const Row &row) noexcept
   {
-    if (frozen.load(std::memory_order_relaxed))
+    if (!enabled() || frozen.load(std::memory_order_relaxed))
       return;
     rows[next.fetch_add(1, std::memory_order_relaxed) % kRows] = row;
   }

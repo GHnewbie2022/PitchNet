@@ -93,6 +93,11 @@ int LeadTracks::timelineFrames() const
     return frames;
 }
 
+float LeadTracks::emptyTimelineSeconds() const
+{
+    return static_cast<float>(timelineFrames() * static_cast<double>(HOP_SIZE) / SAMPLE_RATE);
+}
+
 void LeadTracks::setOpening(bool on)
 {
     if (opening == on)
@@ -108,6 +113,18 @@ void LeadTracks::fitLengths()
         return;
     const int frames = timelineFrames();
     bool canvasChanged = false;
+    // The canvas's lead with nothing in it: as long as the project, so what
+    // there is - the accompaniment, the other leads - can be played.
+    if (auto* shown = canvas.shown(); shown != nullptr && !sessionsave::hasContent(*shown))
+    {
+        const float seconds = emptyTimelineSeconds();
+        if (shown->getAudioData().emptyTimelineSeconds != seconds)
+        {
+            shown->getAudioData().emptyTimelineSeconds = seconds;
+            if (onCanvasAudioChanged)
+                onCanvasAudioChanged();
+        }
+    }
     for (const auto& id : session.editableIds())
     {
         auto* project = projectOf(id);
