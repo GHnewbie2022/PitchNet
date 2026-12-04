@@ -1033,6 +1033,108 @@ void theWelcomeBackdrop()
     CHECK(current() == "plain" && picker.getChosen() == "plain" && welcomebackdrop::chosen() == nullptr);
 }
 
+// Held down, a control on a frosted pane lifts (the user, 2026-12-05): 5 %
+// larger, pulled toward the pointer by 6 points at most; let go, back from
+// wherever it is; with Reduce Motion, still. Its pane follows where it is
+// drawn.
+void aHeldControlLifts()
+{
+    using wizardui::PressLift;
+    PressLift::stillWanted() = [] { return false; };
+    const juce::Rectangle<float> local(0, 0, 200, 60);
+    CHECK(PressLift::pullToward(local.getCentre(), local).isOrigin());
+    CHECK(PressLift::pullToward({200, 60}, local) == juce::Point<float>(6.0f, 1.8f)); // (100, 30) * 0.06
+    CHECK(PressLift::pullToward({1000, -1000}, local) == juce::Point<float>(6.0f, -6.0f)); // at most 6
+
+    juce::Component parent;
+    parent.setSize(400, 200);
+    wizardui::ChoiceCard card;
+    parent.addAndMakeVisible(card);
+    card.setBounds(100, 70, 200, 60);
+    card.setGlass(true);
+    auto& lift = card.lift();
+    const auto resting = wizardui::drawnBounds(card);
+    lift.press({200, 60});
+    for (int i = 0; i < 60; ++i)
+        lift.advance(16.0);
+    CHECK(std::abs(lift.currentScale() - 1.05f) < 0.001f);
+    CHECK(lift.currentOffset().getDistanceFrom({6.0f, 1.8f}) < 0.05f);
+    const auto lifted = wizardui::drawnBounds(card);
+    CHECK(std::abs(lifted.getWidth() - 210.0f) < 0.2f && std::abs(lifted.getHeight() - 63.0f) < 0.2f);
+    CHECK(std::abs(lifted.getCentreX() - (resting.getCentreX() + 6.0f)) < 0.1f);
+    // Moved while held: follows.
+    lift.drag({0, 0});
+    for (int i = 0; i < 60; ++i)
+        lift.advance(16.0);
+    CHECK(lift.currentOffset().getDistanceFrom({-6.0f, -1.8f}) < 0.05f);
+    // Dragged out of it, still held: back to rest, as its light goes out;
+    // dragged back in: up again.
+    lift.drag({-40, 30});
+    for (int i = 0; i < 60; ++i)
+        lift.advance(16.0);
+    CHECK(lift.currentScale() == 1.0f && lift.currentOffset().isOrigin() && card.getTransform().isIdentity());
+    lift.drag({150, 30});
+    for (int i = 0; i < 60; ++i)
+        lift.advance(16.0);
+    CHECK(std::abs(lift.currentScale() - 1.05f) < 0.001f);
+    // Let go half way up: from there, back to rest, and still.
+    lift.release();
+    lift.press({100, 30});
+    lift.advance(16.0);
+    const float midway = lift.currentScale();
+    lift.release();
+    lift.advance(16.0);
+    CHECK(lift.currentScale() < midway); // turned at once, not after the rise
+    for (int i = 0; i < 60; ++i)
+        lift.advance(16.0);
+    CHECK(lift.currentScale() == 1.0f && lift.currentOffset().isOrigin() && !lift.moving());
+    CHECK(card.getTransform().isIdentity() && wizardui::drawnBounds(card) == resting);
+    // Reduce Motion: held, it stays as it is.
+    PressLift::stillWanted() = [] { return true; };
+    lift.press({200, 60});
+    lift.advance(16.0);
+    CHECK(lift.currentScale() == 1.0f && card.getTransform().isIdentity());
+    PressLift::stillWanted() = [] { return false; };
+}
+
+// A recent file's row lifts too when held over a backdrop (the user,
+// 2026-12-05), 2 % (a wide row: 5 % would reach past the panel); on the
+// flat card it stays.
+void aRecentRowLifts()
+{
+    using wizardui::PressLift;
+    PressLift::stillWanted() = [] { return false; };
+    const auto folder = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("pitchnet_lift_rows");
+    folder.createDirectory();
+    const auto take = folder.getChildFile("take.wav");
+    take.replaceWithText("x");
+    for (const char* backdrop : {"harbor", "plain"})
+    {
+        welcomebackdrop::setCurrent(backdrop);
+        WelcomeOverlay welcome;
+        welcome.setSize(1000, 720);
+        welcome.setRecentFiles({take.getFullPathName()});
+        CHECK(welcome.recentCount() == 1);
+        auto& row = welcome.recentRow(0);
+        const auto resting = wizardui::drawnBounds(row);
+        const auto at = row.getLocalBounds().getCentre().toFloat();
+        static_cast<juce::Component&>(row).mouseDown(juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), at, {}, 0.0f, 0.0f, 0.0f,
+                                       0.0f, 0.0f, &row, &row, juce::Time::getCurrentTime(), at,
+                                       juce::Time::getCurrentTime(), 1, false));
+        for (int i = 0; i < 60; ++i)
+            welcome.recentLift(0).advance(16.0);
+        const bool glass = juce::String(backdrop) != "plain";
+        CHECK(std::abs(welcome.recentLift(0).currentScale() - (glass ? 1.02f : 1.0f)) < 0.001f);
+        CHECK((wizardui::drawnBounds(row) == resting) == !glass);
+        welcome.recentLift(0).release();
+        for (int i = 0; i < 60; ++i)
+            welcome.recentLift(0).advance(16.0);
+        CHECK(wizardui::drawnBounds(row) == resting);
+    }
+    welcomebackdrop::setCurrent("plain");
+    folder.deleteRecursively();
+}
+
 // A change of backdrop is worked out on a thread of its own (the user,
 // 2026-12-05: switching lagged): the first paint at once; after a change the
 // picture there was stays until the new one is ready, then a repaint is asked.
@@ -1163,6 +1265,8 @@ int main()
     theWelcomeScreen();
     theWelcomeBackdrop();
     theBackdropWorkedOutAside();
+    aHeldControlLifts();
+    aRecentRowLifts();
     theFilesNoteFollowsTheRows();
     theFilesOfANewProject();
     severalLeadsOnTheFilesPage();

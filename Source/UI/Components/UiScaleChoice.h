@@ -48,10 +48,12 @@ public:
             const bool selected = uiscale::kChoices[static_cast<size_t>(i)] == chosen;
             if (selected)
             {
-                g.setColour(glass ? juce::Colours::white.withAlpha(0.20f) : juce::Colour(0xFF5A5A5Au));
+                g.setColour(glass && solidSelection ? juce::Colours::white.withAlpha(0.80f)
+                            : glass ? juce::Colours::white.withAlpha(0.20f) : juce::Colour(0xFF5A5A5Au));
                 g.fillRoundedRectangle(segment.toFloat().reduced(2.0f), 4.0f);
             }
-            g.setColour(juce::Colour(selected ? 0xFFFFFFFFu : (i == hovered ? 0xFFC8C8C8u : 0xFF9B9B9Bu)));
+            g.setColour(juce::Colour(selected ? (glass && solidSelection ? 0xFF15171Cu : 0xFFFFFFFFu)
+                                              : (i == hovered ? 0xFFC8C8C8u : 0xFF9B9B9Bu)));
             g.setFont(AppFont::getFont(14.0f));
             g.drawText(juce::String(uiscale::kChoices[static_cast<size_t>(i)]) + "%", segment,
                        juce::Justification::centred, false);
@@ -62,7 +64,12 @@ public:
     }
 
     /** Over a backdrop: see-through (the welcome screen's). */
-    void setGlass(bool on) { glass = on; repaint(); }
+    void setGlass(bool on, bool solidChosen = false)
+    {
+        glass = on;
+        solidSelection = solidChosen;
+        repaint();
+    }
 
     void mouseMove(const juce::MouseEvent& event) override { setHovered(indexAt(event.getPosition())); }
     void mouseExit(const juce::MouseEvent&) override { setHovered(-1); }
@@ -85,7 +92,7 @@ public:
     std::function<void(int percent)> onChosen;
 
 private:
-    bool glass = false;
+    bool glass = false, solidSelection = false;
     int indexAt(juce::Point<int> point) const
     {
         if (!getLocalBounds().contains(point))

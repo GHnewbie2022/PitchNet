@@ -67,6 +67,7 @@ public:
     juce::Button& wizardCard() { return guidedCard; }
     juce::Button& openButton() { return openFileButton; }
     juce::Button& recentRow(int index);
+    wizardui::PressLift& recentLift(int index); // how a row lifts when held (tests)
     juce::String recentWhen(int index) const; // the time a row shows
     juce::Rectangle<int> recentPanelBounds() const { return panel; }
     juce::Button& clearButton() { return clearRecentButton; }

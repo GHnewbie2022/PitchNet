@@ -16,7 +16,7 @@
  * each, the dark end at the top under the white title, with film grain or
  * Fuji's contour bands. Chosen on the welcome screen itself (BackdropChoice)
  * and kept in config.json ("welcomeBackdrop"); over a gradient the cards,
- * the panel, the picker and the button are panes of glass (withPanes).
+ * the panel, the picker, the button and the row are panes of frosted glass (Pane, Cache).
  *
  * Drawn once into an image at the card's size and the display's scale and
  * kept (Cache): the welcome screen is repainted as the mouse moves over its
@@ -186,18 +186,16 @@ inline juce::Image render(const Look& look, int width, int height, float scale)
     return image;
 }
 
-/** A pane of glass on the backdrop: where (in points, from the card's
- *  top-left), its corner, and how much darker it is than what is behind
- *  it (so the white text on it reads). */
+/** A pane of frosted glass on the backdrop (the user, 2026-12-05: flat,
+ *  as a site's frosted buttons - no depth, no light from above): where, in
+ *  the screen's points (a control's bounds as it is drawn now, scaled or
+ *  moved while it is held), its corner, and how much darker than what is
+ *  behind it (so the white text on it reads). */
 struct Pane
 {
-    juce::Rectangle<int> bounds;
+    juce::Rectangle<float> bounds;
     float corner = 10.0f;
     float darken = 0.3f;
-    bool operator==(const Pane& other) const
-    {
-        return bounds == other.bounds && corner == other.corner && darken == other.darken;
-    }
 };
 
 /** What is behind the panes, blurred, at one pixel a point (a blur hides
@@ -287,80 +285,33 @@ inline Blur blurred(const juce::Image& source, float scale, int radiusPoints)
     return blur;
 }
 
-/** Signed distance from (x, y) to a rounded rectangle's edge, negative inside. */
-inline float roundedDistance(float x, float y, juce::Rectangle<float> r, float corner)
+/** The whole card frosted: blurred (at one pixel a point), a little more
+ *  colour; the panes are cut out of it where they are at each paint. */
+inline juce::Image frosted(const juce::Image& backdrop, float scale)
 {
-    const float qx = std::abs(x - r.getCentreX()) - (r.getWidth() * 0.5f - corner);
-    const float qy = std::abs(y - r.getCentreY()) - (r.getHeight() * 0.5f - corner);
-    const float ox = juce::jmax(qx, 0.0f), oy = juce::jmax(qy, 0.0f);
-    return std::sqrt(ox * ox + oy * oy) + juce::jmin(juce::jmax(qx, qy), 0.0f) - corner;
-}
-
-/**
- * The panes laid on `backdrop` (after the "liquid glass" look of Bilal
- * Abdullah Gürşen's MIT-licensed components, redone here, drawn once): what
- * is behind each pane blurred; near its rim the backdrop drawn from further
- * in, as a thick edge bends it; a thin light rim at the top, a fainter one
- * at the bottom; darker by the pane's `darken`.
- */
-inline juce::Image withPanes(const juce::Image& backdrop, const std::vector<Pane>& panes, float scale)
-{
-    auto out = backdrop.createCopy();
-    if (panes.empty())
-        return out;
     const auto blur = blurred(backdrop, scale, 9);
-    const int w = out.getWidth(), h = out.getHeight();
-    juce::Image::BitmapData to(out, juce::Image::BitmapData::readWrite);
-    const float bevel = 12.0f * scale, bend = 16.0f * scale, rim = 1.4f * scale;
-    for (const auto& pane : panes)
+    juce::Image small(juce::Image::ARGB, blur.width, blur.height, false);
     {
-        const auto r = pane.bounds.toFloat() * scale;
-        const float corner = juce::jmin(pane.corner * scale, juce::jmin(r.getWidth(), r.getHeight()) * 0.5f);
-        const auto box = r.getSmallestIntegerContainer().getIntersection({0, 0, w, h});
-        const float keep = 1.0f - pane.darken;
-        for (int y = box.getY(); y < box.getBottom(); ++y)
+        juce::Image::BitmapData to(small, juce::Image::BitmapData::writeOnly);
+        for (int y = 0; y < blur.height; ++y)
         {
-            auto* p = reinterpret_cast<juce::PixelARGB*>(to.getLinePointer(y)) + box.getX();
-            for (int x = box.getX(); x < box.getRight(); ++x, ++p)
+            auto* p = reinterpret_cast<juce::PixelARGB*>(to.getLinePointer(y));
+            for (int x = 0; x < blur.width; ++x, ++p)
             {
-                const float px = static_cast<float>(x) + 0.5f, py = static_cast<float>(y) + 0.5f;
-                const float d = roundedDistance(px, py, r, corner);
-                if (d > 0.0f)
-                    continue;
-                const float inside = -d;
-                float sx = px, sy = py, up = 0.0f;
-                if (inside < bevel)
-                {
-                    // Inward, from how the distance changes: only near the rim.
-                    const float nx = roundedDistance(px - 1.0f, py, r, corner) - roundedDistance(px + 1.0f, py, r, corner);
-                    const float ny = roundedDistance(px, py - 1.0f, r, corner) - roundedDistance(px, py + 1.0f, r, corner);
-                    const float length = juce::jmax(1.0e-4f, std::sqrt(nx * nx + ny * ny));
-                    const float t = 1.0f - inside / bevel;
-                    sx += nx / length * bend * t * t;
-                    sy += ny / length * bend * t * t;
-                    up = -ny / length; // 1 at the top edge, -1 at the bottom
-                }
-                float red, green, blue;
-                blur.at(sx, sy, red, green, blue);
-                // A little more colour, then darker for the text.
-                const float grey = 0.299f * red + 0.587f * green + 0.114f * blue;
-                red = (grey + (red - grey) * 1.2f) * keep;
-                green = (grey + (green - grey) * 1.2f) * keep;
-                blue = (grey + (blue - grey) * 1.2f) * keep;
-                // The rim: light from above, brightest along the top edge.
-                if (inside < rim * 2.0f)
-                {
-                    const float edge = 1.0f - inside / (rim * 2.0f);
-                    const float light = edge * (up > 0.0f ? 0.55f * up : 0.18f * -up) + edge * 0.08f;
-                    red += (1.0f - red) * light;
-                    green += (1.0f - green) * light;
-                    blue += (1.0f - blue) * light;
-                }
-                const auto byte = [](float v) { return static_cast<juce::uint8>(juce::jlimit(0.0f, 255.0f, v * 255.0f + 0.5f)); };
-                p->setARGB(255, byte(red), byte(green), byte(blue));
+                const float* c = blur.rgb.data() + (y * blur.width + x) * 3;
+                const float grey = 0.299f * c[0] + 0.587f * c[1] + 0.114f * c[2];
+                const auto byte = [grey](float v) {
+                    return static_cast<juce::uint8>(juce::jlimit(0.0f, 255.0f, (grey + (v - grey) * 1.2f) * 255.0f + 0.5f));
+                };
+                p->setARGB(255, byte(c[0]), byte(c[1]), byte(c[2]));
             }
         }
     }
+    // Back to the backdrop's size: smooth enough, it is a blur.
+    juce::Image out(juce::Image::ARGB, backdrop.getWidth(), backdrop.getHeight(), false);
+    juce::Graphics g(out);
+    g.setImageResamplingQuality(juce::Graphics::highResamplingQuality);
+    g.drawImage(small, out.getBounds().toFloat());
     return out;
 }
 
@@ -381,13 +332,14 @@ inline void paintSwatch(juce::Graphics& g, juce::Rectangle<float> area, const Lo
     g.fillEllipse(area);
 }
 
-/** The image kept for the look, size, scale and panes last drawn at.
+/** The backdrop and its frosted copy, kept for the look, size and scale
+ * last drawn at; the panes are cut out of the frosted copy at each paint,
+ * where the controls are then.
  *
  * A change of look is worked out on a thread of its own (the user,
- * 2026-12-05: switching lagged - 50 to 90 ms at four pixels a point), the
- * picture there was shown until it is ready, then `onReady` asks for a
- * paint. With nothing to show yet (the screen's first paint) it is worked
- * out at once. */
+ * 2026-12-05: switching lagged), the pictures there were shown until the
+ * new ones are ready, then `onReady` asks for a paint. With nothing to show
+ * yet (the screen's first paint) they are worked out at once. */
 class Cache
 {
 public:
@@ -395,21 +347,20 @@ public:
 
     ~Cache() { state->owner = nullptr; }
 
-    /** Draws the backdrop, with its panes of glass, into `area` with its
-     *  corners rounded; false with none chosen (the caller fills the flat
-     *  card). `panes` are in points from the area's top-left. */
+    /** Draws the backdrop into `area` with its corners rounded, and the
+     *  panes on it; false with none chosen (the caller fills the flat card). */
     bool draw(juce::Graphics& g, juce::Rectangle<int> area, float corner, const std::vector<Pane>& panes = {})
     {
         const auto* look = chosen();
         if (look == nullptr || area.isEmpty())
             return false;
-        Key key{look, {area.getWidth(), area.getHeight()}, g.getInternalContext().getPhysicalPixelScaleFactor(), panes};
-        juce::Image shown;
+        Key key{look, {area.getWidth(), area.getHeight()}, g.getInternalContext().getPhysicalPixelScaleFactor()};
+        Pictures shown;
         {
             const juce::ScopedLock lock(state->lock);
             if (!(state->readyKey == key) && !(state->pendingKey == key))
             {
-                if (state->ready.isNull())
+                if (state->ready.backdrop.isNull())
                 {
                     // Nothing to show meanwhile: now.
                     state->ready = make(key);
@@ -421,12 +372,12 @@ public:
                     const int generation = ++state->generation;
                     auto shared = state;
                     juce::Thread::launch([shared, key, generation] {
-                        auto image = make(key);
+                        auto made = make(key);
                         {
                             const juce::ScopedLock again(shared->lock);
                             if (generation != shared->generation)
                                 return; // asked for another since
-                            shared->ready = image;
+                            shared->ready = made;
                             shared->readyKey = key;
                             shared->pendingKey = {};
                         }
@@ -439,11 +390,27 @@ public:
             }
             shown = state->ready;
         }
+        const auto whole = area.toFloat();
         juce::Graphics::ScopedSaveState save(g);
         juce::Path rounded;
-        rounded.addRoundedRectangle(area.toFloat(), corner);
+        rounded.addRoundedRectangle(whole, corner);
         g.reduceClipRegion(rounded);
-        g.drawImage(shown, area.toFloat());
+        g.drawImage(shown.backdrop, whole);
+        for (const auto& pane : panes)
+        {
+            juce::Path shape;
+            shape.addRoundedRectangle(pane.bounds, pane.corner);
+            {
+                juce::Graphics::ScopedSaveState inPane(g);
+                g.reduceClipRegion(shape);
+                g.drawImage(shown.frost, whole);
+                g.setColour(juce::Colours::black.withAlpha(pane.darken));
+                g.fillRect(pane.bounds);
+            }
+            // A faint hairline all round.
+            g.setColour(juce::Colours::white.withAlpha(0.14f));
+            g.drawRoundedRectangle(pane.bounds.reduced(0.5f), pane.corner, 1.0f);
+        }
         return true;
     }
 
@@ -460,24 +427,30 @@ private:
         const Look* look = nullptr;
         juce::Point<int> size;
         float scale = 0.0f;
-        std::vector<Pane> panes;
         bool operator==(const Key& other) const
         {
-            return look == other.look && size == other.size && scale == other.scale && panes == other.panes;
+            return look == other.look && size == other.size && scale == other.scale;
         }
+    };
+    struct Pictures
+    {
+        juce::Image backdrop, frost;
     };
     struct State
     {
         juce::CriticalSection lock;
-        juce::Image ready;
+        Pictures ready;
         Key readyKey, pendingKey;
         int generation = 0;
         Cache* owner = nullptr;
     };
 
-    static juce::Image make(const Key& key)
+    static Pictures make(const Key& key)
     {
-        return withPanes(render(*key.look, key.size.x, key.size.y, key.scale), key.panes, key.scale);
+        Pictures made;
+        made.backdrop = render(*key.look, key.size.x, key.size.y, key.scale);
+        made.frost = frosted(made.backdrop, key.scale);
+        return made;
     }
 
     std::shared_ptr<State> state = [this] {

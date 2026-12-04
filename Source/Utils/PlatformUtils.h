@@ -36,4 +36,8 @@ namespace PlatformUtils
     // the next launch while the project loaded unseen (K9, 2026-12-02).
     // PitchNet's windows are not restorable, so nothing is lost.
     void ignoreSavedWindowState();
+
+    // Whether the user asked the system for less motion (macOS: Settings >
+    // Accessibility > Display > Reduce motion); false elsewhere.
+    bool prefersReducedMotion();
 }

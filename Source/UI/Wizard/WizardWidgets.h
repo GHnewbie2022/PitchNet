@@ -5,6 +5,7 @@
 #include "../../Utils/UI/Theme.h"
 #include "../../Utils/Localization.h"
 #include "../../Models/Project.h"
+#include "../../Utils/PlatformUtils.h"
 
 #include <utility>
 #include <vector>
@@ -23,6 +24,140 @@ inline const juce::Colour kOutline{0xFF4A4A4Au};
 inline const juce::Colour kText{0xFFEFEFEFu};
 inline const juce::Colour kChosen{0xFF6FB6FFu};    // the key chosen, the way marked
 inline constexpr float kCorner = 10.0f;
+// A control on a frosted pane (the welcome screen over a backdrop): the
+// white veiled over it under the mouse, and while it is held.
+inline constexpr float kGlassOver = 0.10f;
+
+/**
+ * Held down, a control on a frosted pane lifts: 5 % larger, pulled toward
+ * the pointer by up to 6 points; let go, it settles back (the user,
+ * 2026-12-05: no change of colour, a change of shape that follows the
+ * mouse). Each step eases toward where it is going (about 60 ms to most of
+ * the way), from wherever it is, so it can be turned at any moment. The
+ * control's transform carries it; its pane is cut where the control is
+ * drawn (WelcomeBackdrop.h). With Reduce Motion on, it does not move.
+ */
+class PressLift
+{
+public:
+    static constexpr float kScale = 1.05f, kPull = 0.06f, kMaxPull = 6.0f, kEaseMs = 60.0f;
+
+    /** `lifted`: how much larger while held (a wide row less: 5 % of it is
+     *  a jump past its panel). */
+    explicit PressLift(juce::Component& owner, float lifted = kScale) : component(owner), liftedScale(lifted) {}
+
+    /** Whether to keep still (the system's Reduce Motion; tests set it). */
+    static std::function<bool()>& stillWanted()
+    {
+        static std::function<bool()> wanted = [] { return PlatformUtils::prefersReducedMotion(); };
+        return wanted;
+    }
+
+    void press(juce::Point<float> at)
+    {
+        if (stillWanted()())
+            return;
+        held = true;
+        aim(at);
+    }
+    /** Moved while held: follows; dragged out of the control it settles
+     *  back, as the button's own lit state goes out (the user, 2026-12-05:
+     *  the light went, the lift stayed); back in, it lifts again. `at` is
+     *  in the control's own points, its transform undone. */
+    void drag(juce::Point<float> at)
+    {
+        if (!held)
+            return;
+        if (component.getLocalBounds().toFloat().contains(at))
+        {
+            aim(at);
+            return;
+        }
+        targetScale = 1.0f;
+        targetOffset = {};
+        run();
+    }
+    void release()
+    {
+        held = false;
+        targetScale = 1.0f;
+        targetOffset = {};
+        run();
+    }
+
+    /** Where it is going while held: the pull toward `at` (local points). */
+    static juce::Point<float> pullToward(juce::Point<float> at, juce::Rectangle<float> local)
+    {
+        const auto pull = (at - local.getCentre()) * kPull;
+        return {juce::jlimit(-kMaxPull, kMaxPull, pull.x), juce::jlimit(-kMaxPull, kMaxPull, pull.y)};
+    }
+
+    /** One step of `ms` (the screen's frames; tests). */
+    void advance(double ms)
+    {
+        const float k = 1.0f - std::exp(-static_cast<float>(ms) / kEaseMs);
+        scale += (targetScale - scale) * k;
+        offset += (targetOffset - offset) * k;
+        if (std::abs(targetScale - scale) < 0.0005f && offset.getDistanceFrom(targetOffset) < 0.02f)
+        {
+            scale = targetScale;
+            offset = targetOffset;
+            frames.reset(); // still: no more frames
+        }
+        apply();
+    }
+
+    float currentScale() const { return scale; }
+    juce::Point<float> currentOffset() const { return offset; }
+    bool moving() const { return frames != nullptr; }
+
+private:
+    void aim(juce::Point<float> at)
+    {
+        targetScale = liftedScale;
+        targetOffset = pullToward(at, component.getLocalBounds().toFloat());
+        run();
+    }
+    void run()
+    {
+        if (frames != nullptr)
+            return;
+        last = juce::Time::getMillisecondCounterHiRes();
+        frames = std::make_unique<juce::VBlankAttachment>(&component, [this] {
+            const double now = juce::Time::getMillisecondCounterHiRes();
+            const double ms = juce::jlimit(0.0, 50.0, now - last);
+            last = now;
+            advance(ms);
+        });
+    }
+    void apply()
+    {
+        auto* parent = component.getParentComponent();
+        const auto before = component.getBoundsInParent();
+        const auto centre = component.getBounds().toFloat().getCentre();
+        component.setTransform(scale == 1.0f && offset.isOrigin()
+                                   ? juce::AffineTransform()
+                                   : juce::AffineTransform::translation(-centre.x, -centre.y)
+                                         .scaled(scale)
+                                         .translated(centre.x + offset.x, centre.y + offset.y));
+        if (parent != nullptr) // its pane is the parent's to draw
+            parent->repaint(before.getUnion(component.getBoundsInParent()).expanded(2));
+    }
+
+    juce::Component& component;
+    const float liftedScale;
+    std::unique_ptr<juce::VBlankAttachment> frames;
+    double last = 0.0;
+    bool held = false;
+    float scale = 1.0f, targetScale = 1.0f;
+    juce::Point<float> offset, targetOffset;
+};
+
+/** Where a control is drawn in its parent now, its transform included. */
+inline juce::Rectangle<float> drawnBounds(const juce::Component& c)
+{
+    return c.getBounds().toFloat().transformedBy(c.getTransform());
+}
 
 inline const char* noteName(int root)
 {
@@ -80,11 +215,11 @@ public:
     {
         auto colour = primary ? juce::Colour(0xFF3F7FC4u) : juce::Colour(0xFF5B5B5Bu);
         if (glass && !primary)
-            colour = juce::Colours::transparentBlack; // the glass under it is the screen's
+            colour = juce::Colours::transparentBlack; // the frosted pane under it is the screen's
         if (!isEnabled())
             colour = juce::Colour(0xFF3A3A3Au);
         else if (glass && !primary && (down || over))
-            colour = juce::Colours::white.withAlpha(down ? 0.04f : 0.10f);
+            colour = juce::Colours::white.withAlpha(kGlassOver);
         else if (down)
             colour = colour.darker(0.2f);
         else if (over)
@@ -97,11 +232,34 @@ public:
     }
 
     /** Over a backdrop: see-through (WelcomeBackdrop.h). */
-    void setGlass(bool on) { glass = on; repaint(); }
+    void setGlass(bool on)
+    {
+        glass = on;
+        repaint();
+    }
+    PressLift& lift() { return lifting; }
+
+    void mouseDown(const juce::MouseEvent& e) override
+    {
+        juce::TextButton::mouseDown(e);
+        if (glass && isEnabled())
+            lifting.press(e.position);
+    }
+    void mouseDrag(const juce::MouseEvent& e) override
+    {
+        juce::TextButton::mouseDrag(e);
+        lifting.drag(e.position);
+    }
+    void mouseUp(const juce::MouseEvent& e) override
+    {
+        lifting.release(); // before the click: it may take the screen away
+        juce::TextButton::mouseUp(e);
+    }
 
 private:
     bool primary = false;
     bool glass = false;
+    PressLift lifting{*this};
 };
 
 /** A line of text to press: "Open a project…", a recent file. */
@@ -181,14 +339,15 @@ public:
         const auto bounds = getLocalBounds().toFloat().reduced(1.0f);
         if (isEnabled() && glass)
         {
-            // Over a backdrop: the glass under it is drawn by the screen
-            // (WelcomeBackdrop.h); here only a touch of light when over it.
-            if (over || down)
+            // Over a backdrop the frosted pane under it is the screen's
+            // (WelcomeBackdrop.h). Under the mouse and held: a veil of white
+            // and a brighter hairline; held, it also lifts (PressLift).
+            if (down || over)
             {
-                g.setColour(down ? juce::Colours::black.withAlpha(0.12f) : juce::Colours::white.withAlpha(0.06f));
+                g.setColour(juce::Colours::white.withAlpha(kGlassOver));
                 g.fillRoundedRectangle(bounds, kCorner);
-                g.setColour(kChosen.withAlpha(0.8f));
-                g.drawRoundedRectangle(bounds, kCorner, 1.5f);
+                g.setColour(juce::Colours::white.withAlpha(0.35f));
+                g.drawRoundedRectangle(bounds, kCorner, 1.0f);
             }
         }
         else if (isEnabled())
@@ -224,11 +383,34 @@ public:
     }
 
     /** Over a backdrop: see-through (WelcomeBackdrop.h). */
-    void setGlass(bool on) { glass = on; repaint(); }
+    void setGlass(bool on)
+    {
+        glass = on;
+        repaint();
+    }
+    PressLift& lift() { return lifting; }
+
+    void mouseDown(const juce::MouseEvent& e) override
+    {
+        juce::Button::mouseDown(e);
+        if (glass && isEnabled())
+            lifting.press(e.position);
+    }
+    void mouseDrag(const juce::MouseEvent& e) override
+    {
+        juce::Button::mouseDrag(e);
+        lifting.drag(e.position);
+    }
+    void mouseUp(const juce::MouseEvent& e) override
+    {
+        lifting.release(); // before the click: it may take the screen away
+        juce::Button::mouseUp(e);
+    }
 
 private:
     juce::String title, detail;
     bool glass = false;
+    PressLift lifting{*this};
 };
 
 /** A key of the key check: pressed, it is heard and chosen. The one chosen

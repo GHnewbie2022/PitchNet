@@ -5146,6 +5146,20 @@ int main(int argc, char **argv)
       WelcomeOverlay welcome;
       welcome.setRecentFiles(recent);
       welcome.setSize(width, height);
+      // PITCHNET_WELCOME_STATES="free:over,wizard:down,open:over": buttons
+      // shown under the mouse or held down, for screenshots of those states.
+      for (const auto &item : juce::StringArray::fromTokens(
+               juce::SystemStats::getEnvironmentVariable("PITCHNET_WELCOME_STATES", {}), ",", ""))
+      {
+        const auto which = item.upToFirstOccurrenceOf(":", false, false);
+        const auto state = item.fromFirstOccurrenceOf(":", false, false) == "down" ? juce::Button::buttonDown
+                                                                                     : juce::Button::buttonOver;
+        juce::Button *button = which == "free" ? &welcome.freeCard()
+                               : which == "wizard" ? &welcome.wizardCard()
+                               : which == "open" ? &welcome.openButton() : nullptr;
+        if (button != nullptr)
+          button->setState(state);
+      }
       std::printf("welcome (%s): %d recent, card %s, shot %s\n",
                   Localization::getInstance().getLanguage().toRawUTF8(), welcome.recentCount(),
                   welcome.cardBounds().toString().toRawUTF8(), writePng(welcome, output) ? "ok" : "FAILED");

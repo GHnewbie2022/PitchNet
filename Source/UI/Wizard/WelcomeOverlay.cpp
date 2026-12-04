@@ -47,12 +47,37 @@ public:
     }
     const juce::String& whenShown() const { return when; }
 
+    /** On a frosted panel: held, it lifts as the cards do (PressLift), its
+     *  colour that of the mouse over it (the user, 2026-12-05). */
+    void setGlass(bool on) { glass = on; }
+    wizardui::PressLift& lift() { return lifting; }
+
+    void mouseDown(const juce::MouseEvent& e) override
+    {
+        juce::Button::mouseDown(e);
+        if (glass && isEnabled())
+        {
+            toFront(false); // above its neighbours while it moves
+            lifting.press(e.position);
+        }
+    }
+    void mouseDrag(const juce::MouseEvent& e) override
+    {
+        juce::Button::mouseDrag(e);
+        lifting.drag(e.position);
+    }
+    void mouseUp(const juce::MouseEvent& e) override
+    {
+        lifting.release(); // before the click: it may take the screen away
+        juce::Button::mouseUp(e);
+    }
+
     void paintButton(juce::Graphics& g, bool over, bool down) override
     {
         auto area = getLocalBounds().toFloat().reduced(0.0f, 2.0f);
         if (over || down)
         {
-            g.setColour(juce::Colours::white.withAlpha(down ? 0.09f : 0.06f));
+            g.setColour(juce::Colours::white.withAlpha(down && !glass ? 0.09f : 0.06f));
             g.fillRoundedRectangle(area, 7.0f);
         }
         auto row = getLocalBounds().reduced(10, 0);
@@ -85,7 +110,11 @@ public:
 
     const juce::File file;
 
+    static constexpr float kLift = 1.02f; // a wide row: 5 % would reach past the panel
+
 private:
+    bool glass = false;
+    wizardui::PressLift lifting{*this, kLift};
     // The folder, its end kept when it does not fit: "…/Sing/(Rei".
     juce::String folderText(int width) const
     {
@@ -212,8 +241,10 @@ void WelcomeOverlay::refreshLocalisedText()
         const bool glass = welcomebackdrop::chosen() != nullptr;
         freeModeCard.setGlass(glass);
         guidedCard.setGlass(glass);
+        for (auto& row : recentButtons)
+            row->setGlass(glass);
         openFileButton.setGlass(glass);
-        scaleChoice.setGlass(glass);
+        scaleChoice.setGlass(glass, glass); // the size in use in white
     }
     freeModeCard.setTexts(TR("welcome.free"), {});
     guidedCard.setTexts(TR("welcome.wizard"), {});
@@ -242,6 +273,7 @@ void WelcomeOverlay::setRecentFiles(const juce::StringArray& paths, const std::m
             if (onOpenRecent)
                 onOpenRecent(file);
         };
+        button->setGlass(welcomebackdrop::chosen() != nullptr);
         addAndMakeVisible(*button);
         recentButtons.push_back(std::move(button));
         if (static_cast<int>(recentButtons.size()) >= kMaxRecent)
@@ -255,6 +287,12 @@ void WelcomeOverlay::setRecentFiles(const juce::StringArray& paths, const std::m
 juce::Button& WelcomeOverlay::recentRow(int index)
 {
     return *recentButtons[static_cast<size_t>(juce::jlimit(0, static_cast<int>(recentButtons.size()) - 1, index))];
+}
+
+wizardui::PressLift& WelcomeOverlay::recentLift(int index)
+{
+    return recentButtons[static_cast<size_t>(juce::jlimit(0, static_cast<int>(recentButtons.size()) - 1, index))]
+        ->lift();
 }
 
 juce::String WelcomeOverlay::recentWhen(int index) const
@@ -332,18 +370,17 @@ void WelcomeOverlay::resized()
 void WelcomeOverlay::paint(juce::Graphics& g)
 {
     wizardui::paintCard(g, getLocalBounds(), card);
-    // The panes of glass, under the cards, the picker, the button and the panel.
+    // The panes of frosted glass, where the cards, the picker, the button,
+    // the panel and the row are drawn now (a held one lifts: PressLift).
     std::vector<welcomebackdrop::Pane> panes;
-    const auto paneOf = [this](juce::Rectangle<int> r, float corner, float darken) {
-        return welcomebackdrop::Pane{r - card.getPosition(), corner, darken};
-    };
-    panes.push_back(paneOf(freeModeCard.getBounds().reduced(1), wizardui::kCorner, 0.32f));
-    panes.push_back(paneOf(guidedCard.getBounds().reduced(1), wizardui::kCorner, 0.32f));
-    panes.push_back(paneOf(panel, 8.0f, 0.5f));
-    panes.push_back(paneOf(scaleChoice.getBounds(), 5.0f, 0.32f));
-    panes.push_back(paneOf(openFileButton.getBounds(), static_cast<float>(openFileButton.getHeight()) * 0.5f, 0.2f));
+    panes.push_back({wizardui::drawnBounds(freeModeCard).reduced(1.0f), wizardui::kCorner, 0.32f});
+    panes.push_back({wizardui::drawnBounds(guidedCard).reduced(1.0f), wizardui::kCorner, 0.32f});
+    panes.push_back({panel.toFloat(), 8.0f, 0.5f});
+    panes.push_back({scaleChoice.getBounds().toFloat(), 5.0f, 0.32f});
+    const auto open = wizardui::drawnBounds(openFileButton);
+    panes.push_back({open, open.getHeight() * 0.5f, 0.2f});
     // "Background" and its samples: a pill of glass, so they read on a light bottom.
-    panes.push_back(paneOf(footerPill(), static_cast<float>(footer.getHeight()) * 0.5f + 2.0f, 0.35f));
+    panes.push_back({footerPill().toFloat(), static_cast<float>(footer.getHeight()) * 0.5f + 2.0f, 0.35f});
     const bool backdropDrawn = backdrop.draw(g, card, wizardui::kCorner, panes);
     auto area = card.reduced(kPad);
     const bool dark = backdropDrawn && welcomebackdrop::darkText();

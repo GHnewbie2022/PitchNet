@@ -189,6 +189,11 @@ namespace PlatformUtils
         // still wins, and nothing is left in the App's preferences.
         [[NSUserDefaults standardUserDefaults] registerDefaults:@{ @"ApplePersistenceIgnoreState" : @YES }];
     }
+
+    bool prefersReducedMotion()
+    {
+        return [[NSWorkspace sharedWorkspace] accessibilityDisplayShouldReduceMotion];
+    }
 }
 
 #else
@@ -202,6 +207,7 @@ namespace PlatformUtils
     std::array<double, 3> titlePlace(void*) { return {0.0, 0.0, 0.0}; }
     std::array<double, 4> zoomedFrame(void*, std::array<double, 4> offered) { return offered; }
     void ignoreSavedWindowState() {}
+    bool prefersReducedMotion() { return false; }
 }
 
 #endif
