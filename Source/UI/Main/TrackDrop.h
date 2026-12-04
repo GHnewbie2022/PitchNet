@@ -27,6 +27,13 @@
  *      (analysed as the voice) or a track file (opened); the reference
  *      tracks stay as they are either way.
  *   7. A track that has content is not replaced without asking.
+ *   8. Recordings dropped on the canvas (not on a row) are first told
+ *      apart, as "+ Add track" does, whichever track is selected (the user,
+ *      2026-12-05: an accompaniment dropped on the canvas was analysed as a
+ *      voice; a voice dropped after it went to the accompaniment, selected
+ *      as it came): an accompaniment becomes a reference track, a voice goes
+ *      to the lead (sortFirst; the window reads them and asks again with
+ *      tellAccompaniment off, the voices alone and nothing selected).
  *
  * On a row, the first file dropped is the one taken.
  */
@@ -48,6 +55,7 @@ struct Input
     juce::String selectedId;         // the track selected in the list, if any
     std::vector<juce::String> editableWithContent; // the leads that hold something
     juce::String activeId;                         // the lead on the canvas (none: the first lead)
+    bool tellAccompaniment = false; // rule 8: recordings for a lead are told apart first
 };
 
 struct Action
@@ -61,6 +69,7 @@ struct Action
         addTracks,     // a new track for each file, of the kind the file is (TrackKind.h)
         setReference,  // the file is the reference track's
         setEditable,   // the file is that lead's: analysed, or (a track file) opened
+        sortFirst,     // rule 8: every recording read and told apart, then each placed
         refuse         // not audio, for a reference track
     };
 
@@ -125,6 +134,18 @@ inline Action decide(const Input& input, const Session& session, const juce::Str
     {
         action.kind = Action::Kind::addTracks;
         action.files = known; // recordings and track files, as dropped
+        return action;
+    }
+
+    // Rule 8: on the canvas, whatever track is selected - the accompaniment
+    // just added is selected, and a voice dropped next went to it.
+    if (input.tellAccompaniment && input.place == Place::elsewhere && firstIsAudio &&
+        session.firstEditable() != nullptr)
+    {
+        action.kind = Action::Kind::sortFirst;
+        for (const auto& file : known)
+            if (audiofiles::isAudioFile(file))
+                action.files.add(file);
         return action;
     }
 

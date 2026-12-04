@@ -1045,11 +1045,16 @@ void MainComponent::addTracksFor(const juce::Array<juce::File> &files) {
 void MainComponent::addReferencesFor(const juce::Array<juce::File> &files) {
   if (files.isEmpty())
     return;
-  // With no accompaniment yet, the longest and fullest of these becomes it.
-  const bool pick = session.instrumental() == nullptr;
+  // With no accompaniment yet: one file is it at once (white from the
+  // start); of several, the longest and fullest once they are read.
+  const bool now = accompaniment::knownBeforeReading(session.instrumental() != nullptr,
+                                                     static_cast<size_t>(files.size()));
+  const bool pick = !now && session.instrumental() == nullptr;
   juce::String last;
   for (const auto &audio : files) {
     last = sessionMixer.addReference(audio);
+    if (now)
+      session.setAccompaniment(last);
     if (pick)
       pickAccompanimentFrom.push_back(last);
   }
@@ -1295,6 +1300,7 @@ void MainComponent::handleDroppedFiles(const juce::StringArray &files, trackdrop
   input.activeId = leadTracks.activeId();
   for (const auto &lead : leadTracks.projectsWithContent())
     input.editableWithContent.push_back(lead.first);
+  input.tellAccompaniment = true;
   const auto action = trackdrop::decide(input, session, files);
   if (action.kind == trackdrop::Action::Kind::toWizard) {
     wizardOverlay->takeDroppedFiles(action.files, wizardOverlay->getLocalPoint(this, windowPoint));
@@ -1362,6 +1368,46 @@ void MainComponent::performTrackDrop(const trackdrop::Action &action) {
     addTracksFor(action.files);
     return;
 
+  case Kind::sortFirst: {
+    // Read, then told apart (TrackKind.h): an accompaniment a reference
+    // track; the voices go where a recording dropped there always went.
+    if (isLoadingAudio.load())
+      return;
+    const auto songBlocks = static_cast<size_t>(
+        std::max(0.0, std::ceil(leadTracks.timelineFrames() * static_cast<double>(HOP_SIZE) / SAMPLE_RATE * 2.0)));
+    const auto files = action.files;
+    juce::Thread::launch([safeThis, files, songBlocks]() {
+      std::vector<wizard::DroppedFile> read;
+      for (const auto &dropped : files)
+        read.push_back(wizard::measure(dropped));
+      const auto sorted = trackkind::sort(read, songBlocks);
+      juce::MessageManager::callAsync([safeThis, sorted]() {
+        if (safeThis == nullptr)
+          return;
+        LOG("drop on the canvas: " + juce::String(sorted.vocals.size()) + " vocal, " +
+            juce::String(sorted.accompaniments.size()) + " reference");
+        safeThis->addReferencesFor(sorted.accompaniments);
+        if (sorted.vocals.isEmpty())
+          return;
+        juce::StringArray voices;
+        for (const auto &voice : sorted.vocals)
+          voices.add(voice.getFullPathName());
+        trackdrop::Input again;
+        again.place = trackdrop::Place::elsewhere;
+        // A lead selected in the list: that lead; anything else (a reference
+        // track, the accompaniment just added): the lead on the canvas.
+        if (const auto *selected = safeThis->session.find(safeThis->selectedTrackId);
+            selected != nullptr && selected->isEditable())
+          again.selectedId = selected->id;
+        again.activeId = safeThis->leadTracks.activeId();
+        for (const auto &lead : safeThis->leadTracks.projectsWithContent())
+          again.editableWithContent.push_back(lead.first);
+        safeThis->performTrackDrop(trackdrop::decide(again, safeThis->session, voices));
+      });
+    });
+    return;
+  }
+
   case Kind::refuse:
     StyledMessageBox::show(this, TR("dialog.reference_needs_audio_title"),
                            TR("dialog.reference_needs_audio") + "\n" + file.getFileName(),
@@ -1386,17 +1432,19 @@ void MainComponent::performTrackDrop(const trackdrop::Action &action) {
                              .replace("{track}", name)
                              .replace("{old}", track->file.getFileName())
                              .replace("{new}", file.getFileName()))
-            .withButton(TR("dialog.replace"))
+            // A track of its own first: the default (blue, Return) is the
+            // first button of a native alert (the user, 2026-12-05).
             .withButton(TR("dialog.to_new_track"))
+            .withButton(TR("dialog.replace"))
             .withButton(TR("dialog.cancel"))
             .withAssociatedComponent(this),
         [safeThis, id, file](int button) {
           if (safeThis == nullptr)
             return;
           if (button == 0)
-            safeThis->putFileOnReference(id, file);
+            safeThis->addTracksFor(juce::Array<juce::File>{file}); // told apart: a voice is a vocal track
           else if (button == 1)
-            safeThis->selectTrack(safeThis->sessionMixer.addReference(file));
+            safeThis->putFileOnReference(id, file);
         });
     return;
   }
@@ -1419,37 +1467,52 @@ void MainComponent::performTrackDrop(const trackdrop::Action &action) {
     // go on without saving, or leave it. (Only this lead's changes count.)
     const auto message = TR("dialog.track_replace_editable").replace("{new}", file.getFileName());
     const bool unsaved = isPluginMode() ? hasUnsavedChanges() : leadTracks.isDirty(leadTracks.activeId());
+    // A track of its own, first: the default (blue, Return) of a native
+    // alert, and what is wanted most often (the user, 2026-12-05). Told
+    // apart as "+ Add track" does. The plug-in has no track list: not there.
+    const bool offerNewTrack = !isPluginMode();
+    const int first = offerNewTrack ? 1 : 0; // the buttons after it
     if (!unsaved) {
-      juce::NativeMessageBox::showAsync(juce::MessageBoxOptions()
-                                            .withIconType(juce::MessageBoxIconType::QuestionIcon)
-                                            .withTitle(TR("dialog.track_has_edits_title"))
-                                            .withMessage(message)
-                                            .withButton(TR("dialog.replace"))
-                                            .withButton(TR("dialog.cancel"))
-                                            .withAssociatedComponent(this),
-                                        [safeThis, file](int button) {
-                                          if (safeThis != nullptr && button == 0)
-                                            safeThis->loadIntoEditableTrack(file);
-                                        });
+      auto options = juce::MessageBoxOptions()
+                         .withIconType(juce::MessageBoxIconType::QuestionIcon)
+                         .withTitle(TR("dialog.track_has_edits_title"))
+                         .withMessage(message)
+                         .withAssociatedComponent(this);
+      if (offerNewTrack)
+        options = options.withButton(TR("dialog.to_new_track"));
+      options = options.withButton(TR("dialog.replace")).withButton(TR("dialog.cancel"));
+      juce::NativeMessageBox::showAsync(options, [safeThis, file, offerNewTrack, first](int button) {
+        if (safeThis == nullptr)
+          return;
+        if (offerNewTrack && button == 0)
+          safeThis->addTracksFor(juce::Array<juce::File>{file});
+        else if (button == first)
+          safeThis->loadIntoEditableTrack(file);
+      });
       return;
     }
     closePromptActive = true;
+    auto options = juce::MessageBoxOptions()
+                       .withIconType(juce::MessageBoxIconType::WarningIcon)
+                       .withTitle(TR("dialog.track_has_edits_title"))
+                       .withMessage(message + "\n" + TR("dialog.unsaved_will_be_lost"))
+                       .withAssociatedComponent(this);
+    if (offerNewTrack)
+      options = options.withButton(TR("dialog.to_new_track"));
+    options = options.withButton(TR("dialog.save_then_replace"))
+                  .withButton(TR("dialog.replace_without_saving"))
+                  .withButton(TR("dialog.cancel"));
     juce::NativeMessageBox::showAsync(
-        juce::MessageBoxOptions()
-            .withIconType(juce::MessageBoxIconType::WarningIcon)
-            .withTitle(TR("dialog.track_has_edits_title"))
-            .withMessage(message + "\n" + TR("dialog.unsaved_will_be_lost"))
-            .withButton(TR("dialog.save_then_replace"))
-            .withButton(TR("dialog.replace_without_saving"))
-            .withButton(TR("dialog.cancel"))
-            .withAssociatedComponent(this),
-        [safeThis, file](int button) {
+        options,
+        [safeThis, file, offerNewTrack, first](int button) {
           if (safeThis == nullptr)
             return;
           safeThis->closePromptActive = false;
-          if (button == 1) {
+          if (offerNewTrack && button == 0) {
+            safeThis->addTracksFor(juce::Array<juce::File>{file});
+          } else if (button == first + 1) {
             safeThis->loadIntoEditableTrack(file);
-          } else if (button == 0) {
+          } else if (button == first) {
             safeThis->saveProject(false, [safeThis, file](bool saved) {
               if (safeThis != nullptr && saved)
                 safeThis->loadIntoEditableTrack(file);

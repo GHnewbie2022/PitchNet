@@ -13,6 +13,11 @@ int main()
     // 1. One: it. None: none.
     CHECK(accompaniment::pick({{180.0, 0.1}}) == 0);
     CHECK(accompaniment::pick({}) == -1);
+    // Known before the files are read (2026-12-05): one added, none yet.
+    CHECK(accompaniment::knownBeforeReading(false, 1));
+    CHECK(!accompaniment::knownBeforeReading(true, 1));  // one already: a plain reference
+    CHECK(!accompaniment::knownBeforeReading(false, 2)); // several: picked once read
+    CHECK(!accompaniment::knownBeforeReading(false, 0));
     // 2. Lengths far apart: the longest, however quiet.
     CHECK(accompaniment::pick({{30.0, 0.5}, {224.0, 0.05}, {120.0, 0.3}}) == 1);
     // 3. Within 2% of the longest: the fullest of those.

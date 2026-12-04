@@ -22,6 +22,15 @@ struct Candidate
     double rms = 0.0;
 };
 
+/** Whether the accompaniment is known before the files are read: one file
+ *  added with no accompaniment yet is it, whatever its length and loudness
+ *  (the user, 2026-12-05: it showed in a palette colour while it was read,
+ *  then turned white). Several wait to be read and picked (pick). */
+inline bool knownBeforeReading(bool hasAccompaniment, size_t added)
+{
+    return !hasAccompaniment && added == 1;
+}
+
 /** The index of the one picked; -1 with none to pick from. */
 inline int pick(const std::vector<Candidate>& candidates)
 {

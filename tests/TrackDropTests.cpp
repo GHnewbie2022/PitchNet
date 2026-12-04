@@ -213,6 +213,47 @@ void severalLeads()
     CHECK(trackdrop::decide(plugin, t.session, {kTrackFile}).kind == Kind::openProject);
     CHECK(trackdrop::decide(plugin, t.session, {kAudio}).kind == Kind::none);
 }
+
+// 8. Recordings dropped on the canvas are told apart first (the user,
+// 2026-12-05), whatever is selected: every recording, to be read; a track
+// file, a row and the plug-in are as before.
+void toldApartFirst()
+{
+    Tracks t;
+    auto canvas = at(Place::elsewhere, {}, t.voice);
+    canvas.tellAccompaniment = true;
+    auto action = trackdrop::decide(canvas, t.session, {kAudio, kTrackFile, kOther});
+    CHECK(action.kind == Kind::sortFirst && action.files.size() == 2 && action.files[0] == juce::File(kAudio) &&
+          action.files[1] == juce::File(kOther));
+    canvas.selectedId = {};
+    CHECK(trackdrop::decide(canvas, t.session, {kAudio}).kind == Kind::sortFirst);
+    // A track file first: opened, as before.
+    CHECK(takes(trackdrop::decide(canvas, t.session, {kTrackFile}), Kind::setEditable, kTrackFile, t.voice));
+    // A reference track selected (the accompaniment just added is): told
+    // apart all the same, not put on that track.
+    canvas.selectedId = t.empty;
+    CHECK(trackdrop::decide(canvas, t.session, {kAudio}).kind == Kind::sortFirst);
+    canvas.selectedId = t.full;
+    CHECK(trackdrop::decide(canvas, t.session, {kAudio}).kind == Kind::sortFirst);
+    // No lead at all: a reference track selected takes it, as before.
+    Session refsOnly;
+    const auto band = refsOnly.addTrack(SessionTrack::Kind::reference);
+    auto noLead = at(Place::elsewhere, {}, band);
+    noLead.tellAccompaniment = true;
+    CHECK(takes(trackdrop::decide(noLead, refsOnly, {kAudio}), Kind::setReference, kAudio, band));
+    // On the lead's row: that lead, as before.
+    auto row = at(Place::row, t.voice);
+    row.tellAccompaniment = true;
+    CHECK(takes(trackdrop::decide(row, t.session, {kAudio}), Kind::setEditable, kAudio, t.voice));
+    // The plug-in: nothing for a recording.
+    auto plugin = canvas;
+    plugin.pluginMode = true;
+    CHECK(trackdrop::decide(plugin, t.session, {kAudio}).kind == Kind::none);
+    // Asked again with the voices alone: the lead's.
+    canvas.selectedId = t.voice;
+    canvas.tellAccompaniment = false;
+    CHECK(takes(trackdrop::decide(canvas, t.session, {kAudio}), Kind::setEditable, kAudio, t.voice));
+}
 } // namespace
 
 // 8. What "+ Add track" makes of each file (TrackKind.h; the user,
@@ -280,6 +321,7 @@ int main()
     inThePlugIn();
     severalLeads();
     whatEachFileBecomes();
+    toldApartFirst();
     std::printf("TrackDropTests: all passed\n");
     return 0;
 }
