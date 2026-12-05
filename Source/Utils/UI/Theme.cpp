@@ -262,6 +262,14 @@ void build(State& s, Scheme scheme)
     }
 
     p.keyInScale = p.keyWhite;
+    // The notes by how in tune they are: the default's own colours and the
+    // scheme's, half each (the user, 2026-12-05, "乙・折衷": the scheme's
+    // alone blended into the ground, the four too alike to tell apart).
+    for (size_t i = 0; i < 4; ++i)
+    {
+        p.noteCentre[i] = c(kDefaultFields.centre[i]).interpolatedWith(p.noteCentre[i], 0.5f);
+        p.noteSide[i] = c(kDefaultFields.side[i]).interpolatedWith(p.noteSide[i], 0.5f);
+    }
     p.keyOutOfScale = p.keyBlack;
     if (f.light)
     {

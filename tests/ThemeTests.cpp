@@ -246,6 +246,20 @@ void theGroundsAndGreys()
         // The macOS buttons stay the system's (the user, 2026-12-05).
         CHECK(APP_COLOR_TITLEBAR_CLOSE_MAC.getARGB() == 0xFFFF5F57u);
         CHECK(p.light == (scheme == Scheme::persimmon));
+        // Notes by how in tune (the user, 2026-12-05: half the default's own
+        // colours): the four told apart at a glance.
+        const auto apart = [](juce::Colour a, juce::Colour b)
+        {
+            return std::abs(a.getRed() - b.getRed()) + std::abs(a.getGreen() - b.getGreen()) +
+                   std::abs(a.getBlue() - b.getBlue());
+        };
+        for (size_t i = 0; i < 4; ++i)
+        {
+            for (size_t j = i + 1; j < 4; ++j)
+                // The default's closest two are 95 apart; half and half, 86 to 108;
+                // the scheme's own alone were 46 to 76 (too alike).
+                CHECK(apart(p.noteCentre[i], p.noteCentre[j]) >= 80);
+        }
     }
     theme::setCurrent(Scheme::standard);
 }
