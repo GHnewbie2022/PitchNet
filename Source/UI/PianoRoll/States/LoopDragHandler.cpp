@@ -1,5 +1,6 @@
 #include "LoopDragHandler.h"
 #include "../../PianoRollComponent.h"
+#include "../../../Utils/UI/Theme.h"
 
 // The strip is the upper part of Cubase's ruler, and behaves as it does
 // (Steinberg's help, "Setting up Locator Ranges", "Moving Locator Ranges",
@@ -33,12 +34,12 @@ juce::MouseCursor makePencilCursor() {
   lead.addTriangle(0.0f, 0.0f, 1.8f, -0.95f, 1.8f, 0.95f);
   for (auto *path : {&tip, &body, &end, &lead})
     path->applyTransform(place);
-  g.setColour(juce::Colours::white);
+  g.setColour(theme::grey(0xFFFFFFFFu));
   g.fillPath(tip);
   g.fillPath(body);
-  g.setColour(juce::Colour(0xFFF2A7A7u));
+  g.setColour(theme::hue(0xFFF2A7A7u));
   g.fillPath(end);
-  g.setColour(juce::Colours::black);
+  g.setColour(theme::grey(0xFF000000u));
   const juce::PathStrokeType stroke(1.0f);
   g.strokePath(tip, stroke);
   g.strokePath(body, stroke);
@@ -49,7 +50,8 @@ juce::MouseCursor makePencilCursor() {
 } // namespace
 
 LoopDragHandler::LoopDragHandler(PianoRollComponent &owner)
-    : InteractionHandler(owner), pencilCursor(makePencilCursor()) {}
+    : InteractionHandler(owner), pencilCursor(makePencilCursor()),
+      pencilColours(theme::generation()) {}
 
 std::optional<juce::MouseCursor> LoopDragHandler::stripCursor() const {
   switch (stripHover) {
@@ -58,6 +60,10 @@ std::optional<juce::MouseCursor> LoopDragHandler::stripCursor() const {
   case StripHover::Inside:
     return juce::MouseCursor(juce::MouseCursor::DraggingHandCursor);
   case StripHover::Outside:
+    if (pencilColours != theme::generation()) {
+      pencilCursor = makePencilCursor();
+      pencilColours = theme::generation();
+    }
     return pencilCursor;
   case StripHover::None:
     break;

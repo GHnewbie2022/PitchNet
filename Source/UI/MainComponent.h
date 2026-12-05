@@ -52,7 +52,7 @@ public:
   }
 
   void paint(juce::Graphics &g) override {
-    g.fillAll(juce::Colours::black.withAlpha(0.40f));
+    g.fillAll(theme::dark().withAlpha(0.40f));
   }
 };
 
@@ -77,10 +77,10 @@ public:
           juce::String(getPeer() != nullptr && getTopLevelComponent()->isOnDesktop() ? "yes" : "no"));
     }
     auto bounds = getLocalBounds().toFloat();
-    g.setColour(juce::Colour(0xFF333333u));
+    g.setColour(theme::grey(0xFF333333u));
     g.fillRoundedRectangle(bounds, 7.0f);
 
-    g.setColour(juce::Colour(0xFFEFEFEFu));
+    g.setColour(theme::grey(0xFFEFEFEFu));
     g.setFont(AppFont::getFont(16.0f));
     g.drawText(title.isNotEmpty() ? title : TR("progress.analyzing_title"),
                getLocalBounds().withHeight(44).translated(0, 4),
@@ -88,17 +88,17 @@ public:
 
     auto bar = juce::Rectangle<float>(29.0f, 53.0f, bounds.getWidth() - 58.0f, 20.0f);
     const auto barRadius = bar.getHeight() * 0.5f;
-    g.setColour(juce::Colour(0xFF191717u));
+    g.setColour(theme::grey(0xFF191717u));
     g.fillRoundedRectangle(bar, barRadius);
 
     auto fillBounds = bar.reduced(2.0f);
     auto fill = fillBounds.withWidth(fillBounds.getWidth() * static_cast<float>(progress));
     if (fill.getWidth() > 0.0f) {
-      g.setColour(juce::Colour(0xFF9A9A9Au));
+      g.setColour(theme::grey(0xFF9A9A9Au));
       g.fillRoundedRectangle(fill, fillBounds.getHeight() * 0.5f);
     }
 
-    g.setColour(juce::Colour(0xFFEFEFEFu));
+    g.setColour(theme::grey(0xFFEFEFEFu));
     g.setFont(juce::Font(juce::FontOptions(12.0f)).boldened());
     g.drawText(juce::String(static_cast<int>(std::round(progress * 100.0))) + "%",
                bar.toNearestInt(), juce::Justification::centred, false);
@@ -121,7 +121,8 @@ class MainComponent : public juce::Component,
                       public juce::KeyListener,
                       public juce::FileDragAndDropTarget,
                       public juce::ApplicationCommandTarget,
-                      public IMainView {
+                      public IMainView,
+                      private theme::Listener {
 public:
   using juce::Component::keyPressed;
   explicit MainComponent(bool enableAudioDevice = true);
@@ -393,6 +394,9 @@ private:
   void applyUiScale(int percent);
   // The user picked a size (parameter panel or welcome screen): remembered, then applied.
   void chooseUiScale(int percent);
+  // The user picked a colour scheme (parameter panel): saved, then the old
+  // look faded out over the new (motion.md).
+  void chooseColourScheme(theme::Scheme scheme);
   /** The interface size the pickers show: the plug-in's own in the plug-in. */
   int shownUiScalePercent() const;
   void showUiScale(int percent);
@@ -802,7 +806,8 @@ private:
   // How the window looked before the interface size changed, fading out
   // over the new layout (FadeVeil.h; the user, 2026-12-05).
   std::unique_ptr<FadeVeil> sizeVeil;
-  void veilTheSizeChange();
+  void veilTheSizeChange(); // the colour scheme's change too
+  void colourSchemeChanged() override;
   std::unique_ptr<WizardOverlay> wizardOverlay;
   std::unique_ptr<StemPreview> wizardPreview; // a new project's files heard together (made at the first ▶)
   bool wizardFromWelcome = false;

@@ -16,8 +16,8 @@
 
 namespace
 {
-const juce::Colour kLaneBackground{0xFF1B1B1Bu};
-const juce::Colour kLaneLine{0xFF0D0B0Bu};
+juce::Colour laneBackground() { return theme::grey(0xFF1B1B1Bu); }
+juce::Colour laneLine() { return theme::palette().gridLine; }
 constexpr float kClipCorner = 3.0f;
 constexpr int kClipInset = 2; // above and below the clip, in the lane
 } // namespace
@@ -60,9 +60,9 @@ void PianoRollComponent::drawAccompanimentLane(juce::Graphics &g)
   const int right = getWidth() - APP_SCROLLBAR_THICKNESS;
   juce::Graphics::ScopedSaveState state(g);
   g.reduceClipRegion(0, loopStripBottom, right, height);
-  g.setColour(kLaneBackground);
+  g.setColour(laneBackground());
   g.fillRect(0, loopStripBottom, right, height);
-  g.setColour(kLaneLine);
+  g.setColour(laneLine());
   g.drawHorizontalLine(loopStripBottom + height - 1, 0.0f, static_cast<float>(right));
   // Under the keys: what the lane is.
   g.setColour(APP_COLOR_TEXT_MUTED);
@@ -77,7 +77,7 @@ void PianoRollComponent::drawAccompanimentLane(juce::Graphics &g)
   const auto area = clip.toFloat();
   // No block of colour over it (the user, 2026-11-28): the waveform in the
   // track's own colour, a thin edge; selected, a faint fill and a white edge.
-  const auto colour = laneClip->colour;
+  const auto colour = theme::track(laneClip->colour);
   if (laneClipSelected)
   {
     g.setColour(colour.withAlpha(0.12f));
@@ -111,7 +111,7 @@ void PianoRollComponent::drawAccompanimentLane(juce::Graphics &g)
     }
   }
 
-  g.setColour(laneClipSelected ? juce::Colours::white : colour.withAlpha(0.45f));
+  g.setColour(laneClipSelected ? theme::palette().inkMax : colour.withAlpha(0.45f));
   g.drawRoundedRectangle(area.reduced(0.5f), kClipCorner, laneClipSelected ? 1.5f : 1.0f);
   // Its name, at the start that is in view.
   const auto font = AppFont::getFont(11.0f);
@@ -122,9 +122,9 @@ void PianoRollComponent::drawAccompanimentLane(juce::Graphics &g)
   if (textWidth > 8.0f)
   {
     const juce::Rectangle<float> label(textLeft, area.getY() + 2.0f, textWidth, 13.0f);
-    g.setColour(juce::Colours::black.withAlpha(0.55f));
+    g.setColour(theme::shade(0xFF000000u).withAlpha(0.55f));
     g.fillRoundedRectangle(label, 2.0f);
-    g.setColour(juce::Colours::white.withAlpha(0.9f));
+    g.setColour(theme::onShade(0xFFFFFFFFu).withAlpha(0.9f));
     g.drawText(laneClip->name, label.reduced(4.0f, 0.0f), juce::Justification::centredLeft, true);
   }
 }

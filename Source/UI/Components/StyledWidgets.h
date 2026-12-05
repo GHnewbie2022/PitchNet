@@ -22,12 +22,15 @@ public:
 
     void applyStyle()
     {
-        setColour(juce::Slider::backgroundColourId, APP_COLOR_SURFACE);
-        setColour(juce::Slider::trackColourId, APP_COLOR_PRIMARY.withAlpha(0.65f));
-        setColour(juce::Slider::thumbColourId, APP_COLOR_PRIMARY);
-        setColour(juce::Slider::textBoxTextColourId, APP_COLOR_TEXT_PRIMARY);
-        setColour(juce::Slider::textBoxBackgroundColourId, APP_COLOR_SURFACE);
-        setColour(juce::Slider::textBoxOutlineColourId, APP_COLOR_BORDER_SUBTLE);
+        theme::keep(*this, [](juce::Component& c)
+                    {
+                        c.setColour(juce::Slider::backgroundColourId, APP_COLOR_SURFACE);
+                        c.setColour(juce::Slider::trackColourId, APP_COLOR_PRIMARY.withAlpha(0.65f));
+                        c.setColour(juce::Slider::thumbColourId, APP_COLOR_PRIMARY);
+                        c.setColour(juce::Slider::textBoxTextColourId, APP_COLOR_TEXT_PRIMARY);
+                        c.setColour(juce::Slider::textBoxBackgroundColourId, APP_COLOR_SURFACE);
+                        c.setColour(juce::Slider::textBoxOutlineColourId, APP_COLOR_BORDER_SUBTLE);
+                    });
     }
 };
 
@@ -65,11 +68,11 @@ public:
                 const auto textColour =
                     editor->findColour(juce::TextEditor::textColourId);
                 editor->setColour(juce::TextEditor::highlightColourId,
-                                  juce::Colour(0xFF7A7D8Bu));
+                                  theme::grey(0xFF7A7D8Bu));
                 editor->setColour(juce::TextEditor::outlineColourId,
-                                  juce::Colour(0xFF3C3C3Cu));
+                                  theme::grey(0xFF3C3C3Cu));
                 editor->setColour(juce::TextEditor::focusedOutlineColourId,
-                                  juce::Colour(0xFF3C3C3Cu));
+                                  theme::grey(0xFF3C3C3Cu));
                 editor->setColour(juce::CaretComponent::caretColourId, textColour);
             }
         };
@@ -85,7 +88,7 @@ public:
             static_cast<float>(width), static_cast<float>(height));
         const auto track = juce::Rectangle<float>(
             bounds.getX(), bounds.getCentreY() - 1.0f, bounds.getWidth(), 2.0f);
-        g.setColour(juce::Colour(0xFF494949u));
+        g.setColour(theme::grey(0xFF494949u));
         g.fillRoundedRectangle(track, 1.0f);
 
         constexpr float thumbRadius = 4.5f;
@@ -96,11 +99,11 @@ public:
         const bool lit = dotLit != nullptr && dotLit(slider);
         if (lit)
         {
-            g.setColour(juce::Colour(kLitDot).withAlpha(0.22f));
+            g.setColour(theme::grey(kLitDot).withAlpha(0.22f));
             g.fillEllipse(thumbX - thumbRadius - 3.0f, bounds.getCentreY() - thumbRadius - 3.0f,
                           (thumbRadius + 3.0f) * 2.0f, (thumbRadius + 3.0f) * 2.0f);
         }
-        g.setColour(juce::Colour(lit ? kLitDot : kDot));
+        g.setColour(theme::grey(lit ? kLitDot : kDot));
         g.fillEllipse(thumbX - thumbRadius, bounds.getCentreY() - thumbRadius,
                       thumbRadius * 2.0f, thumbRadius * 2.0f);
     }
@@ -124,13 +127,13 @@ public:
         setSliderStyle(juce::Slider::LinearHorizontal);
         setTextBoxStyle(juce::Slider::TextBoxRight, false, 54, 22);
         setLookAndFeel(&MacroSliderLookAndFeel::getInstance());
-        setColour(juce::Slider::textBoxTextColourId, juce::Colour(0xFFE6E6E6u));
-        setColour(juce::Slider::textBoxBackgroundColourId,
-                  juce::Colour(0xFF30302Eu));
-        setColour(juce::Slider::textBoxOutlineColourId,
-                  juce::Colours::transparentBlack);
-        setColour(juce::Slider::textBoxHighlightColourId,
-                  juce::Colour(0xFF7A7D8Bu));
+        theme::keep(*this, [](juce::Component& c)
+                    {
+                        c.setColour(juce::Slider::textBoxTextColourId, theme::grey(0xFFE6E6E6u));
+                        c.setColour(juce::Slider::textBoxBackgroundColourId, theme::grey(0xFF30302Eu));
+                        c.setColour(juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
+                        c.setColour(juce::Slider::textBoxHighlightColourId, theme::grey(0xFF7A7D8Bu));
+                    });
     }
 
     ~MacroSlider() override
@@ -268,16 +271,27 @@ class SidePanelComboLookAndFeel : public DarkLookAndFeel
 public:
     SidePanelComboLookAndFeel()
     {
+        applySideColours();
+    }
+
+    void colourSchemeChanged() override
+    {
+        DarkLookAndFeel::colourSchemeChanged();
+        applySideColours();
+    }
+
+    void applySideColours()
+    {
         setColour(juce::PopupMenu::backgroundColourId, juce::Colours::transparentBlack);
         setColour(juce::PopupMenu::textColourId, APP_COLOR_TEXT_PRIMARY);
-        setColour(juce::PopupMenu::highlightedBackgroundColourId, juce::Colour(0xFF171717u));
+        setColour(juce::PopupMenu::highlightedBackgroundColourId, theme::grey(0xFF171717u));
         setColour(juce::PopupMenu::highlightedTextColourId, APP_COLOR_TEXT_PRIMARY);
 
-        setColour(juce::ComboBox::backgroundColourId, juce::Colour(0xFF30302Eu));
-        setColour(juce::ComboBox::textColourId, juce::Colour(0xFFE6E6E6u));
+        setColour(juce::ComboBox::backgroundColourId, theme::grey(0xFF30302Eu));
+        setColour(juce::ComboBox::textColourId, theme::grey(0xFFE6E6E6u));
         setColour(juce::ComboBox::outlineColourId, juce::Colours::transparentBlack);
-        setColour(juce::ComboBox::arrowColourId, juce::Colour(0xFFE6E6E6u));
-        setColour(juce::ComboBox::focusedOutlineColourId, juce::Colour(0xFF3E3E3Eu));
+        setColour(juce::ComboBox::arrowColourId, theme::grey(0xFFE6E6E6u));
+        setColour(juce::ComboBox::focusedOutlineColourId, theme::grey(0xFF3E3E3Eu));
     }
 
     juce::Font getComboBoxFont(juce::ComboBox&) override
@@ -332,9 +346,9 @@ public:
         juce::Path shape;
         shape.addRoundedRectangle(area, 9.0f);
 
-        g.setColour(juce::Colour(0xFF30302Eu));
+        g.setColour(theme::grey(0xFF30302Eu));
         g.fillPath(shape);
-        g.setColour(juce::Colour(0xFF3E3E3Eu));
+        g.setColour(theme::grey(0xFF3E3E3Eu));
         g.strokePath(shape, juce::PathStrokeType(1.0f));
     }
 
@@ -349,7 +363,7 @@ public:
 
         if (isSeparator)
         {
-            g.setColour(juce::Colour(0xFF3E3E3Eu));
+            g.setColour(theme::grey(0xFF3E3E3Eu));
             g.fillRect(area.reduced(10, 0).withHeight(1).withY(area.getCentreY()));
             return;
         }
@@ -357,13 +371,13 @@ public:
         const auto itemArea = area.toFloat();
         if (isHighlighted && isActive)
         {
-            g.setColour(juce::Colour(0xFF171717u));
+            g.setColour(theme::grey(0xFF171717u));
             g.fillRoundedRectangle(itemArea.reduced(2.0f, 1.0f), 5.0f);
         }
 
         if (isTicked)
         {
-            g.setColour(juce::Colour(0xFFEFEFEFu));
+            g.setColour(theme::grey(0xFFEFEFEFu));
             g.fillEllipse(8.0f, itemArea.getCentreY() - 3.5f, 7.0f, 7.0f);
         }
 
@@ -401,11 +415,14 @@ public:
 
     void applyStyle()
     {
-        setColour(juce::ComboBox::backgroundColourId, juce::Colour(0xFF30302Eu));
-        setColour(juce::ComboBox::textColourId, juce::Colour(0xFFE6E6E6u));
-        setColour(juce::ComboBox::outlineColourId, juce::Colours::transparentBlack);
-        setColour(juce::ComboBox::arrowColourId, juce::Colour(0xFFE6E6E6u));
-        setColour(juce::ComboBox::focusedOutlineColourId, juce::Colour(0xFF3E3E3Eu));
+        theme::keep(*this, [](juce::Component& c)
+                    {
+                        c.setColour(juce::ComboBox::backgroundColourId, theme::grey(0xFF30302Eu));
+                        c.setColour(juce::ComboBox::textColourId, theme::grey(0xFFE6E6E6u));
+                        c.setColour(juce::ComboBox::outlineColourId, juce::Colours::transparentBlack);
+                        c.setColour(juce::ComboBox::arrowColourId, theme::grey(0xFFE6E6E6u));
+                        c.setColour(juce::ComboBox::focusedOutlineColourId, theme::grey(0xFF3E3E3Eu));
+                    });
         setLookAndFeel(&SidePanelComboLookAndFeel::getInstance());
     }
 
@@ -428,7 +445,8 @@ public:
 
     void applyStyle()
     {
-        setColour(juce::ToggleButton::textColourId, APP_COLOR_TEXT_PRIMARY);
+        theme::keep(*this, [](juce::Component& c)
+                    { c.setColour(juce::ToggleButton::textColourId, APP_COLOR_TEXT_PRIMARY); });
         setLookAndFeel(&DarkLookAndFeel::getInstance());
     }
 
@@ -468,14 +486,14 @@ public:
             diameter, diameter);
 
         const bool selected = getToggleState();
-        g.setColour(selected ? juce::Colours::white
-                             : juce::Colour(highlighted ? 0xFF9B9B9Bu : 0xFF515151u));
+        g.setColour(selected ? theme::grey(0xFFFFFFFFu)
+                             : theme::grey(highlighted ? 0xFF9B9B9Bu : 0xFF515151u));
         g.drawEllipse(circle, 1.0f);
         if (selected)
             g.fillEllipse(circle.reduced(3.0f));
 
-        g.setColour(selected ? juce::Colour(0xFFE6E6E6u)
-                             : juce::Colour(highlighted ? 0xFF9B9B9Bu : 0xFF515151u));
+        g.setColour(selected ? theme::grey(0xFFE6E6E6u)
+                             : theme::grey(highlighted ? 0xFF9B9B9Bu : 0xFF515151u));
         g.setFont(AppFont::getFont(15.0f));
         if (!isEnabled())
             g.setOpacity(0.5f);
@@ -506,7 +524,7 @@ public:
 
     void paintButton(juce::Graphics& g, bool highlighted, bool down) override
     {
-        auto colour = juce::Colour(0xFF30302Eu);
+        auto colour = theme::grey(0xFF30302Eu);
         if (down)
             colour = colour.brighter(0.10f);
         else if (highlighted)
@@ -514,7 +532,7 @@ public:
 
         g.setColour(colour);
         g.fillRoundedRectangle(getLocalBounds().toFloat(), 5.0f);
-        g.setColour(juce::Colour(0xFFE6E6E6u)
+        g.setColour(theme::grey(0xFFE6E6E6u)
                         .withMultipliedAlpha(isEnabled() ? 1.0f : 0.5f));
         g.setFont(AppFont::getFont(13.0f));
         g.drawFittedText(getButtonText(), getLocalBounds().reduced(3, 0),
@@ -546,7 +564,7 @@ public:
 
     void paintButton(juce::Graphics& g, bool highlighted, bool down) override
     {
-        auto colour = juce::Colour(0xFF30302Eu);
+        auto colour = theme::grey(0xFF30302Eu);
         if (down)
             colour = colour.brighter(0.10f);
         else if (highlighted)
@@ -566,10 +584,10 @@ public:
         chevron.startNewSubPath(chevronX, chevronY);
         chevron.lineTo(chevronX + chevronWidth * 0.5f, chevronY + chevronHeight);
         chevron.lineTo(chevronX + chevronWidth, chevronY);
-        g.setColour(juce::Colour(0xFF9B9B9Bu).withMultipliedAlpha(alpha));
+        g.setColour(theme::grey(0xFF9B9B9Bu).withMultipliedAlpha(alpha));
         g.strokePath(chevron, juce::PathStrokeType(1.2f));
 
-        g.setColour(juce::Colour(0xFFE6E6E6u).withMultipliedAlpha(alpha));
+        g.setColour(theme::grey(0xFFE6E6E6u).withMultipliedAlpha(alpha));
         g.setFont(AppFont::getFont(13.0f));
         g.drawFittedText(getButtonText(),
                          getLocalBounds().withTrimmedLeft(9).withTrimmedRight(
@@ -587,7 +605,8 @@ public:
     StyledLabel(const juce::String& text = {})
     {
         setText(text, juce::dontSendNotification);
-        setColour(juce::Label::textColourId, APP_COLOR_TEXT_MUTED);
+        theme::keep(*this, [](juce::Component& c)
+                    { c.setColour(juce::Label::textColourId, APP_COLOR_TEXT_MUTED); });
         setFont(AppFont::getFont(13.0f));
     }
 };
@@ -601,7 +620,8 @@ public:
     SectionLabel(const juce::String& text = {})
     {
         setText(text, juce::dontSendNotification);
-        setColour(juce::Label::textColourId, APP_COLOR_TEXT_PRIMARY);
+        theme::keep(*this, [](juce::Component& c)
+                    { c.setColour(juce::Label::textColourId, APP_COLOR_TEXT_PRIMARY); });
         setFont(AppFont::getBoldFont(13.0f));
     }
 

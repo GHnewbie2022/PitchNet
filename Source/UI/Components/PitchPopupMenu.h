@@ -9,16 +9,20 @@
 
 namespace pitchPopupMenu
 {
-class LookAndFeel final : public juce::LookAndFeel_V4
+class LookAndFeel final : public juce::LookAndFeel_V4,
+                          private theme::Listener
 {
 public:
-    LookAndFeel()
+    LookAndFeel() { colourSchemeChanged(); }
+
+    // Its colours, in the scheme in force (again after a change).
+    void colourSchemeChanged() override
     {
         setColour(juce::PopupMenu::backgroundColourId,
                   juce::Colours::transparentBlack);
         setColour(juce::PopupMenu::textColourId, APP_COLOR_TEXT_PRIMARY);
         setColour(juce::PopupMenu::highlightedBackgroundColourId,
-                  juce::Colour(0xFF171717u));
+                  theme::grey(0xFF171717u));
         setColour(juce::PopupMenu::highlightedTextColourId,
                   APP_COLOR_TEXT_PRIMARY);
     }
@@ -31,9 +35,9 @@ public:
         juce::Path shape;
         shape.addRoundedRectangle(bounds.reduced(0.5f), 9.0f);
 
-        g.setColour(juce::Colour(0xFF30302Eu));
+        g.setColour(theme::grey(0xFF30302Eu));
         g.fillPath(shape);
-        g.setColour(juce::Colour(0xFF3E3E3Eu));
+        g.setColour(theme::grey(0xFF3E3E3Eu));
         g.strokePath(shape, juce::PathStrokeType(1.0f));
     }
 
@@ -89,13 +93,13 @@ public:
         const auto area = getLocalBounds().toFloat();
         if (isItemHighlighted())
         {
-            g.setColour(juce::Colour(0xFF171717u));
+            g.setColour(theme::grey(0xFF171717u));
             g.fillRoundedRectangle(area.reduced(2.0f, 1.0f), 5.0f);
         }
 
         if (isSelected)
         {
-            g.setColour(juce::Colour(0xFFEFEFEFu));
+            g.setColour(theme::grey(0xFFEFEFEFu));
             if (hollowMark)
                 g.drawEllipse(8.75f, area.getCentreY() - 2.75f, 5.5f, 5.5f, 1.5f);
             else

@@ -52,20 +52,33 @@ namespace PlatformUtils
             class_replaceMethod(windowClass, standardFrame, fills, method_getTypeEncoding(existing));
         }
 
-        NSColor* titleBarColour()
+        // The scheme's title bar and title (setTitleBarLook); the default's
+        // until it is said.
+        std::array<double, 3> barRgb{35.0 / 255.0, 35.0 / 255.0, 35.0 / 255.0};
+        std::array<double, 3> titleRgb{0.86, 0.86, 0.86};
+
+        NSColor* calibrated(const std::array<double, 3>& rgb)
         {
-            return [NSColor colorWithCalibratedRed:35.0 / 255.0
-                                            green:35.0 / 255.0
-                                             blue:35.0 / 255.0
-                                            alpha:1.0];
+            return [NSColor colorWithCalibratedRed:rgb[0] green:rgb[1] blue:rgb[2] alpha:1.0];
         }
+
+        NSColor* titleBarColour() { return calibrated(barRgb); }
+
+        NSTextField* titleLabel(NSWindow* window, bool create);
     }
 
-    void setDarkAppearance(void* nativeHandle)
+    void setTitleBarLook(void* nativeHandle, bool light, std::array<double, 3> bar,
+                         std::array<double, 3> title)
     {
+        barRgb = bar;
+        titleRgb = title;
         if (NSWindow* window = getWindowFromNativeHandle(nativeHandle))
         {
-            window.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+            window.appearance = [NSAppearance appearanceNamed:light ? NSAppearanceNameAqua
+                                                                    : NSAppearanceNameDarkAqua];
+            window.backgroundColor = titleBarColour();
+            if (NSTextField* label = titleLabel(window, false))
+                label.textColor = calibrated(titleRgb);
         }
     }
 
@@ -107,7 +120,9 @@ namespace PlatformUtils
             NSTextField* label = [NSTextField labelWithString:@""];
             label.identifier = kTitleLabel;
             label.font = [NSFont systemFontOfSize:14.0 weight:NSFontWeightSemibold];
-            label.textColor = [NSColor colorWithCalibratedWhite:0.86 alpha:1.0];
+            label.textColor = titleRgb[0] == 0.86 && titleRgb[1] == 0.86 && titleRgb[2] == 0.86
+                                  ? [NSColor colorWithCalibratedWhite:0.86 alpha:1.0]
+                                  : calibrated(titleRgb);
             label.alignment = NSTextAlignmentCenter;
             label.lineBreakMode = NSLineBreakByTruncatingMiddle;
             label.autoresizingMask = NSViewWidthSizable | NSViewMinYMargin | NSViewMaxYMargin;
@@ -200,7 +215,7 @@ namespace PlatformUtils
 
 namespace PlatformUtils
 {
-    void setDarkAppearance(void*) {}
+    void setTitleBarLook(void*, bool, std::array<double, 3>, std::array<double, 3>) {}
     void configureStandaloneTitleBar(void*) {}
     void showTitle(void*, const char*) {}
     std::string titleOf(void*) { return {}; }

@@ -376,7 +376,7 @@ void TimingHandler::draw(juce::Graphics& g)
       continue;
     const float x = static_cast<float>(framesToSeconds(boundary.frame) *
                                        owner_.pixelsPerSecond);
-    g.setColour(juce::Colour(0xFFFFFFFFu));
+    g.setColour(theme::palette().inkMax);
     // On the notes' rows only.
     const float top = std::max(0.0f, boundary.top - 2.0f);
     const float bottom = std::min(canvasHeight, boundary.bottom + 2.0f);

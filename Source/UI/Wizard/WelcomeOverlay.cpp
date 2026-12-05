@@ -20,9 +20,9 @@ constexpr int kOpenWidth = 150, kClearWidth = 56;
 constexpr int kKindWidth = 64, kWhenWidth = 92;
 constexpr int kFooterHeight = 26; // "Background" and its samples, under the panel
 
-const juce::Colour kKindColours[] = {juce::Colour(0xFFE8A33Du),  // a project of several tracks
-                                     juce::Colour(0xFF6FB6FFu),  // a project
-                                     juce::Colour(0xFF8BD17Cu)}; // a recording
+constexpr juce::uint32 kKindColours[] = {0xFFE8A33Du,  // a project of several tracks
+                                         0xFF6FB6FFu,  // a project
+                                         0xFF8BD17Cu}; // a recording
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -74,14 +74,17 @@ public:
     void paintButton(juce::Graphics& g, bool over, bool down) override
     {
         auto area = getLocalBounds().toFloat().reduced(0.0f, 2.0f);
+        // On a backdrop's glass its colours are as they were; on the plain card, the scheme's.
+        const bool glass = welcomebackdrop::chosen() != nullptr;
         if (over || down)
         {
-            g.setColour(juce::Colours::white.withAlpha(0.06f)); // held: as under the mouse, it lifts
+            g.setColour((glass ? juce::Colours::white : theme::light()).withAlpha(0.06f)); // held: as under the mouse, it lifts
             g.fillRoundedRectangle(area, 7.0f);
         }
         auto row = getLocalBounds().reduced(10, 0);
         // What it is: a coloured tag at the left.
-        const auto colour = kKindColours[static_cast<int>(kind)];
+        const auto argb = kKindColours[static_cast<int>(kind)];
+        const auto colour = glass ? juce::Colour(argb) : theme::hue(argb);
         auto tag = row.removeFromLeft(kKindWidth).withSizeKeepingCentre(kKindWidth, 20).toFloat();
         g.setColour(colour.withAlpha(0.16f));
         g.fillRoundedRectangle(tag, 4.0f);
@@ -93,16 +96,16 @@ public:
                    tag, juce::Justification::centred, false);
         row.removeFromLeft(12);
         // When it changed, at the right.
-        g.setColour(APP_COLOR_TEXT_MUTED);
+        g.setColour(wizardui::kMuted(glass));
         g.setFont(AppFont::getFont(12.0f));
         g.drawText(when, row.removeFromRight(kWhenWidth), juce::Justification::centredRight, false);
         row.removeFromRight(8);
         // Its name, and the folder it is in under it.
         auto name = row.removeFromTop(row.getHeight() / 2 + 2).withTrimmedTop(4);
-        g.setColour(over ? juce::Colours::white : wizardui::kText);
+        g.setColour(over ? (glass ? juce::Colours::white : theme::palette().inkMax) : wizardui::kText(glass));
         g.setFont(AppFont::getBoldFont(14.0f));
         g.drawText(file.getFileNameWithoutExtension(), name, juce::Justification::bottomLeft, true);
-        g.setColour(APP_COLOR_TEXT_MUTED);
+        g.setColour(wizardui::kMuted(glass));
         g.setFont(AppFont::getFont(11.5f));
         g.drawText(folderText(row.getWidth()), row.withTrimmedBottom(4), juce::Justification::topLeft, false);
     }
@@ -266,6 +269,7 @@ void WelcomeOverlay::refreshLocalisedText()
         freeModeCard.setGlass(glass);
         guidedCard.setGlass(glass);
         openFileButton.setGlass(glass);
+        clearRecentButton.setGlass(glass);
         scaleChoice.setGlass(glass, glass); // the size in use in white
     }
     freeModeCard.setTexts(TR("welcome.free"), {});
@@ -405,57 +409,57 @@ void WelcomeOverlay::paint(juce::Graphics& g)
     const bool backdropDrawn = backdrop.draw(g, card, wizardui::kCorner, panes);
     auto area = card.reduced(kPad);
     const bool dark = backdropDrawn && welcomebackdrop::darkText();
-    g.setColour(dark ? juce::Colour(0xFF2B2F3Fu) : wizardui::kText);
+    g.setColour(dark ? juce::Colour(0xFF2B2F3Fu) : wizardui::kText(backdropDrawn));
     g.setFont(AppFont::getBoldFont(19.0f));
     auto titleRow = area.removeFromTop(kTitleHeight);
     {
         // "Interface size", right-aligned against the picker.
         auto label = titleRow.withTrimmedRight(kScaleChoiceWidth + 10);
         g.drawText(TR("welcome.title"), titleRow, juce::Justification::centredLeft, true);
-        g.setColour(dark ? juce::Colour(0xFF5A5F70u) : APP_COLOR_TEXT_MUTED);
+        g.setColour(dark ? juce::Colour(0xFF5A5F70u) : wizardui::kMuted(backdropDrawn));
         g.setFont(AppFont::getFont(13.0f));
         g.drawText(TR("param.ui_scale"), label, juce::Justification::centredRight, true);
     }
     // "Background", before its samples (on its glass, in the text's colour).
-    g.setColour(backdropDrawn ? wizardui::kText.withAlpha(0.85f) : APP_COLOR_TEXT_MUTED);
+    g.setColour(backdropDrawn ? wizardui::kText(true).withAlpha(0.85f) : APP_COLOR_TEXT_MUTED);
     g.setFont(AppFont::getFont(13.0f));
     if (!backdropDrawn)
     {
         // The same pill as over a backdrop, flat: a well of the card.
         const auto pill = footerPill().toFloat();
-        g.setColour(wizardui::kInset);
+        g.setColour(wizardui::kInset());
         g.fillRoundedRectangle(pill, pill.getHeight() * 0.5f);
-        g.setColour(wizardui::kOutline.withAlpha(0.5f));
+        g.setColour(wizardui::kOutline().withAlpha(0.5f));
         g.drawRoundedRectangle(pill.reduced(0.5f), pill.getHeight() * 0.5f, 0.75f);
     }
-    g.setColour(backdropDrawn ? wizardui::kText.withAlpha(0.85f) : APP_COLOR_TEXT_MUTED);
+    g.setColour(backdropDrawn ? wizardui::kText(true).withAlpha(0.85f) : APP_COLOR_TEXT_MUTED);
     g.drawText(TR("welcome.backdrop"), footer.withTrimmedLeft(12), juce::Justification::centredLeft, true);
 
     // The panel of recent files: a well of its own, its head in the text's colour.
     // Over the backdrop the well is a pane of glass, drawn with it.
     if (!backdropDrawn)
     {
-        g.setColour(wizardui::kInset);
+        g.setColour(wizardui::kInset());
         g.fillRoundedRectangle(panel.toFloat(), 8.0f);
-        g.setColour(wizardui::kOutline.withAlpha(0.5f));
+        g.setColour(wizardui::kOutline().withAlpha(0.5f));
         g.drawRoundedRectangle(panel.toFloat().reduced(0.5f), 8.0f, 0.75f);
     }
     auto inside = panel.reduced(kPanelPad);
     auto head = inside.removeFromTop(kPanelHeadHeight);
-    g.setColour(wizardui::kText);
+    g.setColour(wizardui::kText(backdropDrawn));
     g.setFont(AppFont::getBoldFont(14.0f));
     g.drawText(TR("welcome.recent"), head.withTrimmedLeft(10), juce::Justification::centredLeft, true);
     inside.removeFromTop(4);
     if (recentButtons.empty())
     {
-        g.setColour(APP_COLOR_TEXT_MUTED);
+        g.setColour(wizardui::kMuted(backdropDrawn));
         g.setFont(AppFont::getFont(13.0f));
         g.drawText(TR("welcome.no_recent"), inside.removeFromTop(kEmptyHeight).withTrimmedLeft(10),
                    juce::Justification::centredLeft, true);
         return;
     }
     // A hairline between rows.
-    g.setColour(juce::Colours::white.withAlpha(0.05f));
+    g.setColour((backdropDrawn ? juce::Colours::white : theme::light()).withAlpha(0.05f));
     for (size_t i = 1; i < recentButtons.size(); ++i)
         g.fillRect(inside.getX() + 10, inside.getY() + static_cast<int>(i) * kRowHeight, inside.getWidth() - 20, 1);
 }

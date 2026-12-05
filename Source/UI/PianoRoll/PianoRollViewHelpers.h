@@ -14,33 +14,33 @@ inline juce::Colour getScaleAccentColour(ScaleMode mode)
   case ScaleMode::None:
     return APP_COLOR_PRIMARY;
   case ScaleMode::Major:
-    return juce::Colour(0xFF74A9FFu);
+    return theme::hue(0xFF74A9FFu);
   case ScaleMode::Minor:
-    return juce::Colour(0xFFB689FFu);
+    return theme::hue(0xFFB689FFu);
   case ScaleMode::Dorian:
-    return juce::Colour(0xFF5BD0C0u);
+    return theme::hue(0xFF5BD0C0u);
   case ScaleMode::Phrygian:
-    return juce::Colour(0xFFFF8C77u);
+    return theme::hue(0xFFFF8C77u);
   case ScaleMode::Lydian:
-    return juce::Colour(0xFFFFD166u);
+    return theme::hue(0xFFFFD166u);
   case ScaleMode::Mixolydian:
-    return juce::Colour(0xFF75D0FFu);
+    return theme::hue(0xFF75D0FFu);
   case ScaleMode::Locrian:
-    return juce::Colour(0xFF9FA9BFu);
+    return theme::hue(0xFF9FA9BFu);
   case ScaleMode::Blues:
-    return juce::Colour(0xFF4F86C6u);
+    return theme::hue(0xFF4F86C6u);
   case ScaleMode::HarmonicMinor:
-    return juce::Colour(0xFFC27BA0u);
+    return theme::hue(0xFFC27BA0u);
   case ScaleMode::MajorPentatonic:
-    return juce::Colour(0xFFF2C14Eu);
+    return theme::hue(0xFFF2C14Eu);
   case ScaleMode::MelodicMinor:
-    return juce::Colour(0xFFA78BFAu);
+    return theme::hue(0xFFA78BFAu);
   case ScaleMode::MinorPentatonic:
-    return juce::Colour(0xFF8F7CC3u);
+    return theme::hue(0xFF8F7CC3u);
   case ScaleMode::PhrygianDominant:
-    return juce::Colour(0xFFE07A5Fu);
+    return theme::hue(0xFFE07A5Fu);
   case ScaleMode::WholeTone:
-    return juce::Colour(0xFF81B29Au);
+    return theme::hue(0xFF81B29Au);
   case ScaleMode::Chromatic:
     return APP_COLOR_PRIMARY;
   }

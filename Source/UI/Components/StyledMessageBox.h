@@ -37,9 +37,12 @@ public:
         addAndMakeVisible(okButton.get());
 
         // Style the button
-        okButton->setColour(juce::TextButton::buttonColourId, APP_COLOR_PRIMARY);
-        okButton->setColour(juce::TextButton::textColourOffId, juce::Colours::white);
-        okButton->setColour(juce::TextButton::buttonOnColourId, APP_COLOR_PRIMARY.brighter(0.15f));
+        theme::keep(*okButton, [](juce::Component& c)
+                    {
+                        c.setColour(juce::TextButton::buttonColourId, APP_COLOR_PRIMARY);
+                        c.setColour(juce::TextButton::textColourOffId, theme::inkOn(APP_COLOR_PRIMARY, 0xFFFFFFFFu));
+                        c.setColour(juce::TextButton::buttonOnColourId, APP_COLOR_PRIMARY.brighter(0.15f));
+                    });
 
         setSize(400, 200);
     }

@@ -2,6 +2,16 @@
 
 DarkLookAndFeel::DarkLookAndFeel()
 {
+    applyDarkColours();
+
+    // Keep JUCE's standard tooltip renderer, but give its default text layout
+    // the same Montserrat face used by the rest of the application.
+    setDefaultSansSerifTypeface(
+        juce::Typeface::createSystemTypefaceFor(AppFont::getFont(14.0f)));
+}
+
+void DarkLookAndFeel::applyDarkColours()
+{
     // ── PopupMenu ─────────────────────────────────────────────────
     setColour(juce::PopupMenu::backgroundColourId, juce::Colours::transparentBlack);
     setColour(juce::PopupMenu::textColourId, APP_COLOR_TEXT_PRIMARY);
@@ -20,10 +30,10 @@ DarkLookAndFeel::DarkLookAndFeel()
     setColour(juce::Label::backgroundColourId, juce::Colours::transparentBlack);
 
     // ── TextButton ────────────────────────────────────────────────
-    setColour(juce::TextButton::buttonColourId, juce::Colour(0xFF5B5B5Bu));
-    setColour(juce::TextButton::buttonOnColourId, juce::Colour(0xFF3E3E3Eu));
-    setColour(juce::TextButton::textColourOffId, juce::Colour(0xFFEFEFEFu));
-    setColour(juce::TextButton::textColourOnId, juce::Colour(0xFFEFEFEFu));
+    setColour(juce::TextButton::buttonColourId, theme::grey(0xFF5B5B5Bu));
+    setColour(juce::TextButton::buttonOnColourId, theme::grey(0xFF3E3E3Eu));
+    setColour(juce::TextButton::textColourOffId, theme::grey(0xFFEFEFEFu));
+    setColour(juce::TextButton::textColourOnId, theme::grey(0xFFEFEFEFu));
 
     // ── ListBox ───────────────────────────────────────────────────
     setColour(juce::ListBox::backgroundColourId, APP_COLOR_SURFACE);
@@ -52,14 +62,9 @@ DarkLookAndFeel::DarkLookAndFeel()
 
     // ── TooltipWindow ────────────────────────────────────────────
     // Pale yellow label paper with dark ink.
-    setColour(juce::TooltipWindow::backgroundColourId, juce::Colour(0xFFFFF4B5u));
-    setColour(juce::TooltipWindow::outlineColourId, juce::Colour(0xFFCDBB6Cu));
-    setColour(juce::TooltipWindow::textColourId, juce::Colour(0xFF3A3326u));
-
-    // Keep JUCE's standard tooltip renderer, but give its default text layout
-    // the same Montserrat face used by the rest of the application.
-    setDefaultSansSerifTypeface(
-        juce::Typeface::createSystemTypefaceFor(AppFont::getFont(14.0f)));
+    setColour(juce::TooltipWindow::backgroundColourId, theme::hue(0xFFFFF4B5u));
+    setColour(juce::TooltipWindow::outlineColourId, theme::hue(0xFFCDBB6Cu));
+    setColour(juce::TooltipWindow::textColourId, theme::hue(0xFF3A3326u));
 }
 
 juce::Rectangle<int> DarkLookAndFeel::getTooltipBounds(const juce::String& tipText,
@@ -130,7 +135,7 @@ void DarkLookAndFeel::drawPopupMenuBackground(juce::Graphics& g, int width, int 
     auto corner = 8.0f;
 
     // Outer shadow (two layers for soft spread)
-    g.setColour(juce::Colour(0x30000000u));
+    g.setColour(theme::dark().withAlpha(static_cast<juce::uint8>(0x30)));
     g.fillRoundedRectangle(bounds.expanded(1.0f), corner + 1.0f);
 
     // Background fill
@@ -138,7 +143,7 @@ void DarkLookAndFeel::drawPopupMenuBackground(juce::Graphics& g, int width, int 
     g.fillRoundedRectangle(bounds, corner);
 
     // Subtle 1px inner highlight along the top edge
-    g.setColour(juce::Colour(0x0CFFFFFF));
+    g.setColour(theme::light().withAlpha(static_cast<juce::uint8>(0x0C)));
     g.drawHorizontalLine(1, bounds.getX() + corner, bounds.getRight() - corner);
 
     // Border
@@ -248,12 +253,12 @@ void DarkLookAndFeel::drawTickBox(juce::Graphics& g, juce::Component& component,
 
     if (ticked)
     {
-        g.setColour(juce::Colour(0xFF575757u).withMultipliedAlpha(alpha));
+        g.setColour(theme::grey(0xFF575757u).withMultipliedAlpha(alpha));
         g.fillRoundedRectangle(track, trackRadius);
     }
     else
     {
-        g.setColour(juce::Colour(0xFF30302Eu).withMultipliedAlpha(alpha));
+        g.setColour(theme::grey(0xFF30302Eu).withMultipliedAlpha(alpha));
         g.fillRoundedRectangle(track, trackRadius);
     }
 
@@ -263,7 +268,7 @@ void DarkLookAndFeel::drawTickBox(juce::Graphics& g, juce::Component& component,
     const float thumbX = ticked ? (trackX + trackW - thumbD - thumbPad) : (trackX + thumbPad);
     const float thumbY = trackY + thumbPad;
 
-    g.setColour((ticked ? juce::Colours::white : juce::Colour(0xFF575757u))
+    g.setColour((ticked ? theme::grey(0xFFFFFFFFu) : theme::grey(0xFF575757u))
                     .withMultipliedAlpha(alpha));
     g.fillEllipse(thumbX, thumbY, thumbD, thumbD);
 }

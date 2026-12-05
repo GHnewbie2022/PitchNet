@@ -17,12 +17,16 @@
  */
 namespace wizardui
 {
-inline const juce::Colour kCard{0xFF232323u};      // the dialog's own surface
-inline const juce::Colour kInset{0xFF151515u};     // a well inside it
-inline const juce::Colour kRaised{0xFF2E2E2Eu};    // something to press
-inline const juce::Colour kOutline{0xFF4A4A4Au};
-inline const juce::Colour kText{0xFFEFEFEFu};
-inline const juce::Colour kChosen{0xFF6FB6FFu};    // the key chosen, the way marked
+// In the colour scheme in force (Theme.h).
+inline juce::Colour kCard() { return theme::grey(0xFF232323u); }    // the dialog's own surface
+inline juce::Colour kInset() { return theme::grey(0xFF151515u); }   // a well inside it
+inline juce::Colour kRaised() { return theme::grey(0xFF2E2E2Eu); }  // something to press
+inline juce::Colour kOutline() { return theme::grey(0xFF4A4A4Au); }
+inline juce::Colour kChosen() { return theme::hue(0xFF6FB6FFu); }   // the key chosen, the way marked
+/** Text, and quieter text. On a backdrop's frosted glass, which keeps its
+ *  colours in every scheme (the user, 2026-12-05), they keep theirs too. */
+inline juce::Colour kText(bool onGlass = false) { return onGlass ? juce::Colour(0xFFEFEFEFu) : theme::grey(0xFFEFEFEFu); }
+inline juce::Colour kMuted(bool onGlass = false) { return onGlass ? juce::Colour(0xFF8891A6u) : APP_COLOR_TEXT_MUTED; }
 inline constexpr float kCorner = 10.0f;
 // A control on a frosted pane (the welcome screen over a backdrop): the
 // white veiled over it under the mouse, and while it is held.
@@ -195,7 +199,7 @@ inline void paintCard(juce::Graphics& g, juce::Rectangle<int> whole, juce::Recta
     g.setColour(APP_COLOR_OVERLAY_DIM);
     g.fillRect(whole);
     juce::DropShadow(APP_COLOR_OVERLAY_SHADOW, 24, {0, 8}).drawForRectangle(g, card);
-    g.setColour(kCard);
+    g.setColour(kCard());
     g.fillRoundedRectangle(card.toFloat(), kCorner);
 }
 
@@ -209,11 +213,11 @@ public:
     }
     void paintButton(juce::Graphics& g, bool over, bool down) override
     {
-        auto colour = primary ? juce::Colour(0xFF3F7FC4u) : juce::Colour(0xFF5B5B5Bu);
+        auto colour = primary ? theme::hue(0xFF3F7FC4u) : theme::grey(0xFF5B5B5Bu);
         if (glass && !primary)
             colour = juce::Colours::transparentBlack; // the frosted pane under it is the screen's
         if (!isEnabled())
-            colour = juce::Colour(0xFF3A3A3Au);
+            colour = glass ? juce::Colour(0xFF3A3A3Au) : theme::grey(0xFF3A3A3Au);
         else if (glass && !primary && (down || over))
             colour = juce::Colours::white.withAlpha(kGlassOver);
         else if (down && !liftOnPress)
@@ -222,7 +226,9 @@ public:
             colour = colour.brighter(0.12f);
         g.setColour(colour);
         g.fillRoundedRectangle(getLocalBounds().toFloat(), static_cast<float>(getHeight()) * 0.5f);
-        g.setColour(kText.withAlpha(isEnabled() ? 1.0f : 0.4f));
+        // On the lit one, what reads on its colour; on glass, as it was.
+        g.setColour((primary && isEnabled() ? theme::inkOn(colour, 0xFFEFEFEFu) : kText(glass))
+                        .withAlpha(isEnabled() ? 1.0f : 0.4f));
         g.setFont(AppFont::getFont(14.0f));
         g.drawFittedText(getButtonText(), getLocalBounds().reduced(10, 0), juce::Justification::centred, 1);
     }
@@ -269,11 +275,18 @@ public:
     LinkButton() { setMouseCursor(juce::MouseCursor::PointingHandCursor); }
     void paintButton(juce::Graphics& g, bool over, bool) override
     {
-        g.setColour((over ? kText : APP_COLOR_TEXT_MUTED).withAlpha(isEnabled() ? 1.0f : 0.4f));
+        g.setColour((over ? kText(glass) : kMuted(glass)).withAlpha(isEnabled() ? 1.0f : 0.4f));
         g.setFont(AppFont::getFont(14.0f));
         g.drawText(getButtonText(), getLocalBounds(), justification, true);
     }
+    /** Over a backdrop: on its glass (WelcomeBackdrop.h). */
+    void setGlass(bool on)
+    {
+        glass = on;
+        repaint();
+    }
     juce::Justification justification = juce::Justification::centredLeft;
+    bool glass = false;
 };
 
 /** A tick and its words, both pressed alike (the user, 2026-11-30: a tick
@@ -299,21 +312,21 @@ public:
         const auto box = juce::Rectangle<float>(1.0f, (getHeight() - kBox) * 0.5f, kBox, kBox);
         if (getToggleState())
         {
-            g.setColour(kChosen.withAlpha(alpha));
+            g.setColour(kChosen().withAlpha(alpha));
             g.fillRoundedRectangle(box, 4.0f);
             juce::Path tick;
             tick.startNewSubPath(box.getX() + kBox * 0.24f, box.getCentreY() + kBox * 0.02f);
             tick.lineTo(box.getX() + kBox * 0.43f, box.getY() + kBox * 0.72f);
             tick.lineTo(box.getX() + kBox * 0.78f, box.getY() + kBox * 0.30f);
-            g.setColour(kCard.withAlpha(alpha));
+            g.setColour(kCard().withAlpha(alpha));
             g.strokePath(tick, juce::PathStrokeType(2.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
         }
         else
         {
-            g.setColour((over ? kText : kOutline.brighter(0.5f)).withAlpha(alpha));
+            g.setColour((over ? kText() : kOutline().brighter(0.5f)).withAlpha(alpha));
             g.drawRoundedRectangle(box.reduced(0.75f), 4.0f, 1.5f);
         }
-        g.setColour(kText.withAlpha(alpha));
+        g.setColour(kText().withAlpha(alpha));
         g.setFont(font());
         g.drawFittedText(getTitle(), getLocalBounds().withTrimmedLeft(static_cast<int>(kBox + kTextGap)),
                          juce::Justification::centredLeft, 1, 0.85f);
@@ -352,9 +365,9 @@ public:
         }
         else if (isEnabled())
         {
-            g.setColour(down && !liftOnPress ? kRaised.darker(0.15f) : over || down ? kRaised.brighter(0.08f) : kRaised);
+            g.setColour(down && !liftOnPress ? kRaised().darker(0.15f) : over || down ? kRaised().brighter(0.08f) : kRaised());
             g.fillRoundedRectangle(bounds, kCorner);
-            g.setColour(over ? kChosen : kOutline);
+            g.setColour(over ? kChosen() : kOutline());
             g.drawRoundedRectangle(bounds, kCorner, over ? 1.5f : 1.0f);
         }
         else
@@ -364,11 +377,11 @@ public:
             const float dashes[] = {5.0f, 4.0f};
             juce::Path dashed;
             juce::PathStrokeType(1.0f).createDashedStroke(dashed, edge, dashes, 2);
-            g.setColour(kOutline);
+            g.setColour(kOutline());
             g.fillPath(dashed);
         }
         auto text = getLocalBounds().reduced(16, 14);
-        g.setColour(isEnabled() ? kText : APP_COLOR_TEXT_MUTED);
+        g.setColour(isEnabled() ? kText(glass) : kMuted(glass));
         g.setFont(AppFont::getBoldFont(16.0f));
         if (detail.isEmpty()) // a name alone, in the middle
         {
@@ -377,7 +390,7 @@ public:
         }
         g.drawText(title, text.removeFromTop(24), juce::Justification::centredLeft, true);
         text.removeFromTop(4);
-        g.setColour(APP_COLOR_TEXT_MUTED);
+        g.setColour(kMuted(glass));
         g.setFont(AppFont::getFont(14.0f));
         g.drawFittedText(detail, text, juce::Justification::topLeft, 4, 0.9f);
     }
@@ -466,16 +479,16 @@ public:
     {
         const auto bounds = getLocalBounds().toFloat().reduced(1.0f);
         const float corner = big ? 8.0f : 5.0f;
-        auto fill = sounding ? kChosen.withAlpha(0.35f) : kRaised;
+        auto fill = sounding ? kChosen().withAlpha(0.35f) : kRaised();
         if (down)
             fill = fill.darker(0.15f);
         else if (over)
             fill = fill.brighter(0.1f);
         g.setColour(fill);
         g.fillRoundedRectangle(bounds, corner);
-        g.setColour(chosen ? kChosen : kOutline);
+        g.setColour(chosen ? kChosen() : kOutline());
         g.drawRoundedRectangle(bounds, corner, chosen ? 2.0f : 1.0f);
-        g.setColour(kText);
+        g.setColour(kText());
         g.setFont(big ? AppFont::getBoldFont(17.0f) : AppFont::getFont(12.5f));
         g.drawFittedText(label.isNotEmpty() ? label : juce::String(noteName(root)),
                          getLocalBounds().reduced(6, 0), juce::Justification::centred, 1, 0.75f);

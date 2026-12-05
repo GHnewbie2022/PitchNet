@@ -54,7 +54,8 @@ SettingsComponent::SettingsComponent(
 
   auto configureRowLabel = [](juce::Label &label)
   {
-    label.setColour(juce::Label::textColourId, APP_COLOR_TEXT_PRIMARY);
+    theme::keep(label, [](juce::Component &c)
+                { c.setColour(juce::Label::textColourId, APP_COLOR_TEXT_PRIMARY); });
     label.setFont(AppFont::getFont(15.0f));
     label.setJustificationType(juce::Justification::centredLeft);
   };
@@ -62,7 +63,8 @@ SettingsComponent::SettingsComponent(
   // Title
   titleLabel.setText(TR("settings.title"), juce::dontSendNotification);
   titleLabel.setFont(AppFont::getBoldFont(20.0f));
-  titleLabel.setColour(juce::Label::textColourId, APP_COLOR_TEXT_PRIMARY);
+  theme::keep(titleLabel, [](juce::Component &c)
+              { c.setColour(juce::Label::textColourId, APP_COLOR_TEXT_PRIMARY); });
   addAndMakeVisible(titleLabel);
 
   auto configureTabButton = [this](juce::TextButton &button)
@@ -263,7 +265,8 @@ SettingsComponent::SettingsComponent(
   addAndMakeVisible(vocoderF0DebugToggle);
 
   // Info label
-  infoLabel.setColour(juce::Label::textColourId, APP_COLOR_TEXT_MUTED);
+  theme::keep(infoLabel, [](juce::Component &c)
+              { c.setColour(juce::Label::textColourId, APP_COLOR_TEXT_MUTED); });
   infoLabel.setFont(AppFont::getFont(15.0f));
   infoLabel.setJustificationType(juce::Justification::topLeft);
   addAndMakeVisible(infoLabel);
@@ -390,7 +393,7 @@ void SettingsComponent::paint(juce::Graphics &g)
   g.reduceClipRegion(rounded);
 
   // Flat background fill
-  g.setColour(juce::Colour(0xFF232323u));
+  g.setColour(theme::grey(0xFF232323u));
   g.fillRoundedRectangle(getLocalBounds().toFloat(), cornerRadius);
 
   if (!sidebarBounds.isEmpty())
@@ -404,7 +407,7 @@ void SettingsComponent::paint(juce::Graphics &g)
   if (!tabListBounds.isEmpty())
   {
     auto tabCard = tabListBounds.toFloat();
-    g.setColour(juce::Colour(0xFF151515u));
+    g.setColour(theme::grey(0xFF151515u));
     g.fillRoundedRectangle(tabCard, 10.0f);
     g.setColour(APP_COLOR_BORDER.withAlpha(0.55f));
     g.drawRoundedRectangle(tabCard.reduced(0.5f), 10.0f, 0.75f);
@@ -413,7 +416,7 @@ void SettingsComponent::paint(juce::Graphics &g)
   if (!cardBounds.isEmpty())
   {
     auto card = cardBounds.toFloat();
-    g.setColour(juce::Colour(0xFF151515u));
+    g.setColour(theme::grey(0xFF151515u));
     g.fillRoundedRectangle(card, 8.0f);
 
     g.setColour(APP_COLOR_BORDER.withAlpha(0.55f));

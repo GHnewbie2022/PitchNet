@@ -18,13 +18,13 @@ SettingsOverlay::SettingsOverlay(SettingsManager *settingsManager,
   addAndMakeVisible(settingsComponent.get());
   naturalSize = {settingsComponent->getWidth(), settingsComponent->getHeight()};
 
-  closeButton.setColour(juce::TextButton::buttonColourId,
-                        APP_COLOR_SURFACE);
-  closeButton.setColour(juce::TextButton::textColourOffId,
-                        APP_COLOR_TEXT_PRIMARY);
-  closeButton.setColour(juce::TextButton::buttonOnColourId,
-                        APP_COLOR_SURFACE_RAISED);
-  closeButton.setColour(juce::TextButton::textColourOnId, juce::Colours::white);
+  theme::keep(closeButton, [](juce::Component &c)
+              {
+                c.setColour(juce::TextButton::buttonColourId, APP_COLOR_SURFACE);
+                c.setColour(juce::TextButton::textColourOffId, APP_COLOR_TEXT_PRIMARY);
+                c.setColour(juce::TextButton::buttonOnColourId, APP_COLOR_SURFACE_RAISED);
+                c.setColour(juce::TextButton::textColourOnId, theme::grey(0xFFFFFFFFu));
+              });
   closeButton.setLookAndFeel(&DarkLookAndFeel::getInstance());
   closeButton.setMouseCursor(juce::MouseCursor::PointingHandCursor);
   closeButton.onClick = [this]() { closeIfPossible(); };

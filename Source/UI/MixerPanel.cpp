@@ -24,11 +24,12 @@ constexpr float kCorner = 6.0f;
 constexpr float kBorder = 1.5f;
 constexpr float kIdleBorderAlpha = 0.3f; // as the plug-in's track list draws a track that is not the active one
 
-const juce::Colour selectedFill{0xFF353535u};
-const juce::Colour titleColour{0xFFE6E6E6u};
-const juce::Colour dimColour{0xFF7C7C7Cu};
-const juce::Colour dashColour{0x66E6E6E6u};
-const juce::Colour dropColour{0xFFFFFFFFu};
+// In the scheme in force (Theme.h): the default's greys, as drawn there.
+juce::Colour selectedFill() { return theme::grey(0xFF353535u); }
+juce::Colour titleColour() { return theme::grey(0xFFE6E6E6u); }
+juce::Colour dimColour() { return theme::grey(0xFF7C7C7Cu); }
+juce::Colour dashColour() { return theme::grey(0x66E6E6E6u); }
+juce::Colour dropColour() { return theme::grey(0xFFFFFFFFu); }
 
 // Low saturation, 16 (the user, 2026-11-28). The first, white, is the
 // accompaniment's; next to each other, hues apart (given in this order).
@@ -65,14 +66,15 @@ public:
     void paintButton(juce::Graphics& g, bool highlighted, bool down) override
     {
         const bool on = getToggleState();
-        auto fill = on ? lit : juce::Colour(0xFF30302Eu);
+        // Lit: its colour as a track's is drawn (M's orange, S's yellow, ♪ the track's).
+        auto fill = on ? theme::track(lit) : theme::grey(0xFF30302Eu);
         if (down)
             fill = fill.brighter(0.12f);
         else if (highlighted)
             fill = fill.brighter(0.06f);
         g.setColour(fill.withMultipliedAlpha(isEnabled() ? 1.0f : 0.45f));
         g.fillRoundedRectangle(getLocalBounds().toFloat(), 4.0f);
-        g.setColour((on ? juce::Colour(0xFF1B1B1Bu) : titleColour).withMultipliedAlpha(isEnabled() ? 1.0f : 0.45f));
+        g.setColour((on ? theme::inkOn(fill, 0xFF1B1B1Bu) : titleColour()).withMultipliedAlpha(isEnabled() ? 1.0f : 0.45f));
         g.setFont(AppFont::getBoldFont(12.5f));
         g.drawText(mark, getLocalBounds(), juce::Justification::centred, false);
     }
@@ -133,7 +135,7 @@ public:
     void paint(juce::Graphics& g) override
     {
         const auto box = getLocalBounds().toFloat().withSizeKeepingCentre(16.0f, 16.0f);
-        const auto ink = (isMouseOver() ? titleColour : APP_COLOR_TEXT_MUTED).withAlpha(isMouseOver() ? 1.0f : 0.85f);
+        const auto ink = (isMouseOver() ? titleColour() : APP_COLOR_TEXT_MUTED).withAlpha(isMouseOver() ? 1.0f : 0.85f);
         g.setColour(ink);
         if (vocal)
         {
@@ -175,7 +177,7 @@ public:
     void paint(juce::Graphics& g) override
     {
         const auto area = getLocalBounds().toFloat().reduced(1.0f, 3.0f);
-        g.setColour((isMouseOver() ? titleColour : APP_COLOR_TEXT_MUTED).withAlpha(isMouseOver() ? 1.0f : 0.8f));
+        g.setColour((isMouseOver() ? titleColour() : APP_COLOR_TEXT_MUTED).withAlpha(isMouseOver() ? 1.0f : 0.8f));
         // Five bars of a waveform, the middle tallest.
         const float heights[] = {0.35f, 0.7f, 1.0f, 0.6f, 0.3f};
         const float step = area.getWidth() / 5.0f;
@@ -211,7 +213,7 @@ public:
     {
         const bool over = isMouseOver();
         const float x = over ? 4.0f : 5.0f, width = over ? 5.0f : 3.0f;
-        g.setColour(colour.withAlpha(alpha));
+        g.setColour(theme::track(colour).withAlpha(alpha));
         g.fillRoundedRectangle(x, 9.0f, width, static_cast<float>(getHeight()) - 18.0f, width * 0.5f);
     }
 
@@ -275,11 +277,11 @@ void MixerPanel::ColourGrid::paint(juce::Graphics& g)
     for (int colour = 1; colour <= kColourCount; ++colour)
     {
         const auto box = swatchBounds(colour).toFloat();
-        g.setColour(colourFor(colour));
+        g.setColour(theme::track(colourFor(colour)));
         g.fillRoundedRectangle(box.reduced(colour == hovered ? 0.0f : 2.0f), 5.0f);
         if (colour == current)
         {
-            g.setColour(juce::Colours::white);
+            g.setColour(theme::palette().inkMax);
             g.drawRoundedRectangle(box.expanded(3.0f), 7.0f, 2.0f);
         }
     }
@@ -365,10 +367,15 @@ public:
                 owner.onShowNotesChanged(row.id, row.showNotes);
         };
         editor.setFont(AppFont::getFont(15.0f));
-        editor.setColour(juce::TextEditor::backgroundColourId, juce::Colour(0xFF1E1E1Eu));
-        editor.setColour(juce::TextEditor::textColourId, titleColour);
-        editor.setColour(juce::TextEditor::outlineColourId, juce::Colours::transparentBlack);
-        editor.setColour(juce::TextEditor::focusedOutlineColourId, juce::Colour(0x80E6E6E6u));
+        // The name and the level typed: their wells, in the scheme in force.
+        for (auto* field : {&editor, &levelEditor})
+            theme::keep(*field, [](juce::Component& c)
+                        {
+                            c.setColour(juce::TextEditor::backgroundColourId, theme::grey(0xFF1E1E1Eu));
+                            c.setColour(juce::TextEditor::textColourId, titleColour());
+                            c.setColour(juce::TextEditor::outlineColourId, juce::Colours::transparentBlack);
+                            c.setColour(juce::TextEditor::focusedOutlineColourId, theme::grey(0x80E6E6E6u));
+                        });
         editor.setIndents(3, 2);
         editor.onReturnKey = [this] { endRename(true); };
         editor.onEscapeKey = [this] { endRename(false); };
@@ -376,10 +383,6 @@ public:
         // The level typed (the user, 2026-11-28): its number pressed.
         levelEditor.setFont(AppFont::getFont(13.5f));
         levelEditor.setJustification(juce::Justification::centredRight);
-        levelEditor.setColour(juce::TextEditor::backgroundColourId, juce::Colour(0xFF1E1E1Eu));
-        levelEditor.setColour(juce::TextEditor::textColourId, titleColour);
-        levelEditor.setColour(juce::TextEditor::outlineColourId, juce::Colours::transparentBlack);
-        levelEditor.setColour(juce::TextEditor::focusedOutlineColourId, juce::Colour(0x80E6E6E6u));
         levelEditor.setIndents(3, 1);
         levelEditor.onReturnKey = [this] { endLevelEdit(true); };
         levelEditor.onEscapeKey = [this] { endLevelEdit(false); };
@@ -483,7 +486,7 @@ public:
 
     void paint(juce::Graphics& g) override
     {
-        const auto colour = colourFor(row.colour);
+        const auto colour = theme::track(colourFor(row.colour)); // as drawn in the scheme
         const auto area = getLocalBounds().toFloat().reduced(kBorder * 0.5f);
         const bool dropHere = owner.dropTarget == row.id;
 
@@ -492,13 +495,13 @@ public:
             // An empty track: where a file goes.
             if (selected)
             {
-                g.setColour(selectedFill);
+                g.setColour(selectedFill());
                 g.fillRoundedRectangle(area, kCorner);
             }
-            dashedRound(g, area, dropHere ? dropColour : selected ? colour : dashColour);
+            dashedRound(g, area, dropHere ? dropColour() : selected ? colour : dashColour());
             auto text = getLocalBounds().withTrimmedLeft(kInsetX + kKindMarkWidth + kKindMarkGap).withTrimmedRight(kPadRight);
             g.setFont(AppFont::getFont(15.0f));
-            g.setColour(titleColour);
+            g.setColour(titleColour());
             g.drawText(shownName(row, place), text.removeFromTop(kLineOneY + kLineOneHeight).withTrimmedTop(kLineOneY),
                        juce::Justification::centredLeft, true);
             g.setFont(AppFont::getFont(13.0f));
@@ -512,10 +515,10 @@ public:
 
         if (selected)
         {
-            g.setColour(selectedFill);
+            g.setColour(selectedFill());
             g.fillRoundedRectangle(area, kCorner);
         }
-        g.setColour(dropHere ? dropColour : selected ? colour : colour.withAlpha(kIdleBorderAlpha));
+        g.setColour(dropHere ? dropColour() : selected ? colour : colour.withAlpha(kIdleBorderAlpha));
         g.drawRoundedRectangle(area, kCorner, dropHere ? 2.0f : kBorder);
 
         // The name, dimmed when the track is not heard; then its tags.
@@ -523,7 +526,7 @@ public:
         if (!renaming)
         {
             g.setFont(AppFont::getFont(15.0f));
-            g.setColour(row.heard && playable ? titleColour : dimColour);
+            g.setColour(row.heard && playable ? titleColour() : dimColour());
             g.drawText(shownName(row, place), nameArea(), juce::Justification::centredLeft, true);
         }
         int tagX = nameArea().getRight();
@@ -536,7 +539,7 @@ public:
             {
                 g.setColour(colour.withAlpha(0.85f));
                 g.fillRoundedRectangle(box.reduced(0.5f), 4.0f);
-                g.setColour(juce::Colour(0xFF101418u));
+                g.setColour(theme::inkOn(colour, 0xFF101418u));
             }
             else
             {
@@ -733,9 +736,9 @@ public:
     {
         const bool dropHere = owner.dropTarget == target;
         dashedRound(g, getLocalBounds().toFloat().reduced(kBorder * 0.5f),
-                    dropHere ? dropColour : highlighted ? titleColour.withAlpha(0.7f) : dashColour);
+                    dropHere ? dropColour() : highlighted ? titleColour().withAlpha(0.7f) : dashColour());
         g.setFont(AppFont::getFont(15.0f));
-        g.setColour(dropHere || highlighted ? titleColour : APP_COLOR_TEXT_MUTED);
+        g.setColour(dropHere || highlighted ? titleColour() : APP_COLOR_TEXT_MUTED);
         g.drawFittedText(juce::String::fromUTF8("\xef\xbc\x8b ") + TR(label),
                          getLocalBounds().reduced(kInsetX / 2, 0), juce::Justification::centred, 1, 0.7f);
     }

@@ -3,11 +3,13 @@
 
 #include "JuceHeader.h"
 #include "UI/MainComponent.h"
+#include "UI/Main/SettingsManager.h"
 #include "UI/StyledComponents.h"
 #include "Utils/AppLogger.h"
 #include "Utils/Constants.h"
 #include "Utils/Localization.h"
 #include "Utils/PlatformUtils.h"
+#include "Utils/UI/Theme.h"
 #include "Utils/UI/WindowSizing.h"
 #include "Utils/UI/TimecodeFont.h"
 
@@ -22,7 +24,7 @@ void configureWindowsTitleBarColour(HWND hwnd) {
   if (hwnd == nullptr)
     return;
 
-  constexpr DWORD useImmersiveDarkMode = 1;
+  const DWORD useImmersiveDarkMode = theme::palette().light ? 0 : 1;
   DwmSetWindowAttribute(hwnd, 20 /*DWMWA_USE_IMMERSIVE_DARK_MODE*/,
                         &useImmersiveDarkMode, sizeof(useImmersiveDarkMode));
 
@@ -31,13 +33,15 @@ void configureWindowsTitleBarColour(HWND hwnd) {
                         &windowCornerPreferenceRound,
                         sizeof(windowCornerPreferenceRound));
 
-  const COLORREF titleBarColour = RGB(0x23, 0x23, 0x23);
+  const auto bar = theme::palette().titleBar; // the default's #232323
+  const COLORREF titleBarColour = RGB(bar.getRed(), bar.getGreen(), bar.getBlue());
   DwmSetWindowAttribute(hwnd, 35 /*DWMWA_CAPTION_COLOR*/, &titleBarColour,
                         sizeof(titleBarColour));
   DwmSetWindowAttribute(hwnd, 34 /*DWMWA_BORDER_COLOR*/, &titleBarColour,
                         sizeof(titleBarColour));
 
-  const COLORREF titleTextColour = RGB(0xEC, 0xEF, 0xF5);
+  const auto text = theme::hue(0xFFECEFF5u);
+  const COLORREF titleTextColour = RGB(text.getRed(), text.getGreen(), text.getBlue());
   DwmSetWindowAttribute(hwnd, 36 /*DWMWA_TEXT_COLOR*/, &titleTextColour,
                         sizeof(titleTextColour));
 }
@@ -85,7 +89,7 @@ public:
     const auto titleFont = AppFont::getBoldFont(34.0f);
     const auto subtitleFont = AppFont::getFont(15.0f);
 
-    g.setColour(juce::Colours::white);
+    g.setColour(theme::palette().inkMax);
     g.setFont(titleFont);
     g.drawText("PitchNet", getLocalBounds().reduced(24, 20),
                juce::Justification::centredTop);
@@ -162,6 +166,8 @@ public:
     TimecodeFont::initialize();
     LOG("Loading localization...");
     Localization::loadFromSettings();
+    // The colour scheme the user chose (config.json), before anything is drawn.
+    theme::setCurrent(theme::schemeFromKey(SettingsManager::readColourScheme()));
     LOG("Localization loaded, showing splash...");
 #if JUCE_STANDALONE_APPLICATION
     splashWindow = std::make_unique<SplashWindow>();
@@ -230,7 +236,7 @@ public:
     }
   }
 
-  class MainWindow : public juce::DocumentWindow {
+  class MainWindow : public juce::DocumentWindow, private theme::Listener {
   public:
     MainWindow(juce::String name)
         : DocumentWindow(name, juce::Colour(APP_COLOR_BACKGROUND),
@@ -328,14 +334,39 @@ public:
   private:
     MainComponent *mainComponent = nullptr;
 
+    // A change of scheme: the window's own ground and the title bar.
+    void colourSchemeChanged() override {
+      setBackgroundColour(APP_COLOR_BACKGROUND);
+#if JUCE_WINDOWS
+      if (auto *peer = getPeer())
+        configureWindowsTitleBarColour(reinterpret_cast<HWND>(peer->getNativeHandle()));
+#elif JUCE_MAC
+      if (auto *peer = getPeer())
+        showTitleBarLook(peer->getNativeHandle());
+#endif
+    }
+
 #if JUCE_MAC
     void configureMacTitleBar() {
       setName({});
 
       if (auto *peer = getPeer()) {
-        PlatformUtils::setDarkAppearance(peer->getNativeHandle());
+        showTitleBarLook(peer->getNativeHandle());
         PlatformUtils::configureStandaloneTitleBar(peer->getNativeHandle());
       }
+    }
+
+    static void showTitleBarLook(void *nativeHandle) {
+      const auto &p = theme::palette();
+      const auto rgb = [](juce::Colour c) {
+        return std::array<double, 3>{c.getRed() / 255.0, c.getGreen() / 255.0,
+                                     c.getBlue() / 255.0};
+      };
+      // The title as it was in the default (white at 86 %), else the scheme's.
+      const auto title = theme::isDefault()
+                             ? std::array<double, 3>{0.86, 0.86, 0.86}
+                             : rgb(theme::grey(0xFFDBDBDBu));
+      PlatformUtils::setTitleBarLook(nativeHandle, p.light, rgb(p.titleBar), title);
     }
 #endif
 

@@ -91,6 +91,8 @@ private:
   juce::Image staticCache;
   ViewState cachedViewState;
   bool cacheDirty = true;
+  // The scheme the picture was drawn in (theme::generation()).
+  juce::uint32 cachedColours = 0;
   bool drawBackground = true;
   bool showSegmentsDebug = false;
   DragMode dragMode = DragMode::None;

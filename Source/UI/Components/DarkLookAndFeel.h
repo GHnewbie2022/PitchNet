@@ -10,7 +10,8 @@
  * Provides modern, rounded, shadow-rich rendering for popup menus,
  * tick boxes, progress bars, and all standard JUCE widgets.
  */
-class DarkLookAndFeel : public juce::LookAndFeel_V4
+class DarkLookAndFeel : public juce::LookAndFeel_V4,
+                        protected theme::Listener
 {
 public:
     DarkLookAndFeel();
@@ -130,4 +131,11 @@ public:
         return instance;
     }
 
+protected:
+    /** Its colours, in the scheme in force. A look that sets colours of its
+     *  own over these overrides this, calling it first. */
+    void colourSchemeChanged() override { applyDarkColours(); }
+
+private:
+    void applyDarkColours();
 };

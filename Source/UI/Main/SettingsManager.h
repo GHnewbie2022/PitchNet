@@ -121,10 +121,27 @@ public:
    *  and save all of it; the other may have chosen its size since), else
    *  `mine`. */
   static int sizeToSave(bool chosenHere, int mine, const juce::var &stored, const juce::Identifier &key);
+  /** The same for the colour scheme: the one chosen here, else the file's, else `mine`. */
+  static juce::String schemeToSave(bool chosenHere, const juce::String &mine, const juce::var &stored);
   /** The welcome screen's backdrop (WelcomeBackdrop.h: plain, indigo,
    *  fuji, harbor, lowtide; the user, 2026-12-05: plain by default). */
   juce::String getWelcomeBackdrop() const { return welcomeBackdrop; }
   void setWelcomeBackdrop(const juce::String &name) { welcomeBackdrop = name; }
+  /** The colour scheme (Theme.h's keys: default, aizome, ...; the user,
+   *  2026-12-05: one for the standalone and the plug-in alike). */
+  juce::String getColourScheme() const { return colourScheme; }
+  /** The user chose it here: saved from now on (else what the file holds is
+   *  kept, as the other may have chosen one since; see sizeToSave). */
+  void setColourScheme(const juce::String &key)
+  {
+    colourScheme = key;
+    colourSchemeChosenHere = true;
+  }
+  /** Chosen in another window of this process: what this one saves, if it chose one. */
+  void followColourScheme(const juce::String &key) { colourScheme = key; }
+  /** The scheme config.json holds now, before anything else is read (the
+   *  splash, the plug-in's editor). */
+  static juce::String readColourScheme();
   bool getShowBreathsAndSibilance() const { return showBreathsAndSibilance; }
   void setNoiseVisibility(bool show) { showBreathsAndSibilance = show; }
   bool getLiveAuditionEnabled() const { return liveAuditionEnabled; }
@@ -231,6 +248,8 @@ private:
   juce::String skippedUpdateVersion;
   double uiBrightnessPercent = 100.0;
   juce::String welcomeBackdrop{"plain"};
+  juce::String colourScheme{"default"};
+  bool colourSchemeChosenHere = false;
   int uiScalePercent = uiscale::kDefault;
   int pluginUiScalePercent = uiscale::kDefault;
   bool uiScaleChosenHere = false;

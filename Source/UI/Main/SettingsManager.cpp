@@ -21,6 +21,18 @@ juce::File SettingsManager::getConfigFile()
   return PlatformPaths::getConfigFile("config.json");
 }
 
+juce::String SettingsManager::readColourScheme()
+{
+  const auto file = getConfigFile();
+  if (!file.existsAsFile())
+    return "default";
+  const auto parsed = juce::JSON::parse(file.loadFileAsString());
+  if (auto *object = parsed.getDynamicObject())
+    if (object->hasProperty("colourScheme"))
+      return object->getProperty("colourScheme").toString();
+  return "default";
+}
+
 void SettingsManager::loadSettings()
 {
   auto configFile = getConfigFile();
@@ -274,6 +286,8 @@ void SettingsManager::loadConfig()
               static_cast<bool>(configObj->getProperty("liveAuditionEnabled"));
         if (configObj->hasProperty("welcomeBackdrop"))
           welcomeBackdrop = configObj->getProperty("welcomeBackdrop").toString();
+        if (configObj->hasProperty("colourScheme"))
+          colourScheme = configObj->getProperty("colourScheme").toString();
         if (configObj->hasProperty("noteColouring"))
           noteColouring = juce::jlimit(0, 2, static_cast<int>(configObj->getProperty("noteColouring")));
         if (configObj->hasProperty("tidyTrackNames"))
@@ -297,6 +311,16 @@ int SettingsManager::sizeToSave(bool chosenHere, int mine, const juce::var &stor
       if (object->hasProperty(key))
         return uiscale::snapped(static_cast<double>(object->getProperty(key)));
   return uiscale::snapped(mine);
+}
+
+juce::String SettingsManager::schemeToSave(bool chosenHere, const juce::String &mine,
+                                           const juce::var &stored)
+{
+  if (!chosenHere)
+    if (auto *object = stored.getDynamicObject())
+      if (object->hasProperty("colourScheme"))
+        return object->getProperty("colourScheme").toString();
+  return mine;
 }
 
 void SettingsManager::saveConfig()
@@ -362,6 +386,7 @@ void SettingsManager::saveConfig()
     config->setProperty("pluginUiScalePercent",
                         sizeToSave(pluginUiScaleChosenHere, pluginUiScalePercent, stored,
                                    "pluginUiScalePercent"));
+    config->setProperty("colourScheme", schemeToSave(colourSchemeChosenHere, colourScheme, stored));
   }
   config->setProperty("showBreathsAndSibilance", showBreathsAndSibilance);
   config->setProperty("liveAuditionEnabled", liveAuditionEnabled);

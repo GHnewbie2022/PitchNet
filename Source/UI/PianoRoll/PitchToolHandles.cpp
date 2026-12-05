@@ -1,5 +1,6 @@
 #include "PitchToolHandles.h"
 #include "../SynthEngineColours.h"
+#include "../../Utils/UI/Theme.h"
 #include "BinaryData.h"
 
 #include <algorithm>
@@ -157,9 +158,9 @@ void PitchToolHandles::draw(juce::Graphics& g) const {
     const auto bounds = handle.bounds;
     if (handle.type == HandleType::TiltLeft || handle.type == HandleType::TiltRight)
     {
-      g.setColour(hovered ? juce::Colour(0xFF8A8A8Au) : juce::Colour(0xFF2E2E2Du));
+      g.setColour(hovered ? theme::grey(0xFF8A8A8Au) : theme::grey(0xFF2E2E2Du));
       g.fillRect(bounds);
-      g.setColour(juce::Colour(0xFF9A9A9Au));
+      g.setColour(theme::grey(0xFF9A9A9Au));
       g.drawRect(bounds, 1.0f);
       continue;
     }
@@ -170,7 +171,7 @@ void PitchToolHandles::draw(juce::Graphics& g) const {
       const auto green = synthEngineColour::keptFry();
       g.setColour(hovered ? green.brighter(0.6f) : green);
       g.fillRect(bounds);
-      g.setColour(juce::Colour(0xFF1E3A0Au));
+      g.setColour(theme::hue(0xFF1E3A0Au));
       g.drawRect(bounds, 1.0f);
       continue;
     }
@@ -180,16 +181,16 @@ void PitchToolHandles::draw(juce::Graphics& g) const {
       const auto c = bounds.getCentre();
       const float r = bounds.getWidth() * 0.5f;
       diamond.addQuadrilateral(c.x, c.y - r, c.x + r, c.y, c.x, c.y + r, c.x - r, c.y);
-      g.setColour(hovered ? juce::Colour(0xFFCFCFCFu) : juce::Colour(0xFF9A9A9Au));
+      g.setColour(hovered ? theme::grey(0xFFCFCFCFu) : theme::grey(0xFF9A9A9Au));
       g.fillPath(diamond);
       continue;
     }
-    g.setColour(hovered ? juce::Colour(0xFF3B3B3Au)
-                        : juce::Colour(0xFF2E2E2Du));
+    g.setColour(hovered ? theme::grey(0xFF3B3B3Au)
+                        : theme::grey(0xFF2E2E2Du));
 
     g.fillRect(bounds);
 
-    const auto& icon = getIconForType(handle.type);
+    const auto icon = theme::picture(getIconForType(handle.type));
     if (icon.isValid())
     {
       const float iconWidth = icon.getWidth() * 0.5f;
@@ -295,18 +296,18 @@ juce::Colour PitchToolHandles::getColorForType(HandleType type) const {
   switch (type) {
     case HandleType::TiltLeft:
     case HandleType::TiltRight:
-      return juce::Colours::orange;
+      return theme::hue(juce::Colours::orange);
       
     case HandleType::PitchDrift:
     case HandleType::FinePitch:
     case HandleType::Vibrato:
-      return juce::Colours::mediumpurple;
+      return theme::hue(juce::Colours::mediumpurple);
       
     case HandleType::SmoothLeft:
     case HandleType::SmoothRight:
-      return juce::Colours::cyan; // "Smooth" implies liquid/soft -> cyan/blue
+      return theme::hue(juce::Colours::cyan); // "Smooth" implies liquid/soft -> cyan/blue
       
     default:
-      return juce::Colours::white;
+      return theme::palette().inkMax;
   }
 }

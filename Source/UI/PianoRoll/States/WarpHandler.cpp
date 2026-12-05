@@ -12,17 +12,20 @@
 
 #include <algorithm>
 #include <cmath>
+#include <optional>
 
 namespace
 {
 constexpr float kAnchorHitPixels = 5.0f;
 constexpr float kDragThresholdPixels = 3.0f;
 
-// Literal values: a namespace-scope copy of APP_COLOR_SECONDARY would depend
-// on the other file's static initialisation order and could read it empty.
-const juce::Colour kAnchorColour = juce::Colour(0xFF44D1DBu);
-const juce::Colour kLongerTint = juce::Colour(0xFF44D1DBu);
-const juce::Colour kShorterTint = juce::Colour(0xFFE06AA8u);
+// The default's cyan and pink, in the scheme in force (Theme.h).
+juce::Colour anchorColour() { return theme::hue(0xFF44D1DBu); }
+juce::Colour longerTint() { return theme::hue(0xFF44D1DBu); }
+juce::Colour shorterTint() { return theme::hue(0xFFE06AA8u); }
+// The cursors' outline and body: black and white in the default.
+juce::Colour cursorEdge() { return theme::grey(0xFF000000u); }
+juce::Colour cursorBody() { return theme::grey(0xFFFFFFFFu); }
 
 double framesToSecondsD(double frame)
 {
@@ -48,7 +51,7 @@ juce::Image placeCursorImage()
   juce::Graphics g(image);
   auto outlined = [&](const juce::Path &path, juce::Colour fill)
   {
-    g.setColour(juce::Colours::black.withAlpha(0.85f));
+    g.setColour(cursorEdge().withAlpha(0.85f));
     g.strokePath(path, juce::PathStrokeType(4.0f));
     g.setColour(fill);
     g.strokePath(path, juce::PathStrokeType(2.0f));
@@ -57,13 +60,13 @@ juce::Image placeCursorImage()
   juce::Path line;
   line.startNewSubPath(16.0f, 4.0f);
   line.lineTo(16.0f, 28.0f);
-  outlined(line, juce::Colours::white);
+  outlined(line, cursorBody());
 
   juce::Path tab;
   tab.addTriangle(10.0f, 3.0f, 22.0f, 3.0f, 16.0f, 10.0f);
-  g.setColour(juce::Colours::black.withAlpha(0.85f));
+  g.setColour(cursorEdge().withAlpha(0.85f));
   g.strokePath(tab, juce::PathStrokeType(2.0f));
-  g.setColour(kAnchorColour);
+  g.setColour(anchorColour());
   g.fillPath(tab);
 
   juce::Path plus;
@@ -71,7 +74,7 @@ juce::Image placeCursorImage()
   plus.lineTo(25.0f, 28.0f);
   plus.startNewSubPath(20.0f, 23.0f);
   plus.lineTo(30.0f, 23.0f);
-  outlined(plus, juce::Colours::white);
+  outlined(plus, cursorBody());
   return image;
 }
 
@@ -96,28 +99,39 @@ juce::Image eraserCursorImage()
   const juce::Point<float> a{3.5f, 21.5f}, b{10.5f, 28.5f}, c{28.5f, 10.5f},
       d{21.5f, 3.5f}, e{9.8f, 15.2f}, f{16.8f, 22.2f};
   const auto whole = quad(a, b, c, d);
-  g.setColour(juce::Colours::black.withAlpha(0.9f));
+  g.setColour(cursorEdge().withAlpha(0.9f));
   g.strokePath(whole, juce::PathStrokeType(3.0f));
-  g.setColour(juce::Colour(0xFFF2F2F2u));
+  g.setColour(theme::grey(0xFFF2F2F2u));
   g.fillPath(quad(a, b, f, e));
-  g.setColour(juce::Colour(0xFFE5484Du));
+  g.setColour(theme::hue(0xFFE5484Du));
   g.fillPath(quad(e, f, c, d));
-  g.setColour(juce::Colours::black.withAlpha(0.6f));
+  g.setColour(cursorEdge().withAlpha(0.6f));
   g.drawLine({e, f}, 1.5f);
   return image;
 }
 
+// Each drawn once per scheme (theme::generation()).
 const juce::MouseCursor &placeCursor()
 {
-  static const juce::MouseCursor cursor(
-      juce::ScaledImage(placeCursorImage(), 2.0), {8, 8});
+  static juce::MouseCursor cursor;
+  static std::optional<juce::uint32> drawnIn;
+  if (drawnIn != theme::generation())
+  {
+    cursor = juce::MouseCursor(juce::ScaledImage(placeCursorImage(), 2.0), {8, 8});
+    drawnIn = theme::generation();
+  }
   return cursor;
 }
 
 const juce::MouseCursor &deleteCursor()
 {
-  static const juce::MouseCursor cursor(
-      juce::ScaledImage(eraserCursorImage(), 2.0), {3, 12});
+  static juce::MouseCursor cursor;
+  static std::optional<juce::uint32> drawnIn;
+  if (drawnIn != theme::generation())
+  {
+    cursor = juce::MouseCursor(juce::ScaledImage(eraserCursorImage(), 2.0), {3, 12});
+    drawnIn = theme::generation();
+  }
   return cursor;
 }
 } // namespace
@@ -489,10 +503,10 @@ void WarpHandler::openEditor(int segment)
   editor->setFont(AppFont::getFont(13.0f));
   editor->setJustification(juce::Justification::centred);
   editor->setColour(juce::TextEditor::backgroundColourId,
-                    juce::Colour(0xFF101010u));
+                    theme::grey(0xFF101010u));
   editor->setColour(juce::TextEditor::textColourId, APP_COLOR_TEXT_PRIMARY);
-  editor->setColour(juce::TextEditor::outlineColourId, kAnchorColour);
-  editor->setColour(juce::TextEditor::focusedOutlineColourId, kAnchorColour);
+  editor->setColour(juce::TextEditor::outlineColourId, anchorColour());
+  editor->setColour(juce::TextEditor::focusedOutlineColourId, anchorColour());
   editor->setText(formatRatio(warp::WarpMap::segmentRatio(left, right)), false);
   editor->setTooltip(TR("warp.input.tooltip"));
 
@@ -628,7 +642,7 @@ void WarpHandler::drawLayer(juce::Graphics &g,
     const float x1 = xAt(points[i + 1].destination);
     if (x1 < visible.getX() || x0 > visible.getRight())
       continue;
-    g.setColour((ratio > 1.0 ? kLongerTint : kShorterTint).withAlpha(0.07f));
+    g.setColour((ratio > 1.0 ? longerTint() : shorterTint()).withAlpha(0.07f));
     g.fillRect(x0, 0.0f, x1 - x0, canvasHeight);
   }
 
@@ -642,8 +656,8 @@ void WarpHandler::drawLayer(juce::Graphics &g,
     const bool hot = static_cast<int>(i) == hoveredAnchor ||
                      static_cast<int>(i) == activeAnchor;
     const auto colour = hot && deleteHover ? APP_COLOR_ALERT_ERROR
-                        : hot ? kAnchorColour.brighter(0.35f)
-                              : kAnchorColour.withAlpha(showStrip ? 0.85f : 0.45f);
+                        : hot ? anchorColour().brighter(0.35f)
+                              : anchorColour().withAlpha(showStrip ? 0.85f : 0.45f);
     g.setColour(colour);
     const float width = hot ? 2.0f : 1.0f;
     g.fillRect(x - width * 0.5f, 0.0f, width, canvasHeight);
@@ -660,9 +674,9 @@ void WarpHandler::drawLayer(juce::Graphics &g,
   // outside 0.5 .. 2.
   const juce::Rectangle<float> strip(visible.getX(), visible.getY(),
                                      visible.getWidth(), kStripHeight);
-  g.setColour(juce::Colour(0xE8161616u));
+  g.setColour(theme::grey(0xE8161616u));
   g.fillRect(strip);
-  g.setColour(juce::Colours::white.withAlpha(0.10f));
+  g.setColour(theme::light().withAlpha(0.10f));
   g.fillRect(strip.getX(), strip.getBottom() - 1.0f, strip.getWidth(), 1.0f);
   const auto font = AppFont::getFont(11.5f);
   g.setFont(font);
@@ -696,7 +710,7 @@ void WarpHandler::drawLayer(juce::Graphics &g,
     const float width = juce::GlyphArrangement::getStringWidth(font, text) + 10.0f;
     const juce::Rectangle<float> tag(xAt(frame) + 6.0f, stripBottom + 2.0f,
                                      width, 16.0f);
-    g.setColour(juce::Colour(0xE0101010u));
+    g.setColour(theme::grey(0xE0101010u));
     g.fillRoundedRectangle(tag, 3.0f);
     g.setColour(APP_COLOR_TEXT_PRIMARY);
     g.drawText(text, tag, juce::Justification::centred, false);
@@ -726,7 +740,7 @@ void WarpHandler::draw(juce::Graphics &g)
                      x);
     const juce::Rectangle<float> box(x, visible.getY() + kStripHeight + 22.0f,
                                      width, 20.0f);
-    g.setColour(juce::Colour(0xF0161616u));
+    g.setColour(theme::grey(0xF0161616u));
     g.fillRoundedRectangle(box, 4.0f);
     g.setColour(APP_COLOR_ALERT_ERROR);
     g.drawRoundedRectangle(box, 4.0f, 1.0f);

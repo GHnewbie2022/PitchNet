@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../JuceHeader.h"
+#include "../Utils/UI/Theme.h"
 #include "../Audio/IO/MidiReference.h"
 #include "../Models/Project.h"
 #include "../Utils/Constants.h"
@@ -50,7 +51,8 @@ class FrameMonitor;
 class PianoRollComponent : public juce::Component,
                            public juce::ScrollBar::Listener,
                            public juce::KeyListener,
-                           public juce::TooltipClient
+                           public juce::TooltipClient,
+                           private theme::Listener
 {
   friend class PianoRollInteractionContext;
 
@@ -623,9 +625,10 @@ private:
     int width = 0, height = 0;
     const void *previews = nullptr;
     bool showDeltaPitch = false, showBasePitch = false;
+    juce::uint32 colours = 0; // the colour scheme's generation (Theme.h)
     bool operator==(const InactiveLayerKey &o) const
     {
-      return displayOffset == o.displayOffset &&
+      return colours == o.colours && displayOffset == o.displayOffset &&
              pixelsPerSecond == o.pixelsPerSecond &&
              pixelsPerSemitone == o.pixelsPerSemitone &&
              blobHeightScale == o.blobHeightScale && width == o.width &&
@@ -748,6 +751,9 @@ private:
   Button resetButton;
   Button synthButton;
   Button lockButton;
+  // The lock's three states, drawn in the colour scheme (again when it changes).
+  void paintLockSheet();
+  void colourSchemeChanged() override;
   int lockButtonWidth = 28;
   int lockButtonHeight = 28;
   // The accompaniment's lane (PianoRollAccompanimentLane.cpp).

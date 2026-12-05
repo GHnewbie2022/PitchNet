@@ -68,6 +68,7 @@ constexpr int kPreferredPanelHeight =
 // "System default" sits above the real languages in the picker.
 constexpr int kLanguageMenuAutoId = 7601;
 constexpr int kLanguageMenuBaseId = 7602;
+constexpr int kColourSchemeMenuBaseId = 7701;
 constexpr int kRenderDeviceMenuBaseId = 7501;
 
 
@@ -175,15 +176,19 @@ juce::String getRenderDeviceLabel(const juce::String& deviceName)
     return deviceName;
 }
 
-class PitchPopupLookAndFeel final : public juce::LookAndFeel_V4
+class PitchPopupLookAndFeel final : public juce::LookAndFeel_V4,
+                                    private theme::Listener
 {
 public:
-    PitchPopupLookAndFeel()
+    PitchPopupLookAndFeel() { colourSchemeChanged(); }
+
+    // Its colours, in the scheme in force (again after a change).
+    void colourSchemeChanged() override
     {
         setColour(juce::PopupMenu::backgroundColourId, juce::Colours::transparentBlack);
         setColour(juce::PopupMenu::textColourId, APP_COLOR_TEXT_PRIMARY);
         setColour(juce::PopupMenu::highlightedBackgroundColourId,
-                  juce::Colour(0xFF171717u));
+                  theme::grey(0xFF171717u));
         setColour(juce::PopupMenu::highlightedTextColourId, APP_COLOR_TEXT_PRIMARY);
     }
 
@@ -195,9 +200,9 @@ public:
         juce::Path shape;
         shape.addRoundedRectangle(area, 9.0f);
 
-        g.setColour(juce::Colour(0xFF30302Eu));
+        g.setColour(theme::grey(0xFF30302Eu));
         g.fillPath(shape);
-        g.setColour(juce::Colour(0xFF3E3E3Eu));
+        g.setColour(theme::grey(0xFF3E3E3Eu));
         g.strokePath(shape, juce::PathStrokeType(1.0f));
     }
 
@@ -240,13 +245,13 @@ public:
         const auto area = getLocalBounds().toFloat();
         if (isItemHighlighted())
         {
-            g.setColour(juce::Colour(0xFF171717u));
+            g.setColour(theme::grey(0xFF171717u));
             g.fillRoundedRectangle(area.reduced(2.0f, 1.0f), 5.0f);
         }
 
         if (isSelected)
         {
-            g.setColour(juce::Colour(0xFFEFEFEFu));
+            g.setColour(theme::grey(0xFFEFEFEFu));
             g.fillEllipse(8.0f, area.getCentreY() - 3.5f, 7.0f, 7.0f);
         }
 
@@ -280,29 +285,22 @@ private:
 ParameterPanel::ParameterPanel()
 {
     addAndMakeVisible(pitchSectionLabel);
-    pitchSectionLabel.setColour(juce::Label::textColourId, juce::Colour(0xFF9B9B9Bu));
     pitchSectionLabel.setFont(AppFont::getBoldFont(16.0f));
     addAndMakeVisible(doubleClickSnapLabel);
     doubleClickSnapLabel.setFont(AppFont::getFont(14.0f));
     doubleClickSnapLabel.setBorderSize({1, 5, 1, 0});
-    doubleClickSnapLabel.setColour(juce::Label::textColourId, APP_COLOR_TEXT_PRIMARY);
     addAndMakeVisible(doubleClickSnapBox);
     doubleClickSnapBox.setEnabled(false);
     doubleClickSnapBox.onClick = [this] { showDoubleClickSnapModeMenu(); };
     addAndMakeVisible(timeSectionLabel);
-    timeSectionLabel.setColour(juce::Label::textColourId, juce::Colour(0xFF9B9B9Bu));
     timeSectionLabel.setFont(AppFont::getBoldFont(16.0f));
     // Shown with the inference device row, the only row its card has left.
     addChildComponent(synthesisSectionLabel);
-    synthesisSectionLabel.setColour(juce::Label::textColourId, juce::Colour(0xFF9B9B9Bu));
     synthesisSectionLabel.setFont(AppFont::getBoldFont(16.0f));
     addAndMakeVisible(uiSectionLabel);
-    uiSectionLabel.setColour(juce::Label::textColourId,
-                             juce::Colour(0xFF9B9B9Bu));
     uiSectionLabel.setFont(AppFont::getBoldFont(16.0f));
 
     addAndMakeVisible(midiReferenceSectionLabel);
-    midiReferenceSectionLabel.setColour(juce::Label::textColourId, juce::Colour(0xFF9B9B9Bu));
     midiReferenceSectionLabel.setFont(AppFont::getBoldFont(16.0f));
     addAndMakeVisible(midiReferenceFileButton);
     midiReferenceFileButton.onClick = [this]
@@ -338,7 +336,6 @@ ParameterPanel::ParameterPanel()
 
     // Language card: always present, directly below Rendering.
     addAndMakeVisible(languageSectionLabel);
-    languageSectionLabel.setColour(juce::Label::textColourId, juce::Colour(0xFF9B9B9Bu));
     languageSectionLabel.setFont(AppFont::getBoldFont(16.0f));
     addAndMakeVisible(languageSelectorButton);
     languageSelectorButton.addListener(this);
@@ -381,24 +378,15 @@ ParameterPanel::ParameterPanel()
     // engine is AI Resynthesis and there is more than one device to run it on
     // (see setRenderDeviceOptions).
     addChildComponent(renderDeviceLabel);
-    renderDeviceLabel.setColour(juce::Label::textColourId, juce::Colour(0xFFE6E6E6u));
     renderDeviceLabel.setFont(AppFont::getFont(15.0f));
     addChildComponent(renderDeviceButton);
     renderDeviceButton.addListener(this);
 
     for (auto* label : { &referenceLabel, &timelineBeatLabel,
                          &timelineTempoLabel, &timelineGridLabel, &brightnessLabel,
-                         &uiScaleLabel })
+                         &uiScaleLabel, &colourSchemeLabel })
     {
         addAndMakeVisible(label);
-        label->setColour(juce::Label::textColourId, APP_COLOR_TEXT_MUTED);
-    }
-
-    for (auto* label : { &referenceLabel, &timelineBeatLabel,
-                         &timelineTempoLabel, &timelineGridLabel, &brightnessLabel,
-                         &uiScaleLabel })
-    {
-        label->setColour(juce::Label::textColourId, juce::Colour(0xFFE6E6E6u));
         label->setFont(AppFont::getFont(16.0f));
     }
     referenceLabel.setFont(AppFont::getFont(15.0f));
@@ -419,16 +407,6 @@ ParameterPanel::ParameterPanel()
     referenceSlider.setTextValueSuffix(" Hz");
     referenceSlider.setHideSuffixWhileEditing(true);
     referenceSlider.setTextBoxStyle(juce::Slider::TextBoxLeft, false, 64, 22);
-    referenceSlider.setColour(juce::Slider::backgroundColourId,
-                              juce::Colour(0xFF30302Eu));
-    referenceSlider.setColour(juce::Slider::trackColourId,
-                              juce::Colour(0xFF30302Eu));
-    referenceSlider.setColour(juce::Slider::textBoxBackgroundColourId,
-                              juce::Colours::transparentBlack);
-    referenceSlider.setColour(juce::Slider::textBoxOutlineColourId,
-                              juce::Colours::transparentBlack);
-    referenceSlider.setColour(juce::Slider::textBoxTextColourId,
-                              juce::Colour(0xFFE6E6E6u));
     referenceSlider.onValueChange = [this]()
     {
         if (!isUpdating)
@@ -441,16 +419,6 @@ ParameterPanel::ParameterPanel()
     timelineTempoSlider.setValue(timelineTempoBpm, juce::dontSendNotification);
     timelineTempoSlider.setNumDecimalPlacesToDisplay(2);
     timelineTempoSlider.setTextBoxStyle(juce::Slider::TextBoxLeft, false, 54, 22);
-    timelineTempoSlider.setColour(juce::Slider::backgroundColourId,
-                                  juce::Colour(0xFF30302Eu));
-    timelineTempoSlider.setColour(juce::Slider::trackColourId,
-                                  juce::Colour(0xFF30302Eu));
-    timelineTempoSlider.setColour(juce::Slider::textBoxBackgroundColourId,
-                                  juce::Colours::transparentBlack);
-    timelineTempoSlider.setColour(juce::Slider::textBoxOutlineColourId,
-                                  juce::Colours::transparentBlack);
-    timelineTempoSlider.setColour(juce::Slider::textBoxTextColourId,
-                                  juce::Colour(0xFFE6E6E6u));
     timelineTempoSlider.onValueChange = [this]()
     {
         if (!isUpdating)
@@ -484,6 +452,9 @@ ParameterPanel::ParameterPanel()
         if (onUiScaleChanged)
             onUiScaleChanged(percent);
     };
+
+    addAndMakeVisible(colourSchemeButton);
+    colourSchemeButton.addListener(this);
 
     addAndMakeVisible(showBreathsAndSibilanceToggle);
     showBreathsAndSibilanceToggle.setClickingTogglesState(true);
@@ -522,11 +493,44 @@ ParameterPanel::ParameterPanel()
 
     // Every caption above is a translated string, applied in one place.
     refreshLocalisedText();
+    applyColours();
 }
 
 ParameterPanel::~ParameterPanel()
 {
     brightnessSlider.setLookAndFeel(nullptr);
+}
+
+void ParameterPanel::applyColours()
+{
+    for (auto* label : { &pitchSectionLabel, &timeSectionLabel, &synthesisSectionLabel,
+                         &uiSectionLabel, &midiReferenceSectionLabel, &languageSectionLabel })
+        label->setColour(juce::Label::textColourId, theme::grey(0xFF9B9B9Bu));
+    doubleClickSnapLabel.setColour(juce::Label::textColourId, APP_COLOR_TEXT_PRIMARY);
+    renderDeviceLabel.setColour(juce::Label::textColourId, theme::grey(0xFFE6E6E6u));
+    for (auto* label : { &referenceLabel, &timelineBeatLabel,
+                         &timelineTempoLabel, &timelineGridLabel, &brightnessLabel,
+                         &uiScaleLabel, &colourSchemeLabel })
+        label->setColour(juce::Label::textColourId, theme::grey(0xFFE6E6E6u));
+    for (auto* slider : std::initializer_list<juce::Slider*>{ &referenceSlider, &timelineTempoSlider })
+    {
+        slider->setColour(juce::Slider::backgroundColourId, theme::grey(0xFF30302Eu));
+        slider->setColour(juce::Slider::trackColourId, theme::grey(0xFF30302Eu));
+        slider->setColour(juce::Slider::textBoxBackgroundColourId, juce::Colours::transparentBlack);
+        slider->setColour(juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
+        slider->setColour(juce::Slider::textBoxTextColourId, theme::grey(0xFFE6E6E6u));
+    }
+    for (auto* button : std::initializer_list<juce::TextButton*>{ &dragSnapModeButton, &timelineBeatButton, &timelineGridButton })
+        setupTextButton(*button);
+}
+
+void ParameterPanel::colourSchemeChanged()
+{
+    // Chosen here or in another window of this process: the name shown follows.
+    if (shownScheme != theme::current())
+        setColourScheme(theme::current());
+    applyColours();
+    repaint();
 }
 
 void ParameterPanel::setupTextButton(juce::TextButton& button)
@@ -545,7 +549,7 @@ void ParameterPanel::paint(juce::Graphics& g)
     if (!pitchCardBounds.isEmpty())
     {
         auto pitchRect = pitchCardBounds.toFloat();
-        g.setColour(juce::Colour(0xFF171717u));
+        g.setColour(theme::grey(0xFF171717u));
         g.fillRoundedRectangle(pitchRect, radius);
         g.setColour(APP_COLOR_BORDER.withAlpha(0.4f));
         g.drawRoundedRectangle(pitchRect.reduced(0.5f), radius, 0.75f);
@@ -554,7 +558,7 @@ void ParameterPanel::paint(juce::Graphics& g)
     if (!timeCardBounds.isEmpty())
     {
         auto timeRect = timeCardBounds.toFloat();
-        g.setColour(juce::Colour(0xFF171717u));
+        g.setColour(theme::grey(0xFF171717u));
         g.fillRoundedRectangle(timeRect, radius);
         g.setColour(APP_COLOR_BORDER.withAlpha(0.4f));
         g.drawRoundedRectangle(timeRect.reduced(0.5f), radius, 0.75f);
@@ -563,7 +567,7 @@ void ParameterPanel::paint(juce::Graphics& g)
     if (!synthesisCardBounds.isEmpty())
     {
         auto synthesisRect = synthesisCardBounds.toFloat();
-        g.setColour(juce::Colour(0xFF171717u));
+        g.setColour(theme::grey(0xFF171717u));
         g.fillRoundedRectangle(synthesisRect, radius);
         g.setColour(APP_COLOR_BORDER.withAlpha(0.4f));
         g.drawRoundedRectangle(synthesisRect.reduced(0.5f), radius, 0.75f);
@@ -572,7 +576,7 @@ void ParameterPanel::paint(juce::Graphics& g)
     if (!languageCardBounds.isEmpty())
     {
         auto languageRect = languageCardBounds.toFloat();
-        g.setColour(juce::Colour(0xFF171717u));
+        g.setColour(theme::grey(0xFF171717u));
         g.fillRoundedRectangle(languageRect, radius);
         g.setColour(APP_COLOR_BORDER.withAlpha(0.4f));
         g.drawRoundedRectangle(languageRect.reduced(0.5f), radius, 0.75f);
@@ -581,7 +585,7 @@ void ParameterPanel::paint(juce::Graphics& g)
     if (!uiCardBounds.isEmpty())
     {
         auto uiRect = uiCardBounds.toFloat();
-        g.setColour(juce::Colour(0xFF171717u));
+        g.setColour(theme::grey(0xFF171717u));
         g.fillRoundedRectangle(uiRect, radius);
         g.setColour(APP_COLOR_BORDER.withAlpha(0.4f));
         g.drawRoundedRectangle(uiRect.reduced(0.5f), radius, 0.75f);
@@ -590,7 +594,7 @@ void ParameterPanel::paint(juce::Graphics& g)
     if (!midiReferenceCardBounds.isEmpty())
     {
         const auto rect = midiReferenceCardBounds.toFloat();
-        g.setColour(juce::Colour(0xFF171717u));
+        g.setColour(theme::grey(0xFF171717u));
         g.fillRoundedRectangle(rect, radius);
         g.setColour(APP_COLOR_BORDER.withAlpha(0.4f));
         g.drawRoundedRectangle(rect.reduced(0.5f), radius, 0.75f);
@@ -805,6 +809,19 @@ void ParameterPanel::resized()
             juce::jmin(scaleRow.getWidth(), 168)).reduced(0, 1));
     }
 
+    // The colour scheme (the user, 2026-12-05: here, with the brightness and the size).
+    {
+        bounds.removeFromTop(rowGap);
+        auto schemeRow = bounds.removeFromTop(kControlRowHeight);
+        constexpr int minSchemeButtonWidth = 132;
+        const int schemeLabelWidth = juce::GlyphArrangement::getStringWidthInt(
+            colourSchemeLabel.getFont(), colourSchemeLabel.getText()) + 12;
+        colourSchemeLabel.setBounds(schemeRow.removeFromLeft(
+            juce::jmin(schemeLabelWidth, juce::jmax(0, schemeRow.getWidth() - minSchemeButtonWidth))));
+        colourSchemeButton.setBounds(schemeRow.removeFromRight(
+            juce::jmin(schemeRow.getWidth(), 168)).reduced(0, 1));
+    }
+
     const int uiCardBottom = bounds.getY() + innerPadY;
     uiCardBounds = juce::Rectangle<int>(
         cardArea.getX(), uiCardStart, cardArea.getWidth(),
@@ -826,7 +843,7 @@ int ParameterPanel::getPreferredHeight() const
 {
     return kPreferredPanelHeight +
            (renderDeviceRowVisible ? kSynthesisCardHeight + kCardGap : 0) +
-           kRowGap + kControlRowHeight;
+           (kRowGap + kControlRowHeight) * 2; // the interface size and the colour scheme
 }
 
 void ParameterPanel::buttonClicked(juce::Button* button)
@@ -852,6 +869,11 @@ void ParameterPanel::buttonClicked(juce::Button* button)
     if (button == &languageSelectorButton)
     {
         showLanguageMenu();
+        return;
+    }
+    if (button == &colourSchemeButton)
+    {
+        showColourSchemeMenu();
         return;
     }
     if (button == &renderDeviceButton)
@@ -968,6 +990,8 @@ void ParameterPanel::refreshLocalisedText()
     brightnessLabel.setText(TR("param.brightness"), juce::dontSendNotification);
     brightnessSlider.setName(TR("param.brightness"));
     uiScaleLabel.setText(TR("param.ui_scale"), juce::dontSendNotification);
+    colourSchemeLabel.setText(TR("param.colour_scheme"), juce::dontSendNotification);
+    colourSchemeButton.setButtonText(TR(theme::nameKey(shownScheme)));
     showBreathsAndSibilanceToggle.setButtonText(TR("param.show_breaths_and_sibilance"));
     debugRecordingToggle.setButtonText(TR("param.debug_recording"));
     midiDragButton.setButtonText(TR("param.midi_drag"));
@@ -1200,6 +1224,43 @@ void ParameterPanel::setPluginMode(bool pluginMode)
 void ParameterPanel::setUiScale(int percent)
 {
     uiScaleChoice.setPercent(percent);
+}
+
+void ParameterPanel::setColourScheme(theme::Scheme scheme)
+{
+    shownScheme = scheme;
+    colourSchemeButton.setButtonText(TR(theme::nameKey(scheme)));
+}
+
+void ParameterPanel::showColourSchemeMenu()
+{
+    juce::PopupMenu menu;
+    menu.setLookAndFeel(&getPitchPopupLookAndFeel());
+    for (int i = 0; i < theme::kSchemeCount; ++i)
+    {
+        const auto scheme = theme::schemeAt(i);
+        const auto name = TR(theme::nameKey(scheme));
+        menu.addCustomItem(kColourSchemeMenuBaseId + i,
+                           std::make_unique<HoverMenuItemComponent>(name, scheme == shownScheme),
+                           nullptr, name);
+    }
+    menu.showMenuAsync(
+        juce::PopupMenu::Options()
+            .withTargetComponent(&colourSchemeButton)
+            .withParentComponent(this)
+            .withMinimumWidth(colourSchemeButton.getWidth()),
+        [safeThis = juce::Component::SafePointer<ParameterPanel>(this)](int result)
+        {
+            if (safeThis == nullptr || result < kColourSchemeMenuBaseId ||
+                result >= kColourSchemeMenuBaseId + theme::kSchemeCount)
+                return;
+            const auto scheme = theme::schemeAt(result - kColourSchemeMenuBaseId);
+            if (scheme == safeThis->shownScheme)
+                return;
+            safeThis->setColourScheme(scheme);
+            if (safeThis->onColourSchemeChosen)
+                safeThis->onColourSchemeChosen(scheme);
+        });
 }
 
 void ParameterPanel::setUiBrightness(double brightnessPercent)

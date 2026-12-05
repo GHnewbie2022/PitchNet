@@ -1,5 +1,6 @@
 #include "DraggablePanel.h"
 #include "PanelContainer.h"
+#include "../../Utils/UI/Theme.h"
 
 DraggablePanel::DraggablePanel(const juce::String& id, const juce::String& panelTitle)
     : panelId(id), title(panelTitle)
@@ -31,7 +32,7 @@ void DraggablePanel::paint(juce::Graphics& g)
     g.reduceClipRegion(clipPath);
 
     // Side-panel background
-    g.setColour(juce::Colour(0xFF232323u));
+    g.setColour(theme::grey(0xFF232323u));
     g.fillRect(bounds);
 
     // Gutter behind the scrollbar, as the canvas paints behind its own: the

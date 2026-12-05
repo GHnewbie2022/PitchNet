@@ -37,7 +37,7 @@ public:
             g.fillRoundedRectangle(bounds, corner);
 
             // Soft inner highlight along top edge
-            g.setColour(juce::Colour(0x18FFFFFFu));
+            g.setColour(theme::light().withAlpha(static_cast<juce::uint8>(0x18)));
             g.fillRoundedRectangle(bounds.removeFromTop(bounds.getHeight() * 0.45f), corner);
         }
         else if (isMouseOver())
@@ -58,7 +58,8 @@ private:
 class ToolbarComponent : public juce::Component,
                          public juce::Button::Listener,
                          public juce::Slider::Listener,
-                         public juce::TooltipClient
+                         public juce::TooltipClient,
+                         private theme::Listener
 {
 public:
     ToolbarComponent();
@@ -192,6 +193,9 @@ public:
     // Note: Removed onRender - Melodyne-style: edits automatically trigger real-time processing
 
 private:
+    // The labels' and slider's colours, in the scheme in force (again after a change).
+    void applyColours();
+    void colourSchemeChanged() override;
     void updateTimeDisplay();
     juce::String formatTime(double seconds);
 

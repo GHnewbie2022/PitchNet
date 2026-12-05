@@ -9,6 +9,7 @@
 */
 
 #include "Buttons.h"
+#include "../Utils/UI/Theme.h"
 
 Button::Button(juce::Image img)
 :image(img), textX(0), textY(0)
@@ -21,7 +22,7 @@ Button::Button(juce::Image img)
 void Button::paintButton (juce::Graphics &g, bool shouldDrawButtonAsHighlighted, bool shouldDrawButtonAsDown)
 {
     if (image.isValid())
-        g.drawImage(image, (getWidth() - image.getWidth() / 2) / 2, (getHeight() - image.getHeight() / 3 / 2) / 2, image.getWidth() / 2, image.getHeight() / 3 / 2, 0, image.getHeight() * (shouldDrawButtonAsDown || !isEnabled() ? 2 : (shouldDrawButtonAsHighlighted ? 1 : 0)) / 3, image.getWidth(), image.getHeight() / 3);
+        g.drawImage(theme::picture(image), (getWidth() - image.getWidth() / 2) / 2, (getHeight() - image.getHeight() / 3 / 2) / 2, image.getWidth() / 2, image.getHeight() / 3 / 2, 0, image.getHeight() * (shouldDrawButtonAsDown || !isEnabled() ? 2 : (shouldDrawButtonAsHighlighted ? 1 : 0)) / 3, image.getWidth(), image.getHeight() / 3);
     else
     {
         auto baseColour = findColour(juce::TextButton::buttonColourId).withMultipliedSaturation (hasKeyboardFocus (true) ? 1.3f : 0.9f).withMultipliedAlpha (isEnabled() ? 1.0f : 0.5f);
@@ -31,7 +32,7 @@ void Button::paintButton (juce::Graphics &g, bool shouldDrawButtonAsHighlighted,
         g.fillRoundedRectangle(0, 0, getWidth(), getHeight(), getWidth() > 40 ? 13.f : 3.5f);
     }
     g.setFont(getLookAndFeel().getTextButtonFont(*this, getHeight()));
-    g.setColour(isEnabled() ? findColour(shouldDrawButtonAsHighlighted ? juce::TextButton::textColourOnId : juce::TextButton::textColourOffId) : juce::Colour(0xFF3E3E3E));
+    g.setColour(isEnabled() ? findColour(shouldDrawButtonAsHighlighted ? juce::TextButton::textColourOnId : juce::TextButton::textColourOffId) : theme::grey(0xFF3E3E3Eu));
     g.drawText(getButtonText(), getLocalBounds().withX(textX).withY(textY), juce::Justification::centred);
 }
 
@@ -82,14 +83,14 @@ void ToggleButton::paintButton (juce::Graphics &g, bool shouldDrawButtonAsHighli
     setAlpha(isEnabled() ? 1.f : 0.3f);
     if (image.isValid())
     {
-        g.drawImage(image, (getWidth() - (image.getWidth() + 1) / 2) / 2, (getHeight() - (image.getHeight() / 4 + 1) / 2) / 2, (image.getWidth() + 1) / 2, (image.getHeight() / 4  + 1) / 2, 0, ((shouldDrawButtonAsHighlighted ? 1 : 0) + (getToggleState() ? 2 : 0)) * image.getHeight() / 4 , image.getWidth(), image.getHeight() / 4);
+        g.drawImage(theme::picture(image), (getWidth() - (image.getWidth() + 1) / 2) / 2, (getHeight() - (image.getHeight() / 4 + 1) / 2) / 2, (image.getWidth() + 1) / 2, (image.getHeight() / 4  + 1) / 2, 0, ((shouldDrawButtonAsHighlighted ? 1 : 0) + (getToggleState() ? 2 : 0)) * image.getHeight() / 4 , image.getWidth(), image.getHeight() / 4);
     }
     else
     {
-        g.setColour(juce::Colour(shouldDrawButtonAsHighlighted ? 0xFF727272 : 0xFF565656));
+        g.setColour(theme::grey(shouldDrawButtonAsHighlighted ? 0xFF727272u : 0xFF565656u));
         g.fillRoundedRectangle(0, 0, getWidth(), getHeight(), getWidth() > 40 ? 13.f : 3.5f);
     }
     g.setFont(juce::Font("Montserrat", "Medium", 14.f).withPointHeight(14.f));
-    g.setColour(juce::Colour(getToggleState() ? 0xFFE6E6E6 : 0xFF9B9B9B));
+    g.setColour(theme::grey(getToggleState() ? 0xFFE6E6E6u : 0xFF9B9B9Bu));
     g.drawText(getButtonText(), getLocalBounds(), juce::Justification::centred);
 }

@@ -2,6 +2,7 @@
 
 #include "../../JuceHeader.h"
 #include "../../Utils/UI/UiScale.h"
+#include "../../Utils/UI/Theme.h"
 #include "AppFont.h"
 #include "Motion.h"
 
@@ -65,13 +66,13 @@ public:
     void paint(juce::Graphics& g) override
     {
         const auto frame = getLocalBounds().toFloat().reduced(0.5f);
-        g.setColour(glass ? juce::Colours::transparentBlack : juce::Colour(0xFF2A2A2Au));
+        g.setColour(glass ? juce::Colours::transparentBlack : theme::grey(0xFF2A2A2Au));
         g.fillRoundedRectangle(frame, 5.0f);
 
         // The highlight, where it is (sliding, or on the size in use).
         const auto highlight = highlightBounds();
         g.setColour(glass && solidSelection ? juce::Colours::white.withAlpha(0.80f)
-                    : glass ? juce::Colours::white.withAlpha(0.20f) : juce::Colour(0xFF5A5A5Au));
+                    : glass ? juce::Colours::white.withAlpha(0.20f) : theme::grey(0xFF5A5A5Au));
         g.fillRoundedRectangle(highlight, 4.0f);
 
         for (int i = 0; i < static_cast<int>(uiscale::kChoices.size()); ++i)
@@ -80,14 +81,16 @@ public:
             // Lit: the highlight over most of it.
             const auto over = highlight.getIntersection(segment.toFloat());
             const bool selected = over.getWidth() >= static_cast<float>(segment.getWidth()) * 0.5f;
-            g.setColour(juce::Colour(selected ? (glass && solidSelection ? 0xFF15171Cu : 0xFFFFFFFFu)
-                                              : (i == hovered ? 0xFFC8C8C8u : 0xFF9B9B9Bu)));
+            // Over the welcome screen's glass, as it was; on the panel, in the scheme.
+            const juce::uint32 ink = selected ? (glass && solidSelection ? 0xFF15171Cu : 0xFFFFFFFFu)
+                                              : (i == hovered ? 0xFFC8C8C8u : 0xFF9B9B9Bu);
+            g.setColour(glass ? juce::Colour(ink) : theme::grey(ink));
             g.setFont(AppFont::getFont(14.0f));
             g.drawText(juce::String(uiscale::kChoices[static_cast<size_t>(i)]) + "%", segment,
                        juce::Justification::centred, false);
         }
 
-        g.setColour(glass ? juce::Colours::transparentBlack : juce::Colour(0xFF515151u));
+        g.setColour(glass ? juce::Colours::transparentBlack : theme::grey(0xFF515151u));
         g.drawRoundedRectangle(frame, 5.0f, 1.0f);
     }
 

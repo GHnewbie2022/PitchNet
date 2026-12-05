@@ -141,6 +141,11 @@ target_link_libraries(UiScaleTests PRIVATE pitchnet_ui)
 target_compile_features(UiScaleTests PRIVATE cxx_std_17)
 add_test(NAME UiScaleTests COMMAND UiScaleTests)
 
+add_executable(ThemeTests ThemeTests.cpp)
+target_link_libraries(ThemeTests PRIVATE pitchnet_ui)
+target_compile_features(ThemeTests PRIVATE cxx_std_17)
+add_test(NAME ThemeTests COMMAND ThemeTests)
+
 add_executable(ExportTests ExportTests.cpp)
 target_link_libraries(ExportTests PRIVATE pitchnet_ui)
 target_compile_features(ExportTests PRIVATE cxx_std_17)

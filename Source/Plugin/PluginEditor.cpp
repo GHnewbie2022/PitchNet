@@ -3,6 +3,8 @@
 #include "../Models/Project.h"
 #include "../Utils/AppLogger.h"
 #include "../Utils/Constants.h"
+#include "../UI/Main/SettingsManager.h"
+#include "../Utils/UI/Theme.h"
 #include "../Undo/ContextUndoAction.h"
 #include "../Undo/PitchUndoManager.h"
 
@@ -231,6 +233,9 @@ PitchNetAudioProcessorEditor::PitchNetAudioProcessorEditor(
 {
   // Fonts must exist before MainComponent constructs labels that retain them.
   initializeUiResources();
+  // The colour scheme config.json holds now (another window may have chosen
+  // one since this process began), before anything is drawn.
+  theme::setCurrent(theme::schemeFromKey(SettingsManager::readColourScheme()));
   mainView = createMainView(false);
 
   // Enable keyboard focus for the editor and the main view. This is required so

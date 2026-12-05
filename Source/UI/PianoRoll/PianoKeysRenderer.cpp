@@ -48,16 +48,17 @@ void PianoKeysRenderer::draw(juce::Graphics &g,
     const auto toneState = pianoRollView::getScaleToneState(
         activeScaleMode, noteInOctave, activeScaleRootNote);
 
-    juce::Colour keyFill = juce::Colour(0xFF232323u);
+    const auto &colours = theme::palette();
+    juce::Colour keyFill = colours.keyWhite;
     if (showScaleOverlay)
       keyFill = toneState == pianoRollView::ScaleToneState::OutOfScale
-                    ? juce::Colour(0xFF151515u)
-                    : juce::Colour(0xFF1C1C1Bu);
+                    ? colours.keyOutOfScale
+                    : colours.keyInScale;
 
     g.setColour(keyFill);
     g.fillRect(0.0f, y, static_cast<float>(pianoKeysWidth),
                pixelsPerSemitone - 1);
-    g.setColour(juce::Colour(0xFF0D0B0Bu));
+    g.setColour(colours.gridLine);
     g.fillRect(0.0f, y + pixelsPerSemitone - 1.0f,
                static_cast<float>(pianoKeysWidth), 1.0f);
 
@@ -65,7 +66,7 @@ void PianoKeysRenderer::draw(juce::Graphics &g,
     juce::String noteName =
         juce::String(noteNames[noteInOctave]) + juce::String(octave);
 
-    juce::Colour textColour = juce::Colour(0xFF9A9A9Au);
+    juce::Colour textColour = theme::grey(0xFF9A9A9Au);
     if (showScaleOverlay)
     {
       if (toneState == pianoRollView::ScaleToneState::OutOfScale)

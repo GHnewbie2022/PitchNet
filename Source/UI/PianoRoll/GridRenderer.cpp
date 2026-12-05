@@ -84,8 +84,8 @@ void GridRenderer::draw(juce::Graphics &g, const Params &params)
   bool showScaleOverlay = false;
   for (const auto &run : keyRuns)
     showScaleOverlay = showScaleOverlay || overlayOn(run);
-  const auto whiteKeyRowColour = juce::Colour(0xFF1C1C1Bu);
-  const auto blackKeyRowColour = juce::Colour(0xFF151515u);
+  const auto whiteKeyRowColour = theme::palette().rowLight;
+  const auto blackKeyRowColour = theme::palette().rowDark;
 
   if (params.drawRowBackgrounds)
   {
@@ -159,7 +159,7 @@ void GridRenderer::draw(juce::Graphics &g, const Params &params)
   // Where the key changes: a line down the canvas, under the flag on the ruler.
   for (size_t i = 1; i < keyRuns.size(); ++i)
   {
-    g.setColour(juce::Colour(0xFF6FB6FFu).withAlpha(0.45f));
+    g.setColour(theme::hue(0xFF6FB6FFu).withAlpha(0.45f));
     g.drawVerticalLine(static_cast<int>(keyRuns[i].x0), visibleTopY, visibleBottomY);
   }
 

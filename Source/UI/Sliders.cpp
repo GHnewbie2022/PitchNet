@@ -1,4 +1,5 @@
 #include "Sliders.h"
+#include "../Utils/UI/Theme.h"
 #include <cmath>
 
 namespace
@@ -26,11 +27,11 @@ public:
                 const auto textColour =
                     editor->findColour(juce::TextEditor::textColourId);
                 editor->setColour(juce::TextEditor::highlightColourId,
-                                  juce::Colour(0xFF7A7D8Bu));
+                                  theme::grey(0xFF7A7D8Bu));
                 editor->setColour(juce::TextEditor::outlineColourId,
-                                  juce::Colour(0xFF3C3C3Cu));
+                                  theme::grey(0xFF3C3C3Cu));
                 editor->setColour(juce::TextEditor::focusedOutlineColourId,
-                                  juce::Colour(0xFF3C3C3Cu));
+                                  theme::grey(0xFF3C3C3Cu));
                 editor->setColour(juce::CaretComponent::caretColourId,
                                   textColour);
             }
@@ -71,10 +72,11 @@ SliderBox::SliderBox(juce::String helpText)
     setSliderSnapsToMousePosition(false);
     setMouseCursor(juce::MouseCursor::UpDownResizeCursor);
     setLookAndFeel(&getSliderBoxLookAndFeel());
-    setColour(juce::Slider::textBoxHighlightColourId,
-              juce::Colour(0xFF7A7D8Bu));
-    setColour(juce::Slider::textBoxOutlineColourId,
-              juce::Colour(0xFF3C3C3Cu));
+    theme::keep(*this, [](juce::Component& c)
+                {
+                    c.setColour(juce::Slider::textBoxHighlightColourId, theme::grey(0xFF7A7D8Bu));
+                    c.setColour(juce::Slider::textBoxOutlineColourId, theme::grey(0xFF3C3C3Cu));
+                });
 }
 
 SliderBox::~SliderBox()
@@ -129,8 +131,8 @@ void FloatingZoomSliderLookAndFeel::drawLinearSlider(
   // Under the pointer (or held), it lights up as the buttons beside it do:
   // a lighter track, a near-white knob and a soft glow round it.
   const bool lit = sliderLit(slider);
-  const auto trackColour = juce::Colour(lit ? kLitTrack : kTrack);
-  const auto thumbColour = juce::Colour(lit ? kLitThumb : kThumb);
+  const auto trackColour = theme::grey(lit ? kLitTrack : kTrack);
+  const auto thumbColour = theme::grey(lit ? kLitThumb : kThumb);
   const auto drawThumb = [&](float cx, float cy)
   {
     if (lit)

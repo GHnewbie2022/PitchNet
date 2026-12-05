@@ -44,13 +44,13 @@ public:
     {
         if (over || down)
         {
-            g.setColour(juce::Colour(0xFF171717u));
+            g.setColour(theme::grey(0xFF171717u));
             g.fillRoundedRectangle(getLocalBounds().toFloat().reduced(4, 1), 5);
         }
         if (sprite.isValid())
         {
             const int frameHeight = sprite.getHeight() / 3;
-            g.drawImage(sprite, iconLeft, (getHeight() - iconHeight) / 2, iconWidth,
+            g.drawImage(theme::picture(sprite), iconLeft, (getHeight() - iconHeight) / 2, iconWidth,
                         iconHeight, 0, (down ? 2 : over ? 1 : 0) * frameHeight,
                         sprite.getWidth(), frameHeight);
         }

@@ -15,7 +15,7 @@
 
 void PianoRollWorkspaceView::FloatingControlBackground::paint(juce::Graphics &g)
 {
-  g.setColour(juce::Colour(0xFF0D0B0B));
+  g.setColour(theme::grey(0xFF0D0B0Bu));
   g.fillRoundedRectangle(getLocalBounds().toFloat(), 5.0f);
 }
 
@@ -29,8 +29,8 @@ PianoRollWorkspaceView::PianoRollWorkspaceView(PianoRollComponent &piano)
 
   overviewCard.setPadding(0);
   overviewCard.setCornerRadius(0.0f);
-  overviewCard.setBackgroundColour(juce::Colour(0xFF191717u));
-  overviewCard.setBorderColour(juce::Colour(0xFF0D0B0Bu));
+  overviewCard.setBackgroundColour([] { return theme::grey(0xFF191717u); });
+  overviewCard.setBorderColour([] { return theme::grey(0xFF0D0B0Bu); });
   overviewCard.setContentComponent(&overviewPanel);
   overviewPanel.setDrawBackground(false);
 

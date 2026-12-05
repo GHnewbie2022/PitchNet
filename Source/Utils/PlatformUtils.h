@@ -6,8 +6,12 @@
 // Platform-specific window utilities
 namespace PlatformUtils
 {
-    // Set macOS window to dark appearance
-    void setDarkAppearance(void* nativeHandle);
+    // The macOS window's title bar in the colour scheme (Theme.h): the
+    // system's controls drawn dark or light, the bar's colour and its
+    // title's, red, green and blue from 0 to 1. Again after each change of
+    // scheme.
+    void setTitleBarLook(void* nativeHandle, bool light, std::array<double, 3> bar,
+                         std::array<double, 3> title);
 
     // Configure the standalone macOS title bar chrome; the title bar
     // double-clicked fills the screen's usable area (macOS).

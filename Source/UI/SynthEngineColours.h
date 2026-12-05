@@ -2,6 +2,7 @@
 
 #include "../JuceHeader.h"
 #include "../Models/Note.h"
+#include "../Utils/UI/Theme.h"
 
 /**
  * Spec Q12: the colour that stands for a note's synthesis choice, on the
@@ -17,7 +18,7 @@ inline bool has(Note::SynthEngine engine) { return engine == Note::SynthEngine::
 inline juce::Colour of(Note::SynthEngine engine)
 {
   juce::ignoreUnused(engine);
-  return juce::Colour(0xffffd60a); // yellow
+  return theme::hue(0xffffd60au); // yellow
 }
 
 /**
@@ -27,5 +28,5 @@ inline juce::Colour of(Note::SynthEngine engine)
  * to red by how far the note is off pitch, breath is hatched light blue,
  * sibilance orange, R3 outlined yellow - nothing else on the roll is green.
  */
-inline juce::Colour keptFry() { return juce::Colour(0xff7ed321); }
+inline juce::Colour keptFry() { return theme::hue(0xff7ed321u); }
 } // namespace synthEngineColour

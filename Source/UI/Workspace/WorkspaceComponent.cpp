@@ -6,7 +6,7 @@ WorkspaceComponent::WorkspaceComponent()
 
     mainCard.setPadding(0);
     mainCard.setCornerRadius(0.0f);
-    mainCard.setBorderColour(APP_COLOR_BORDER_SUBTLE.withAlpha(0.35f));
+    mainCard.setBorderColour([] { return APP_COLOR_BORDER_SUBTLE.withAlpha(0.35f); });
     addAndMakeVisible(mainCard);
     addAndMakeVisible(panelContainer);
     addChildComponent(leftPanelContainer);

@@ -80,8 +80,8 @@ std::shared_ptr<juce::TooltipWindow> getEditorTooltipWindow()
 
 constexpr float updateSubtitleFontSize = 14.0f;
 constexpr float aboutNoticesFontSize = 12.0f;
-const juce::Colour updateLogScrollbarTrack(0xFF0D0B0Bu);
-const juce::Colour updateLogScrollbarThumb(0xFF565656u);
+juce::Colour updateLogScrollbarTrack() { return theme::grey(0xFF0D0B0Bu); }
+juce::Colour updateLogScrollbarThumb() { return theme::grey(0xFF565656u); }
 
 struct UpdateInfo
 {
@@ -172,10 +172,10 @@ std::optional<UpdateInfo> fetchLatestUpdateInfo(juce::WebInputStream &request)
 void styleUpdateButton(juce::TextButton &button)
 {
   button.setLookAndFeel(&DarkLookAndFeel::getInstance());
-  button.setColour(juce::TextButton::buttonColourId, juce::Colour(0xFF5B5B5Bu));
-  button.setColour(juce::TextButton::buttonOnColourId, juce::Colour(0xFF3E3E3Eu));
-  button.setColour(juce::TextButton::textColourOffId, juce::Colour(0xFFEFEFEFu));
-  button.setColour(juce::TextButton::textColourOnId, juce::Colour(0xFFEFEFEFu));
+  button.setColour(juce::TextButton::buttonColourId, theme::grey(0xFF5B5B5Bu));
+  button.setColour(juce::TextButton::buttonOnColourId, theme::grey(0xFF3E3E3Eu));
+  button.setColour(juce::TextButton::textColourOffId, theme::grey(0xFFEFEFEFu));
+  button.setColour(juce::TextButton::textColourOnId, theme::grey(0xFFEFEFEFu));
   button.setMouseCursor(juce::MouseCursor::PointingHandCursor);
 }
 
@@ -213,11 +213,11 @@ public:
 
   void paint(juce::Graphics &g) override
   {
-    g.fillAll(juce::Colours::black.withAlpha(0.40f));
+    g.fillAll(theme::dark().withAlpha(0.40f));
     const auto card = cardBounds();
-    g.setColour(juce::Colour(0xFF333333u));
+    g.setColour(theme::grey(0xFF333333u));
     g.fillRoundedRectangle(card.toFloat(), 7.0f);
-    g.setColour(juce::Colour(0xFFEFEFEFu));
+    g.setColour(theme::grey(0xFFEFEFEFu));
     g.setFont(AppFont::getFont(18.0f));
     g.drawFittedText(TR("dialog.unsaved_message"), card.getX() + padding,
                      card.getY() + padding, card.getWidth() - padding * 2,
@@ -273,9 +273,9 @@ void styleUpdateLogScrollBars(juce::Component &component)
   if (auto *scrollBar = dynamic_cast<juce::ScrollBar *>(&component))
   {
     scrollBar->setLookAndFeel(&DarkLookAndFeel::getInstance());
-    scrollBar->setColour(juce::ScrollBar::backgroundColourId, updateLogScrollbarTrack);
-    scrollBar->setColour(juce::ScrollBar::trackColourId, updateLogScrollbarTrack);
-    scrollBar->setColour(juce::ScrollBar::thumbColourId, updateLogScrollbarThumb);
+    scrollBar->setColour(juce::ScrollBar::backgroundColourId, updateLogScrollbarTrack());
+    scrollBar->setColour(juce::ScrollBar::trackColourId, updateLogScrollbarTrack());
+    scrollBar->setColour(juce::ScrollBar::thumbColourId, updateLogScrollbarThumb());
   }
 
   for (int i = 0; i < component.getNumChildComponents(); ++i)
@@ -304,7 +304,7 @@ public:
     releaseNotesEditor.setText(releaseNotes, juce::dontSendNotification);
     releaseNotesEditor.applyFontToAllText(AppFont::getFont(updateSubtitleFontSize));
     releaseNotesEditor.setColour(juce::TextEditor::backgroundColourId,
-                                 juce::Colour(0xFF191717u));
+                                 theme::grey(0xFF191717u));
     releaseNotesEditor.setColour(juce::TextEditor::textColourId,
                                  APP_COLOR_TEXT_PRIMARY);
     releaseNotesEditor.setColour(juce::TextEditor::outlineColourId,
@@ -314,11 +314,11 @@ public:
     releaseNotesEditor.setColour(juce::TextEditor::shadowColourId,
                                  juce::Colours::transparentBlack);
     releaseNotesEditor.setColour(juce::ScrollBar::backgroundColourId,
-                                 updateLogScrollbarTrack);
+                                 updateLogScrollbarTrack());
     releaseNotesEditor.setColour(juce::ScrollBar::trackColourId,
-                                 updateLogScrollbarTrack);
+                                 updateLogScrollbarTrack());
     releaseNotesEditor.setColour(juce::ScrollBar::thumbColourId,
-                                 updateLogScrollbarThumb);
+                                 updateLogScrollbarThumb());
     releaseNotesEditor.setLookAndFeel(&DarkLookAndFeel::getInstance());
     styleUpdateLogScrollBars(releaseNotesEditor);
     addAndMakeVisible(releaseNotesEditor);
@@ -368,10 +368,10 @@ public:
   void paint(juce::Graphics &g) override
   {
     auto bounds = getLocalBounds().toFloat();
-    g.setColour(juce::Colour(0xFF333333u));
+    g.setColour(theme::grey(0xFF333333u));
     g.fillRoundedRectangle(bounds, 7.0f);
 
-    g.setColour(juce::Colour(0xFFEFEFEFu));
+    g.setColour(theme::grey(0xFFEFEFEFu));
     g.setFont(AppFont::getFont(16.0f));
     g.drawText(TR("update.title"), 24, 24, getWidth() - 48, 24,
                juce::Justification::centred, false);
@@ -504,7 +504,7 @@ public:
         juce::dontSendNotification);
     noticesEditor.applyFontToAllText(AppFont::getFont(aboutNoticesFontSize));
     noticesEditor.setColour(juce::TextEditor::backgroundColourId,
-                            juce::Colour(0xFF191717u));
+                            theme::grey(0xFF191717u));
     noticesEditor.setColour(juce::TextEditor::textColourId,
                             APP_COLOR_TEXT_PRIMARY);
     noticesEditor.setColour(juce::TextEditor::outlineColourId,
@@ -551,7 +551,7 @@ public:
   void paint(juce::Graphics &g) override
   {
     auto bounds = getLocalBounds().toFloat();
-    g.setColour(juce::Colour(0xFF333333u));
+    g.setColour(theme::grey(0xFF333333u));
     g.fillRoundedRectangle(bounds, 7.0f);
   }
 
@@ -715,6 +715,8 @@ MainComponent::MainComponent(bool enableAudioDevice)
   // Initialize new modular components
   fileManager = std::make_unique<AudioFileManager>();
   settingsManager = std::make_unique<SettingsManager>();
+  // The colour scheme saved (the standalone has put it in force already).
+  theme::setCurrent(theme::schemeFromKey(settingsManager->getColourScheme()));
   // The user's grid, ruler and snapping (EditPreferences) as last saved;
   // saved again whenever they change (the user, 2026-12-03: global, not the
   // project's).
@@ -945,6 +947,7 @@ MainComponent::MainComponent(bool enableAudioDevice)
     applyUiScale(settingsManager->getUiScalePercent());
   else if (isPluginMode())
     parameterPanel.setUiScale(pluginuiscale::current());
+  parameterPanel.setColourScheme(theme::current());
   // Test switches: PITCHNET_FPS=1 shows the frame monitor from the start;
   // PITCHNET_FPS_SCRIPT=1 runs the frame rate test once a project with notes
   // is open (polled each second for 3 minutes, then 3 s for it to settle).
@@ -1051,6 +1054,7 @@ MainComponent::MainComponent(bool enableAudioDevice)
     applyUiBrightness(brightnessPercent);
   };
   parameterPanel.onUiScaleChanged = [this](int percent) { chooseUiScale(percent); };
+  parameterPanel.onColourSchemeChosen = [this](theme::Scheme scheme) { chooseColourScheme(scheme); };
   parameterPanel.onDebugRecordingChanged = [this](bool on)
   {
     auto *project = getProject();
@@ -1956,7 +1960,7 @@ void MainComponent::paintOverChildren(juce::Graphics &g)
   {
     const int viewLeft = workspace.getX() + workspace.getMainViewX();
     const int viewRight = workspace.getX() + workspace.getMainViewRight();
-    g.setColour(juce::Colour(0xFF3C3C3Cu));
+    g.setColour(theme::grey(0xFF3C3C3Cu));
     g.fillRect(viewLeft, y,
                juce::jmax(0, viewRight - scrollBarWidth - viewLeft), 1);
   }
@@ -2007,6 +2011,31 @@ void MainComponent::chooseUiScale(int percent)
         safeThis->veilTheSizeChange();
         safeThis->applyUiScale(percent);
       });
+}
+
+void MainComponent::chooseColourScheme(theme::Scheme scheme)
+{
+  settingsManager->setColourScheme(theme::keyOf(scheme));
+  settingsManager->saveConfig();
+  // After the menu's click has finished: the window as it looks now laid
+  // over the new colours and faded out, no hard cut (motion.md).
+  juce::MessageManager::callAsync(
+      [safeThis = juce::Component::SafePointer<MainComponent>(this), scheme]
+      {
+        if (safeThis == nullptr)
+          return;
+        safeThis->veilTheSizeChange();
+        theme::setCurrent(scheme);
+      });
+}
+
+void MainComponent::colourSchemeChanged()
+{
+  // Chosen in this window or another of this process (two plug-ins): what
+  // this one saves, if it ever chose one, is the scheme in force.
+  if (settingsManager != nullptr)
+    settingsManager->followColourScheme(theme::keyOf(theme::current()));
+  repaint();
 }
 
 void MainComponent::veilTheSizeChange()

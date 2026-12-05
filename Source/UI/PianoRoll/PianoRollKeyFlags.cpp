@@ -9,6 +9,7 @@
 #include "../../Undo/PitchUndoManager.h"
 #include "../../Utils/Localization.h"
 #include "../Components/AppFont.h"
+#include "../../Utils/UI/Theme.h"
 
 #include <array>
 
@@ -18,7 +19,7 @@ constexpr float kFlagWidth = 24.0f; // at least: "G#"; wider for a mode ("C Mixo
 constexpr float kFlagTextPad = 8.0f;
 constexpr float kFlagHeight = 12.0f;
 constexpr float kFlagTop = 1.0f;
-const juce::Colour kFlagColour{0xFF6FB6FFu};
+juce::Colour flagColour() { return theme::hue(0xFF6FB6FFu); }
 
 const char *keyName(int root)
 {
@@ -114,7 +115,7 @@ void PianoRollComponent::drawKeyFlags(juce::Graphics &g)
       continue;
     const bool dragged = keyFlagDragIndex >= 0 && flag.stretch == keyFlagDragIndex + 1;
     // The first stretch's key is the project's own: it does not move.
-    const auto colour = flag.stretch == 0 ? kFlagColour.withMultipliedBrightness(0.72f) : kFlagColour;
+    const auto colour = flag.stretch == 0 ? flagColour().withMultipliedBrightness(0.72f) : flagColour();
     if (flag.atOwnPlace && flag.stretch > 0)
     {
       g.setColour(colour);
@@ -122,7 +123,7 @@ void PianoRollComponent::drawKeyFlags(juce::Graphics &g)
     }
     g.setColour(dragged ? colour.brighter(0.25f) : colour);
     g.fillRoundedRectangle(flag.bounds, 2.5f);
-    g.setColour(juce::Colour(0xFF101418u));
+    g.setColour(theme::inkOn(colour, 0xFF101418u));
     // Its tonic and, but for major, its mode: "C", "C Mixo", "Am".
     g.drawText(keyflags::shortKeyName(flag.root, flag.mode), flag.bounds, juce::Justification::centred, false);
   }

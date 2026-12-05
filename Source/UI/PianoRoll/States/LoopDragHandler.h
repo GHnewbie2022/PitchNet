@@ -46,7 +46,9 @@ private:
   enum class StripHover { None, Handle, Inside, Outside };
   StripHover stripHover = StripHover::None;
   bool loopDragFromAnywhere = false; // Cmd-Opt: a new range, or both locators at a click
-  juce::MouseCursor pencilCursor;
+  // Drawn again when the colour scheme changes (theme::generation()).
+  mutable juce::MouseCursor pencilCursor;
+  mutable juce::uint32 pencilColours = 0;
   // The locators set, the cycle left as it was; the window told.
   void setLocators(double startSeconds, double endSeconds);
   static constexpr float loopHandleHitPadding = 6.0f;

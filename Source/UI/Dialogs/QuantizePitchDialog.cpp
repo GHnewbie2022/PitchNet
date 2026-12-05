@@ -79,7 +79,7 @@ public:
 
   void paint(juce::Graphics &g) override
   {
-    g.setColour(juce::Colour(0xFF181818));
+    g.setColour(theme::grey(0xFF181818u));
     g.fillRoundedRectangle(getLocalBounds().toFloat(), 10.0f);
     g.setColour(APP_COLOR_BORDER.withAlpha(0.55f));
     g.drawRoundedRectangle(getLocalBounds().toFloat().reduced(0.5f), 10.0f, 1.0f);
@@ -109,9 +109,9 @@ private:
   {
     button.setButtonText(text);
     button.setLookAndFeel(&DarkLookAndFeel::getInstance());
-    button.setColour(juce::TextButton::buttonColourId, juce::Colour(0xFF5B5B5B));
-    button.setColour(juce::TextButton::buttonOnColourId, juce::Colour(0xFF3E3E3E));
-    button.setColour(juce::TextButton::textColourOffId, juce::Colour(0xFFEFEFEF));
+    button.setColour(juce::TextButton::buttonColourId, theme::grey(0xFF5B5B5Bu));
+    button.setColour(juce::TextButton::buttonOnColourId, theme::grey(0xFF3E3E3Eu));
+    button.setColour(juce::TextButton::textColourOffId, theme::grey(0xFFEFEFEFu));
     button.setMouseCursor(juce::MouseCursor::PointingHandCursor);
   }
 

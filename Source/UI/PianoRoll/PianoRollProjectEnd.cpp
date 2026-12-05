@@ -4,12 +4,13 @@
 // and draws it where that leaves it.
 
 #include "../PianoRollComponent.h"
+#include "../../Utils/UI/Theme.h"
 
 #include <cmath>
 
 namespace
 {
-const juce::Colour kEndColour{0xFFFF9F43u};
+juce::Colour endColour() { return theme::hue(0xFFFF9F43u); }
 constexpr float kGrab = 6.0f; // pixels either side of the mark that take hold of it
 } // namespace
 
@@ -37,14 +38,14 @@ void PianoRollComponent::drawProjectEnd(juce::Graphics &g)
     return;
   juce::Graphics::ScopedSaveState state(g);
   g.reduceClipRegion(pianoKeysWidth, 0, getWidth() - pianoKeysWidth, getHeight());
-  g.setColour(kEndColour.withAlpha(projectEndDragging ? 1.0f : 0.85f));
+  g.setColour(endColour().withAlpha(projectEndDragging ? 1.0f : 0.85f));
   g.fillRect(x - 0.5f, 0.0f, 1.0f, static_cast<float>(timelineHeight));
   // A tab pointing left: the project lies before it.
   juce::Path tab;
   tab.addTriangle(x, static_cast<float>(timelineHeight) - 1.0f, x, 1.0f, x - 7.0f, 1.0f);
   g.fillPath(tab);
   // Past the end, the canvas dims.
-  g.setColour(juce::Colours::black.withAlpha(0.18f));
+  g.setColour(theme::dark().withAlpha(0.18f));
   g.fillRect(x, static_cast<float>(timelineHeight), static_cast<float>(getWidth()) - x,
              static_cast<float>(getHeight() - timelineHeight));
 }

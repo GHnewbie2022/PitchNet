@@ -28,10 +28,10 @@ public:
     void paintButton(juce::Graphics& g, bool over, bool down) override
     {
         const auto bounds = getLocalBounds().toFloat().reduced(1.0f);
-        g.setColour(down ? wizardui::kRaised.darker(0.15f)
-                         : over ? wizardui::kRaised.brighter(0.1f) : wizardui::kRaised);
+        g.setColour(down ? wizardui::kRaised().darker(0.15f)
+                         : over ? wizardui::kRaised().brighter(0.1f) : wizardui::kRaised());
         g.fillRoundedRectangle(bounds, 6.0f);
-        g.setColour(wizardui::kText);
+        g.setColour(wizardui::kText());
         const auto icon = bounds.withSizeKeepingCentre(11.0f, 12.0f);
         if (playing)
         {
@@ -77,7 +77,7 @@ public:
     void paint(juce::Graphics& g) override
     {
         const auto b = bar();
-        g.setColour(wizardui::kInset);
+        g.setColour(wizardui::kInset());
         g.fillRoundedRectangle(b, 4.0f);
         if (model == nullptr || duration() <= 0.0)
             return;
@@ -89,9 +89,9 @@ public:
         {
             const float x0 = xOf(stretches[i].startSeconds), x1 = xOf(stretches[i].endSeconds);
             // Every other stretch a shade lighter, its key in the middle.
-            g.setColour(juce::Colour(i % 2 == 0 ? 0xFF2F3A47u : 0xFF3B4757u));
+            g.setColour(theme::grey(i % 2 == 0 ? 0xFF2F3A47u : 0xFF3B4757u));
             g.fillRoundedRectangle(juce::Rectangle<float>(x0, b.getY(), x1 - x0, b.getHeight()).reduced(1.0f), 3.0f);
-            g.setColour(wizardui::kText);
+            g.setColour(wizardui::kText());
             // By its tonic and, but for major, its mode: "C", "C Mixo", "Am".
             // Too narrow a stretch has it squeezed, or none: cut short, "A#"
             // read "A", another key (the user, 2026-11-30).
@@ -101,7 +101,7 @@ public:
                 g.drawFittedText(name, box.toNearestInt(), juce::Justification::centred, 1, kMinLabelSqueeze);
             if (i > 0)
             {
-                g.setColour(wizardui::kChosen);
+                g.setColour(wizardui::kChosen());
                 g.fillRect(x0 - 0.75f, 12.0f, 1.5f, static_cast<float>(getHeight()) - 12.0f);
                 g.setColour(APP_COLOR_TEXT_MUTED);
                 // Two changes close together: the later's time moved along,
@@ -114,7 +114,7 @@ public:
                 lastTimeRight = left + width;
             }
         }
-        g.setColour(juce::Colours::white);
+        g.setColour(theme::palette().inkMax);
         const float px = xOf(juce::jlimit(0.0, duration(), playhead));
         g.fillRect(px - 0.75f, b.getY() - 2.0f, 1.5f, b.getHeight() + 4.0f);
     }
@@ -216,7 +216,7 @@ public:
     {
         auto area = getLocalBounds();
         auto top = area.removeFromTop(kBigKeyHeight + 4).removeFromLeft(kLabelWidth - 8);
-        g.setColour(wizardui::kText);
+        g.setColour(wizardui::kText());
         g.setFont(AppFont::getFont(14.0f));
         g.drawText(name, top.removeFromTop(top.getHeight() / 2 + 2), juce::Justification::bottomLeft, true);
         g.setColour(APP_COLOR_TEXT_MUTED);
@@ -455,7 +455,7 @@ void KeyCheckPage::resized()
 void KeyCheckPage::paint(juce::Graphics& g)
 {
     auto area = getLocalBounds();
-    g.setColour(wizardui::kText);
+    g.setColour(wizardui::kText());
     g.setFont(AppFont::getBoldFont(17.0f));
     g.drawText(TR("wizard.key_title"), area.removeFromTop(kTitleHeight), juce::Justification::centredLeft, true);
     g.setColour(APP_COLOR_TEXT_MUTED);

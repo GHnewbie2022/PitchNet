@@ -1,5 +1,6 @@
 #include "NoteColourControl.h"
 #include "Components/PitchPopupMenu.h"
+#include "../Utils/UI/Theme.h"
 
 namespace
 {
@@ -75,7 +76,7 @@ void NoteColourControl::choose(int menuItemId)
 
 void NoteColourControl::paintButton(juce::Graphics& g, bool highlighted, bool down)
 {
-    auto colour = juce::Colour(0xFF30302Eu);
+    auto colour = theme::grey(0xFF30302Eu);
     if (down)
         colour = colour.brighter(0.10f);
     else if (highlighted)
@@ -86,9 +87,10 @@ void NoteColourControl::paintButton(juce::Graphics& g, bool highlighted, bool do
     // The swatch: blue to red (accuracy), the track's colour, blue and red halves (the key).
     auto area = getLocalBounds().reduced(kPad, 0);
     const auto swatch = area.removeFromLeft(kSwatch).withSizeKeepingCentre(kSwatch, kSwatch).toFloat();
-    const juce::Colour blue(0xFF1983E0u), red(0xFFF95D5Du);
+    // The notes' own in-tune and far-off colours, and the track's as drawn.
+    const juce::Colour blue = theme::palette().noteCentre[0], red = theme::palette().noteCentre[3];
     if (mode == 1)
-        g.setColour(trackColour);
+        g.setColour(theme::track(trackColour));
     else if (mode == 2)
         g.setGradientFill(juce::ColourGradient(blue, swatch.getCentreX(), swatch.getY(), red, swatch.getCentreX(),
                                                swatch.getBottom(), false));
@@ -110,7 +112,7 @@ void NoteColourControl::paintButton(juce::Graphics& g, bool highlighted, bool do
 
     area.removeFromLeft(kGap);
     const auto chevron = area.removeFromRight(kChevron).toFloat();
-    g.setColour(juce::Colour(0xFFE6E6E6u).withMultipliedAlpha(isEnabled() ? 1.0f : 0.5f));
+    g.setColour(theme::grey(0xFFE6E6E6u).withMultipliedAlpha(isEnabled() ? 1.0f : 0.5f));
     g.setFont(AppFont::getFont(13.0f));
     if (!compact)
         g.drawFittedText(getButtonText(), area, juce::Justification::centredLeft, 1);

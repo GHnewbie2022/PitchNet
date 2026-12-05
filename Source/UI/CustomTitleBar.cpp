@@ -6,27 +6,27 @@
 // Window button colors
 namespace TitleBarColors {
 #if JUCE_MAC
-    const juce::Colour closeNormal = APP_COLOR_TITLEBAR_CLOSE_MAC;
-    const juce::Colour closeHover = APP_COLOR_TITLEBAR_CLOSE_MAC;
-    const juce::Colour minimizeNormal = APP_COLOR_TITLEBAR_MINIMIZE_MAC;
-    const juce::Colour minimizeHover = APP_COLOR_TITLEBAR_MINIMIZE_MAC;
-    const juce::Colour maximizeNormal = APP_COLOR_TITLEBAR_MAXIMIZE_MAC;
-    const juce::Colour maximizeHover = APP_COLOR_TITLEBAR_MAXIMIZE_MAC;
+    inline juce::Colour closeNormal() { return APP_COLOR_TITLEBAR_CLOSE_MAC; }
+    inline juce::Colour closeHover() { return APP_COLOR_TITLEBAR_CLOSE_MAC; }
+    inline juce::Colour minimizeNormal() { return APP_COLOR_TITLEBAR_MINIMIZE_MAC; }
+    inline juce::Colour minimizeHover() { return APP_COLOR_TITLEBAR_MINIMIZE_MAC; }
+    inline juce::Colour maximizeNormal() { return APP_COLOR_TITLEBAR_MAXIMIZE_MAC; }
+    inline juce::Colour maximizeHover() { return APP_COLOR_TITLEBAR_MAXIMIZE_MAC; }
     constexpr int buttonSize = 12;
     constexpr int buttonSpacing = 8;
     constexpr int buttonMargin = 12;
 #else
-    const juce::Colour closeNormal = APP_COLOR_SURFACE;
-    const juce::Colour closeHover = APP_COLOR_TITLEBAR_CLOSE_HOVER;
-    const juce::Colour minimizeNormal = APP_COLOR_SURFACE;
-    const juce::Colour minimizeHover = APP_COLOR_SURFACE_RAISED;
-    const juce::Colour maximizeNormal = APP_COLOR_SURFACE;
-    const juce::Colour maximizeHover = APP_COLOR_SURFACE_RAISED;
+    inline juce::Colour closeNormal() { return APP_COLOR_SURFACE; }
+    inline juce::Colour closeHover() { return APP_COLOR_TITLEBAR_CLOSE_HOVER; }
+    inline juce::Colour minimizeNormal() { return APP_COLOR_SURFACE; }
+    inline juce::Colour minimizeHover() { return APP_COLOR_SURFACE_RAISED; }
+    inline juce::Colour maximizeNormal() { return APP_COLOR_SURFACE; }
+    inline juce::Colour maximizeHover() { return APP_COLOR_SURFACE_RAISED; }
     constexpr int buttonWidth = 46;
     constexpr int buttonHeight = 32;
 #endif
-    const juce::Colour background = APP_COLOR_SURFACE_ALT;
-    const juce::Colour titleText = APP_COLOR_TEXT_PRIMARY;
+    inline juce::Colour background() { return APP_COLOR_SURFACE_ALT; }
+    inline juce::Colour titleText() { return APP_COLOR_TEXT_PRIMARY; }
 }
 
 // WindowButton implementation
@@ -44,9 +44,9 @@ void CustomTitleBar::WindowButton::paintButton(juce::Graphics& g, bool isMouseOv
     // macOS traffic light style
     juce::Colour baseColor;
     switch (buttonType) {
-        case Close: baseColor = TitleBarColors::closeNormal; break;
-        case Minimize: baseColor = TitleBarColors::minimizeNormal; break;
-        case Maximize: baseColor = TitleBarColors::maximizeNormal; break;
+        case Close: baseColor = TitleBarColors::closeNormal(); break;
+        case Minimize: baseColor = TitleBarColors::minimizeNormal(); break;
+        case Maximize: baseColor = TitleBarColors::maximizeNormal(); break;
     }
 
     if (isButtonDown)
@@ -57,7 +57,7 @@ void CustomTitleBar::WindowButton::paintButton(juce::Graphics& g, bool isMouseOv
 
     // Draw icon on hover
     if (isMouseOver) {
-        g.setColour(juce::Colours::black.withAlpha(0.6f));
+        g.setColour(theme::dark().withAlpha(0.6f));
         auto center = bounds.getCentre();
         float iconSize = bounds.getWidth() * 0.35f;
 
@@ -80,12 +80,12 @@ void CustomTitleBar::WindowButton::paintButton(juce::Graphics& g, bool isMouseOv
     juce::Colour bgColor;
     switch (buttonType) {
         case Close:
-            bgColor = isMouseOver ? TitleBarColors::closeHover
-                                  : TitleBarColors::closeNormal;
+            bgColor = isMouseOver ? TitleBarColors::closeHover()
+                                  : TitleBarColors::closeNormal();
             break;
         default:
-            bgColor = isMouseOver ? TitleBarColors::minimizeHover
-                                  : TitleBarColors::minimizeNormal;
+            bgColor = isMouseOver ? TitleBarColors::minimizeHover()
+                                  : TitleBarColors::minimizeNormal();
             break;
     }
 
@@ -141,9 +141,9 @@ CustomTitleBar::~CustomTitleBar() = default;
 
 void CustomTitleBar::paint(juce::Graphics& g)
 {
-    g.fillAll(TitleBarColors::background);
+    g.fillAll(TitleBarColors::background());
 
-    g.setColour(TitleBarColors::titleText);
+    g.setColour(TitleBarColors::titleText());
     g.setFont(14.0f);
 
 #if JUCE_MAC

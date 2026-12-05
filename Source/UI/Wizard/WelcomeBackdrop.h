@@ -2,6 +2,7 @@
 
 #include "../../JuceHeader.h"
 #include "../Components/Motion.h"
+#include "../../Utils/UI/Theme.h"
 
 #include <cmath>
 #include <functional>
@@ -321,7 +322,7 @@ inline void paintSwatch(juce::Graphics& g, juce::Rectangle<float> area, const Lo
 {
     if (look == nullptr)
     {
-        g.setColour(juce::Colour(0xFF232323u));
+        g.setColour(theme::grey(0xFF232323u)); // the plain card, in the scheme
         g.fillEllipse(area);
         return;
     }
@@ -603,17 +604,21 @@ public:
             setChosen(chosenName);
     }
 
+    // The rims: white on a backdrop's glass, as they were; on the plain
+    // card's pill, what stands out most there in the scheme.
+    static juce::Colour rimInk() { return chosen() != nullptr ? juce::Colours::white : theme::palette().inkMax; }
+
     void paint(juce::Graphics& g) override
     {
         for (int i = 0; i < choices().size(); ++i)
         {
             const auto area = swatchBounds(i);
             paintSwatch(g, area, lookOf(choices()[i]));
-            g.setColour(juce::Colours::white.withAlpha(i == hovered ? 0.6f : 0.28f));
+            g.setColour(rimInk().withAlpha(i == hovered ? 0.6f : 0.28f));
             g.drawEllipse(area.reduced(0.5f), 1.0f);
         }
         const auto ring = ringBounds();
-        g.setColour(juce::Colours::white.withAlpha(0.95f));
+        g.setColour(rimInk().withAlpha(0.95f));
         g.drawRoundedRectangle(ring, ring.getHeight() * 0.5f, 1.5f);
     }
     void mouseMove(const juce::MouseEvent& e) override { hover(indexAt(e.position)); }

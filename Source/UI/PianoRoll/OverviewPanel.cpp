@@ -7,7 +7,7 @@
 #include <limits>
 
 namespace {
-const juce::Colour thumbnailBackground(0xFF191717u);
+juce::Colour thumbnailBackground() { return theme::grey(0xFF191717u); }
 
 struct NoteGradientColours {
   juce::Colour centre;
@@ -37,14 +37,13 @@ juce::Colour interpolateLayeredColour(juce::Colour first,
 }
 
 NoteGradientColours getNoteGradientColours(float midi, int pitchReferenceHz) {
-  static const juce::Colour inTuneCentre(0xFF1983E0u);
-  static const juce::Colour inTuneSide(0xFF0021E2u);
-  static const juce::Colour firstLayerCentre(0xFFD66CFFu);
-  static const juce::Colour firstLayerSide(0xFF971CFFu);
-  static const juce::Colour secondLayerCentre(0xFFFF90EDu);
-  static const juce::Colour secondLayerSide(0xFFF624B7u);
-  static const juce::Colour outOfTuneCentre(0xFFF95D5Du);
-  static const juce::Colour outOfTuneSide(0xFFFF0000u);
+  // The piano roll's own four layers (NoteRenderer), in the scheme.
+  const auto &centre = theme::palette().noteCentre;
+  const auto &side = theme::palette().noteSide;
+  const juce::Colour inTuneCentre = centre[0], inTuneSide = side[0];
+  const juce::Colour firstLayerCentre = centre[1], firstLayerSide = side[1];
+  const juce::Colour secondLayerCentre = centre[2], secondLayerSide = side[2];
+  const juce::Colour outOfTuneCentre = centre[3], outOfTuneSide = side[3];
 
   const float amount = getPitchCenterAmount(midi, pitchReferenceHz);
 
@@ -72,7 +71,8 @@ void OverviewPanel::paint(juce::Graphics &g) {
   // Navigation only changes the overlay. Rebuild the static image when its
   // timeline mapping changes, including a duration change caused by zooming.
   const auto state = getViewState ? getViewState() : ViewState{};
-  if (state.totalTime != cachedViewState.totalTime ||
+  if (cachedColours != theme::generation() ||
+      state.totalTime != cachedViewState.totalTime ||
       state.trackMode != cachedViewState.trackMode ||
       state.viewStartSeconds != cachedViewState.viewStartSeconds ||
       state.displayOffset != cachedViewState.displayOffset ||
@@ -87,6 +87,7 @@ void OverviewPanel::paint(juce::Graphics &g) {
     juce::Graphics cacheGraphics(staticCache);
     paintStaticContent(cacheGraphics);
     cachedViewState = state;
+    cachedColours = theme::generation();
     cacheDirty = false;
   }
 
@@ -111,13 +112,13 @@ void OverviewPanel::paintStaticContent(juce::Graphics &g) {
   const float cornerRadius = 6.0f;
 
   if (drawBackground) {
-    g.setColour(thumbnailBackground);
+    g.setColour(thumbnailBackground());
     g.fillRoundedRectangle(content, cornerRadius);
 
     g.setColour(APP_COLOR_BORDER_SUBTLE.withAlpha(0.6f));
     g.drawRoundedRectangle(content, cornerRadius, 1.0f);
   } else {
-    g.setColour(thumbnailBackground);
+    g.setColour(thumbnailBackground());
     g.fillRoundedRectangle(content, cornerRadius);
   }
 
@@ -178,13 +179,13 @@ void OverviewPanel::paintStaticContent(juce::Graphics &g) {
       const float x1 = timeToOverviewX(hostToProject(region.startSeconds));
       const float x2 = timeToOverviewX(hostToProject(region.endSeconds));
       if (region.active) {
-        g.setColour(juce::Colours::white.withAlpha(0.06f));
+        g.setColour(theme::light().withAlpha(0.06f));
         g.fillRect(juce::Rectangle<float>(x1, content.getY(),
                                           std::max(1.0f, x2 - x1),
                                           content.getHeight()));
-        g.setColour(juce::Colours::white.withAlpha(0.25f));
+        g.setColour(theme::light().withAlpha(0.25f));
       } else {
-        g.setColour(juce::Colours::white.withAlpha(0.12f));
+        g.setColour(theme::light().withAlpha(0.12f));
       }
       g.fillRect(x1 - 0.5f, content.getY(), 1.0f, content.getHeight());
       g.fillRect(x2 - 0.5f, content.getY(), 1.0f, content.getHeight());
@@ -246,7 +247,7 @@ void OverviewPanel::paintStaticContent(juce::Graphics &g) {
       maxEnvelope = std::max(maxEnvelope, value);
   const float envelopeScale = maxEnvelope > 0.0f ? 1.0f / maxEnvelope : 1.0f;
 
-  g.setColour(juce::Colour(0xFF484546u));
+  g.setColour(theme::grey(0xFF484546u));
   for (const auto &waveform : waveforms) {
     const int count = static_cast<int>(waveform.envelope.size());
     juce::Path waveformPath;
@@ -405,7 +406,7 @@ void OverviewPanel::paintStaticContent(juce::Graphics &g) {
 void OverviewPanel::paintViewport(juce::Graphics &g) {
   auto viewport = computeViewport();
   if (viewport.valid) {
-    const juce::Colour selectionBoxColour(0xFFEFEFEFu);
+    const juce::Colour selectionBoxColour = theme::grey(0xFFEFEFEFu);
 
     g.setColour(selectionBoxColour.withAlpha(0.16f));
     g.fillRoundedRectangle(viewport.rect, 4.0f);
@@ -447,7 +448,7 @@ void OverviewPanel::paintPlayhead(juce::Graphics &g) {
         static_cast<float>((state.cursorTime / timelineDuration) *
                            content.getWidth());
 
-    g.setColour(juce::Colour(0xFFC8C7C7u));
+    g.setColour(theme::grey(0xFFC8C7C7u));
     g.fillRect(playheadX - 0.5f, content.getY(), 1.0f, content.getHeight());
   }
 }

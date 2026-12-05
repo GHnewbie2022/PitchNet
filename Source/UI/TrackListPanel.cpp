@@ -11,8 +11,8 @@ constexpr float borderThickness = 1.5f;
 constexpr int textInsetX = 15;
 constexpr float inactiveBorderAlpha = 0.3f;
 
-const juce::Colour activeFill{0xFF353535u};
-const juce::Colour inactiveText{0xFF9A9A9Au};
+juce::Colour activeFill() { return theme::grey(0xFF353535u); }
+juce::Colour inactiveText() { return theme::grey(0xFF9A9A9Au); }
 } // namespace
 
 TrackListPanel::TrackListPanel()
@@ -248,20 +248,20 @@ void TrackListPanel::paint(juce::Graphics& g)
     for (const auto& track : tracks)
     {
         const bool isActive = track.key == activeKey;
-        const auto colour = colourFor(track);
+        const auto colour = theme::track(colourFor(track)); // as drawn in the scheme
         const auto row = juce::Rectangle<int>(0, y, getWidth(), rowHeight);
         const auto rowF = row.toFloat().reduced(borderThickness * 0.5f);
 
         if (isActive)
         {
-            g.setColour(activeFill);
+            g.setColour(activeFill());
             g.fillRoundedRectangle(rowF, rowCorner);
         }
 
         g.setColour(isActive ? colour : colour.withAlpha(inactiveBorderAlpha));
         g.drawRoundedRectangle(rowF, rowCorner, borderThickness);
 
-        g.setColour(isActive ? colour : inactiveText);
+        g.setColour(isActive ? colour : inactiveText());
         // Leave room for the pin button on the right.
         g.drawText(track.name,
                    row.withTrimmedLeft(textInsetX)

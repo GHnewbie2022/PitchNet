@@ -695,7 +695,7 @@ void WizardOverlay::paint(juce::Graphics& g)
     auto area = card.reduced(kPad);
     const auto title = [&](const juce::String& text)
     {
-        g.setColour(wizardui::kText);
+        g.setColour(wizardui::kText());
         g.setFont(AppFont::getBoldFont(17.0f));
         g.drawText(text, area.removeFromTop(kTitleHeight), juce::Justification::centredLeft, true);
     };
@@ -713,7 +713,7 @@ void WizardOverlay::paint(juce::Graphics& g)
         const auto row = [&](juce::Rectangle<int> bounds, const juce::String& label, const juce::String& name,
                              const juce::String& empty, bool chooser, bool listed = false, int indent = 0)
         {
-            g.setColour(wizardui::kText);
+            g.setColour(wizardui::kText());
             g.setFont(AppFont::getFont(14.0f));
             g.drawFittedText(label, bounds.removeFromLeft(kRowLabelWidth).withTrimmedRight(8).withTrimmedLeft(indent),
                              juce::Justification::centredLeft, 1, 0.8f);
@@ -722,9 +722,9 @@ void WizardOverlay::paint(juce::Graphics& g)
             if (chooser)
                 bounds.removeFromRight(kChooseWidth + 10);
             const auto well = bounds.reduced(0, 4);
-            g.setColour(wizardui::kInset);
+            g.setColour(wizardui::kInset());
             g.fillRoundedRectangle(well.toFloat(), 6.0f);
-            g.setColour(name.isEmpty() ? APP_COLOR_TEXT_MUTED : wizardui::kText);
+            g.setColour(name.isEmpty() ? APP_COLOR_TEXT_MUTED : wizardui::kText());
             g.setFont(AppFont::getFont(13.0f));
             g.drawText(name.isEmpty() ? empty : name, well.reduced(10, 0), juce::Justification::centredLeft, true);
         };
@@ -735,17 +735,17 @@ void WizardOverlay::paint(juce::Graphics& g)
             const auto box = dropBoxBounds().toFloat().reduced(1.0f);
             if (dragOver)
             {
-                g.setColour(wizardui::kChosen.withAlpha(0.10f));
+                g.setColour(wizardui::kChosen().withAlpha(0.10f));
                 g.fillRoundedRectangle(box, wizardui::kCorner);
             }
             juce::Path edge, dashed;
             edge.addRoundedRectangle(box, wizardui::kCorner);
             const float dashes[] = {6.0f, 5.0f};
             juce::PathStrokeType(dragOver ? 2.0f : 1.4f).createDashedStroke(dashed, edge, dashes, 2);
-            g.setColour(dragOver ? wizardui::kChosen : wizardui::kOutline.brighter(0.25f));
+            g.setColour(dragOver ? wizardui::kChosen() : wizardui::kOutline().brighter(0.25f));
             g.fillPath(dashed);
             auto words = dropBoxBounds().reduced(12, 10);
-            g.setColour(dragOver ? wizardui::kChosen : wizardui::kText);
+            g.setColour(dragOver ? wizardui::kChosen() : wizardui::kText());
             if (emptyStart())
             {
                 g.setFont(AppFont::getFont(17.0f));
@@ -789,12 +789,12 @@ void WizardOverlay::paint(juce::Graphics& g)
                                       : TR("wizard.singer_n").replace("{n}", juce::String(singer + 1));
                 const auto font = AppFont::getBoldFont(14.0f);
                 g.setFont(font);
-                g.setColour(singer < 0 ? APP_COLOR_ALERT_WARNING : wizardui::kText);
+                g.setColour(singer < 0 ? APP_COLOR_ALERT_WARNING : wizardui::kText());
                 const auto text = bounds.withTrimmedTop(kNameLineY - 10).withHeight(20);
                 const int width = std::min(text.getWidth() - 20,
                                            static_cast<int>(std::ceil(juce::GlyphArrangement::getStringWidth(font, name))) + 2);
                 g.drawText(name, text.withWidth(width), juce::Justification::centredLeft, true);
-                g.setColour(wizardui::kOutline);
+                g.setColour(wizardui::kOutline());
                 g.fillRect(juce::Rectangle<int>(text.getX() + width + 10, bounds.getY() + kNameLineY,
                                                 std::max(0, text.getRight() - (text.getX() + width + 10)), 1));
                 continue;
@@ -820,7 +820,7 @@ void WizardOverlay::paint(juce::Graphics& g)
         }
         // A line between the voices and the accompaniment, spaced as a
         // singer's name line is (the user, 2026-11-28).
-        g.setColour(wizardui::kOutline);
+        g.setColour(wizardui::kOutline());
         g.fillRect(backingRow().withHeight(1).withY(backingRow().getY() - kBackingGap + kNameLineY));
         row(backingRow(), TR("wizard.backing"), model.backing.getFileName(),
             model.existingProject ? TR("wizard.no_backing") : TR("wizard.drop_here"), true,
@@ -837,7 +837,7 @@ void WizardOverlay::paint(juce::Graphics& g)
         {
             // The song's waveform: the accompaniment grey, the voices over
             // it; where it plays from; the time.
-            g.setColour(wizardui::kInset);
+            g.setColour(wizardui::kInset());
             g.fillRoundedRectangle(previewBar.toFloat(), 6.0f);
             const float mid = static_cast<float>(previewBar.getCentreY());
             const float half = previewBar.getHeight() * 0.5f - 3.0f;
@@ -850,14 +850,14 @@ void WizardOverlay::paint(juce::Graphics& g)
                     g.fillRect(juce::Rectangle<float>(static_cast<float>(previewBar.getX() + static_cast<int>(c)), mid - h, 1.0f, h * 2.0f));
                 }
             };
-            column(waveBand, wizardui::kOutline.brighter(0.35f));
-            column(waveVoices, wizardui::kChosen.withAlpha(0.85f));
+            column(waveBand, wizardui::kOutline().brighter(0.35f));
+            column(waveVoices, wizardui::kChosen().withAlpha(0.85f));
             const double length = previewLength();
             const double now = previewSeconds ? previewSeconds() : 0.0;
             if (length > 0.0)
             {
                 const int x = previewBar.getX() + juce::roundToInt(previewBar.getWidth() * juce::jlimit(0.0, 1.0, now / length));
-                g.setColour(wizardui::kText);
+                g.setColour(wizardui::kText());
                 g.fillRect(x, previewBar.getY(), 2, previewBar.getHeight());
             }
             const auto clock = [](double t)
@@ -872,7 +872,7 @@ void WizardOverlay::paint(juce::Graphics& g)
         break;
     }
     case wizard::Page::analysing:
-        g.setColour(wizardui::kText);
+        g.setColour(wizardui::kText());
         g.setFont(AppFont::getFont(15.0f));
         g.drawText(TR("wizard.analysing"), area, juce::Justification::centred, true);
         break;

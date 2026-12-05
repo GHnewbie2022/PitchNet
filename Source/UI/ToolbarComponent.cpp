@@ -153,14 +153,12 @@ ToolbarComponent::ToolbarComponent()
 
     // Time label with app font (larger and bold for readability)
     addChildComponent(documentLabel);
-    documentLabel.setColour(juce::Label::textColourId, APP_COLOR_TEXT_PRIMARY.withAlpha(0.6f));
     documentLabel.setJustificationType(juce::Justification::centredLeft);
     documentLabel.setFont(juce::FontOptions(13.0f));
     documentLabel.setMinimumHorizontalScale(1.0f); // elide rather than squash
     documentLabel.setInterceptsMouseClicks(true, false);
 
     addChildComponent(sourceLabel);
-    sourceLabel.setColour(juce::Label::textColourId, APP_COLOR_TEXT_PRIMARY.withAlpha(0.42f));
     sourceLabel.setJustificationType(juce::Justification::centredLeft);
     sourceLabel.setFont(juce::FontOptions(11.0f));
     sourceLabel.setMinimumHorizontalScale(1.0f);
@@ -168,7 +166,6 @@ ToolbarComponent::ToolbarComponent()
 
     addAndMakeVisible(timeLabel);
     timeLabel.setText("00:00:000", juce::dontSendNotification);
-    timeLabel.setColour(juce::Label::textColourId, APP_COLOR_TEXT_PRIMARY);
     timeLabel.setJustificationType(juce::Justification::centredLeft);
     timeLabel.setFont(TimecodeFont::getBoldFont(17.0f).withHorizontalScale(0.92f));
     // Click to edit: the time is selected, ready to copy (Cmd+C) or to type
@@ -176,12 +173,6 @@ ToolbarComponent::ToolbarComponent()
     // puts the current time back.
     timeLabel.setEditable(true, false, true);
     timeLabel.setTooltip(TR("tooltip.playhead_time"));
-    timeLabel.setColour(juce::Label::textWhenEditingColourId,
-                        juce::Colour(APP_COLOR_TEXT_PRIMARY));
-    timeLabel.setColour(juce::Label::backgroundWhenEditingColourId,
-                        juce::Colours::black.withAlpha(0.35f));
-    timeLabel.setColour(juce::Label::outlineWhenEditingColourId,
-                        juce::Colour(0xFFFF5600u).withAlpha(0.6f));
     timeLabel.onEditorShow = [this]()
     {
         if (auto *editor = timeLabel.getCurrentTextEditor())
@@ -206,7 +197,6 @@ ToolbarComponent::ToolbarComponent()
     for (auto *tag : {&leftLocatorTag, &rightLocatorTag})
     {
         addChildComponent(*tag);
-        tag->setColour(juce::Label::textColourId, juce::Colour(0xFF9A9A9Au)); // the loop strip's grey
         tag->setFont(TimecodeFont::getBoldFont(11.5f));
         tag->setJustificationType(juce::Justification::centredLeft);
         tag->setInterceptsMouseClicks(false, false);
@@ -221,9 +211,6 @@ ToolbarComponent::ToolbarComponent()
         label.setFont(TimecodeFont::getBoldFont(12.5f).withHorizontalScale(0.92f));
         label.setJustificationType(juce::Justification::centredLeft);
         label.setEditable(false, true, true); // a double click
-        label.setColour(juce::Label::textWhenEditingColourId, juce::Colour(APP_COLOR_TEXT_PRIMARY));
-        label.setColour(juce::Label::backgroundWhenEditingColourId, juce::Colours::black.withAlpha(0.35f));
-        label.setColour(juce::Label::outlineWhenEditingColourId, juce::Colour(0xFFFF5600u).withAlpha(0.6f));
         label.onEditorShow = [&label]()
         {
             if (auto *editor = label.getCurrentTextEditor())
@@ -248,7 +235,6 @@ ToolbarComponent::ToolbarComponent()
     addAndMakeVisible(zoomLabel);
     addAndMakeVisible(zoomSlider);
 
-    zoomLabel.setColour(juce::Label::textColourId, APP_COLOR_TEXT_PRIMARY);
 
     zoomSlider.setRange(MIN_PIXELS_PER_SECOND, MAX_PIXELS_PER_SECOND, 1.0);
     zoomSlider.setValue(100.0);
@@ -257,19 +243,43 @@ ToolbarComponent::ToolbarComponent()
     zoomSlider.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
     zoomSlider.addListener(this);
 
-    zoomSlider.setColour(juce::Slider::backgroundColourId, APP_COLOR_SURFACE_ALT);
-    zoomSlider.setColour(juce::Slider::trackColourId, APP_COLOR_PRIMARY.withAlpha(0.75f));
-    zoomSlider.setColour(juce::Slider::thumbColourId, APP_COLOR_PRIMARY);
 
     // Progress bar (hidden by default)
     addChildComponent(progressBar);
     addChildComponent(progressLabel);
 
     progressLabel.setVisible(false);
-    progressBar.setColour(juce::ProgressBar::foregroundColourId, juce::Colour(0xFFFF5600u));
-    progressBar.setColour(juce::ProgressBar::backgroundColourId, juce::Colours::transparentBlack);
     progressBar.setLookAndFeel(&DarkLookAndFeel::getInstance());
+    applyColours();
+}
 
+void ToolbarComponent::applyColours()
+{
+    documentLabel.setColour(juce::Label::textColourId, APP_COLOR_TEXT_PRIMARY.withAlpha(0.6f));
+    sourceLabel.setColour(juce::Label::textColourId, APP_COLOR_TEXT_PRIMARY.withAlpha(0.42f));
+    timeLabel.setColour(juce::Label::textColourId, APP_COLOR_TEXT_PRIMARY);
+    // Typing a time or a locator: on a dark well, an accent edge.
+    for (auto *label : {&timeLabel, &leftLocatorLabel, &rightLocatorLabel})
+    {
+        label->setColour(juce::Label::textWhenEditingColourId, juce::Colour(APP_COLOR_TEXT_PRIMARY));
+        label->setColour(juce::Label::backgroundWhenEditingColourId, theme::dark().withAlpha(0.35f));
+        label->setColour(juce::Label::outlineWhenEditingColourId, theme::palette().accent.withAlpha(0.6f));
+    }
+    for (auto *tag : {&leftLocatorTag, &rightLocatorTag})
+        tag->setColour(juce::Label::textColourId, theme::grey(0xFF9A9A9Au)); // the loop strip's grey
+    zoomLabel.setColour(juce::Label::textColourId, APP_COLOR_TEXT_PRIMARY);
+    zoomSlider.setColour(juce::Slider::backgroundColourId, APP_COLOR_SURFACE_ALT);
+    zoomSlider.setColour(juce::Slider::trackColourId, APP_COLOR_PRIMARY.withAlpha(0.75f));
+    zoomSlider.setColour(juce::Slider::thumbColourId, APP_COLOR_PRIMARY);
+    progressBar.setColour(juce::ProgressBar::foregroundColourId, theme::palette().accent);
+    progressBar.setColour(juce::ProgressBar::backgroundColourId, juce::Colours::transparentBlack);
+}
+
+void ToolbarComponent::colourSchemeChanged()
+{
+    applyColours();
+    refreshLocatorText();
+    repaint();
 }
 
 ToolbarComponent::~ToolbarComponent()
@@ -418,13 +428,13 @@ void ToolbarComponent::paint(juce::Graphics &g)
     auto bounds = getLocalBounds().toFloat();
 
     // Flat surface background
-    g.setColour(juce::Colour(0xFF0D0B0Bu));
+    g.setColour(theme::palette().toolbar);
     g.fillRect(bounds);
 
     if (logoImage.isValid())
     {
         const auto logo = getLogoBounds();
-        g.drawImage(logoImage, logo.getX(), logo.getY(),
+        g.drawImage(theme::picture(logoImage), logo.getX(), logo.getY(),
                     logo.getWidth(), logo.getHeight(),
                     0, 0, compactLogo ? kLogoMarkPixels : logoImage.getWidth(), logoImage.getHeight());
     }
@@ -432,7 +442,7 @@ void ToolbarComponent::paint(juce::Graphics &g)
     // Left-panel group background
     if (!leftPanelCapsuleBounds.isEmpty())
     {
-        g.setColour(juce::Colour(0xFF191818u));
+        g.setColour(theme::palette().capsule);
         g.fillRoundedRectangle(leftPanelCapsuleBounds.toFloat(), 8.0f);
     }
 
@@ -440,14 +450,14 @@ void ToolbarComponent::paint(juce::Graphics &g)
     if (!transportCapsuleBounds.isEmpty())
     {
         auto capsule = transportCapsuleBounds.toFloat();
-        g.setColour(juce::Colour(0xFF191818u));
+        g.setColour(theme::palette().capsule);
         g.fillRoundedRectangle(capsule, 8.0f);
     }
 
     // Edit tools form their own capsule, matching the transport group.
     if (!toolContainerBounds.isEmpty())
     {
-        g.setColour(juce::Colour(0xFF191818u));
+        g.setColour(theme::palette().capsule);
         g.fillRoundedRectangle(toolContainerBounds.toFloat(), 8.0f);
     }
 }

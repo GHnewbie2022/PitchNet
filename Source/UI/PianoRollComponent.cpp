@@ -47,8 +47,8 @@ namespace
     auto image = juce::ImageFileFormat::loadFrom(
         BinaryData::splitcursor_png,
         static_cast<size_t>(BinaryData::splitcursor_pngSize));
-    return image.rescaled(image.getWidth() / 2, image.getHeight() / 2,
-                          juce::Graphics::highResamplingQuality);
+    return theme::recolour(image.rescaled(image.getWidth() / 2, image.getHeight() / 2,
+                                          juce::Graphics::highResamplingQuality));
   }
 
   juce::Image createMergeCursorImage()
@@ -56,8 +56,8 @@ namespace
     auto image = juce::ImageFileFormat::loadFrom(
         BinaryData::mergecursor_png,
         static_cast<size_t>(BinaryData::mergecursor_pngSize));
-    return image.rescaled(image.getWidth() / 2, (image.getHeight() + 1) / 2,
-                          juce::Graphics::highResamplingQuality);
+    return theme::recolour(image.rescaled(image.getWidth() / 2, (image.getHeight() + 1) / 2,
+                                          juce::Graphics::highResamplingQuality));
   }
 
   juce::Image createZoomCursorImage()
@@ -65,8 +65,8 @@ namespace
     auto image = juce::ImageFileFormat::loadFrom(
         BinaryData::zoom_png,
         static_cast<size_t>(BinaryData::zoom_pngSize));
-    return image.rescaled(image.getWidth() / 2, (image.getHeight() + 1) / 2,
-                          juce::Graphics::highResamplingQuality);
+    return theme::recolour(image.rescaled(image.getWidth() / 2, (image.getHeight() + 1) / 2,
+                                          juce::Graphics::highResamplingQuality));
   }
 
   using pianoRollView::getScaleAccentColour;
@@ -687,34 +687,7 @@ PianoRollComponent::PianoRollComponent()
   };
   addAndMakeVisible(synthButton);
 
-  // The lock (spec section 15): drawn here in the others' three states
-  // (resting, hovered, pressed), one above the other.
-  {
-    constexpr int side = 42;
-    juce::Image sheet(juce::Image::ARGB, side, side * 3, true);
-    juce::Graphics sg(sheet);
-    const juce::Colour grounds[3] = {juce::Colour(0xFF2E2E2Du), juce::Colour(0xFF5B5B5Bu),
-                                     juce::Colour(0xFF5B5B5Bu)};
-    const juce::Colour inks[3] = {juce::Colour(0xFFE6E6E6u), juce::Colour(0xFFF2F2F2u),
-                                  juce::Colour(0xFF151515u)};
-    for (int frame = 0; frame < 3; ++frame)
-    {
-      const auto cell = juce::Rectangle<float>(0.0f, static_cast<float>(frame * side),
-                                               static_cast<float>(side), static_cast<float>(side));
-      sg.setColour(grounds[frame]);
-      sg.fillRoundedRectangle(cell, 6.0f);
-      sg.setColour(inks[frame]);
-      const auto body = juce::Rectangle<float>(13.0f, 19.0f, 16.0f, 13.0f).translated(0.0f, cell.getY());
-      sg.fillRoundedRectangle(body, 2.5f);
-      juce::Path shackle;
-      shackle.addCentredArc(21.0f, cell.getY() + 19.0f, 5.5f, 7.0f, 0.0f,
-                            -juce::MathConstants<float>::halfPi, juce::MathConstants<float>::halfPi, true);
-      sg.strokePath(shackle, juce::PathStrokeType(2.6f));
-    }
-    lockButton.setImage(sheet);
-    lockButtonWidth = std::max(1, lockButton.getWidth());
-    lockButtonHeight = std::max(1, lockButton.getHeight());
-  }
+  paintLockSheet();
   lockButton.setTooltip(TR("tooltip.lock"));
   lockButton.setVisible(false);
   lockButton.onClick = [this]()
@@ -725,6 +698,48 @@ PianoRollComponent::PianoRollComponent()
   };
   addAndMakeVisible(lockButton);
 
+}
+
+// The lock (spec section 15): drawn here in the others' three states
+// (resting, hovered, pressed), one above the other.
+void PianoRollComponent::paintLockSheet()
+{
+  constexpr int side = 42;
+  juce::Image sheet(juce::Image::ARGB, side, side * 3, true);
+  juce::Graphics sg(sheet);
+  const juce::Colour grounds[3] = {theme::grey(0xFF2E2E2Du), theme::grey(0xFF5B5B5Bu),
+                                   theme::grey(0xFF5B5B5Bu)};
+  const juce::Colour inks[3] = {theme::grey(0xFFE6E6E6u), theme::grey(0xFFF2F2F2u),
+                                theme::grey(0xFF151515u)};
+  for (int frame = 0; frame < 3; ++frame)
+  {
+    const auto cell = juce::Rectangle<float>(0.0f, static_cast<float>(frame * side),
+                                             static_cast<float>(side), static_cast<float>(side));
+    sg.setColour(grounds[frame]);
+    sg.fillRoundedRectangle(cell, 6.0f);
+    sg.setColour(inks[frame]);
+    const auto body = juce::Rectangle<float>(13.0f, 19.0f, 16.0f, 13.0f).translated(0.0f, cell.getY());
+    sg.fillRoundedRectangle(body, 2.5f);
+    juce::Path shackle;
+    shackle.addCentredArc(21.0f, cell.getY() + 19.0f, 5.5f, 7.0f, 0.0f,
+                          -juce::MathConstants<float>::halfPi, juce::MathConstants<float>::halfPi, true);
+    sg.strokePath(shackle, juce::PathStrokeType(2.6f));
+  }
+  lockButton.setImage(sheet);
+  lockButtonWidth = std::max(1, lockButton.getWidth());
+  lockButtonHeight = std::max(1, lockButton.getHeight());
+}
+
+// Pictures kept from paint to paint in the old colours are drawn again: the
+// lock's, the recording's shape; the leads' layers see it in their key.
+void PianoRollComponent::colourSchemeChanged()
+{
+  splitMouseCursor = juce::MouseCursor(createSplitCursorImage(), 10, 8);
+  mergeMouseCursor = juce::MouseCursor(createMergeCursorImage(), 10, 8);
+  zoomMouseCursor = juce::MouseCursor(createZoomCursorImage(), 6, 6);
+  paintLockSheet();
+  invalidateWaveformCache();
+  repaint();
 }
 
 PianoRollComponent::~PianoRollComponent()
@@ -808,7 +823,7 @@ void PianoRollComponent::paint(juce::Graphics &g)
 
   // Background (solid to keep grid clean)
   g.fillAll(APP_COLOR_BACKGROUND);
-  g.setColour(juce::Colour(0xFF232323u));
+  g.setColour(theme::grey(0xFF232323u));
   g.fillRect(0, 0, getWidth(), headerHeight);
 
   const int horizontalScrollBarSize =
@@ -928,7 +943,7 @@ void PianoRollComponent::paint(juce::Graphics &g)
                           pitchToolController->isDraggingTiltOrPivot())) &&
           line.getLength() > 0.0f)
       {
-        g.setColour(juce::Colours::white.withAlpha(0.85f));
+        g.setColour(theme::light().withAlpha(0.85f));
         g.drawLine(line, 1.0f);
       }
       pitchToolHandles->draw(g);
@@ -938,8 +953,8 @@ void PianoRollComponent::paint(juce::Graphics &g)
 
   if (trackGestureActive && trackBoxSelecting) {
     const auto rect = juce::Rectangle<float>(trackGestureStart, trackGestureEnd);
-    g.setColour(juce::Colours::white.withAlpha(0.05f)); g.fillRect(rect);
-    g.setColour(juce::Colours::white.withAlpha(0.25f)); g.drawRect(rect);
+    g.setColour(theme::light().withAlpha(0.05f)); g.fillRect(rect);
+    g.setColour(theme::light().withAlpha(0.25f)); g.drawRect(rect);
   }
   // Draw timeline (above grid, scrolls horizontally)
   drawTimeline(g);
@@ -969,14 +984,14 @@ void PianoRollComponent::paint(juce::Graphics &g)
   // Draw piano keys
   drawPianoKeys(g);
 
-  g.setColour(juce::Colour(0xFF0D0B0Bu));
+  g.setColour(theme::palette().gridLine);
   g.drawVerticalLine(pianoKeysWidth, 0.0f,
                      static_cast<float>(getHeight() - horizontalScrollBarSize));
 
   const auto canvasBorderBounds = getLocalBounds()
                                       .withTrimmedRight(verticalScrollBarSize)
                                       .withTrimmedBottom(horizontalScrollBarSize);
-  g.setColour(juce::Colour(0xFF3C3C3Cu));
+  g.setColour(theme::grey(0xFF3C3C3Cu));
   g.drawRect(canvasBorderBounds, 1);
   done(framestats::Part::Rest);
 }
@@ -1134,10 +1149,10 @@ void PianoRollComponent::drawAudioSourceRegionOverlay(juce::Graphics &g)
       return;
     const float startX = timeToX(startSeconds);
     const float endX = timeToX(endSeconds);
-    g.setColour(juce::Colours::white.withAlpha(0.04f));
+    g.setColour(theme::light().withAlpha(0.04f));
     g.fillRect(startX, 0.0f, endX - startX, height);
     if (drawBoundaries) {
-      g.setColour(juce::Colours::white.withAlpha(0.25f));
+      g.setColour(theme::light().withAlpha(0.25f));
       g.fillRect(startX - 0.5f, 0.0f, 1.0f, height);
       g.fillRect(endX - 0.5f, 0.0f, 1.0f, height);
     }
@@ -1295,6 +1310,7 @@ void PianoRollComponent::drawInactiveRegionEdits(
   // note gradient, then desaturate the remaining edits in the cached layer.
   // Playhead and hover repaints only blit it.
   InactiveLayerKey key;
+  key.colours = theme::generation();
   key.pixelsPerSecond = pixelsPerSecond;
   key.pixelsPerSemitone = pixelsPerSemitone;
   key.blobHeightScale = coordMapper->getBlobHeightScale();
@@ -1559,6 +1575,7 @@ void PianoRollComponent::drawPinnedTrackNotes(
     return;
 
   InactiveLayerKey key;
+  key.colours = theme::generation();
   key.pixelsPerSecond = pixelsPerSecond;
   key.pixelsPerSemitone = pixelsPerSemitone;
   key.blobHeightScale = coordMapper->getBlobHeightScale();
@@ -1679,9 +1696,9 @@ void PianoRollComponent::drawRegionPreviews(juce::Graphics &g)
     const float x1 = hx(region.startSeconds);
     const float x2 = hx(region.endSeconds);
 
-    g.setColour(juce::Colours::white.withAlpha(0.04f));
+    g.setColour(theme::light().withAlpha(0.04f));
     g.fillRect(x1, 0.0f, x2 - x1, height);
-    g.setColour(juce::Colours::white.withAlpha(0.25f));
+    g.setColour(theme::light().withAlpha(0.25f));
     g.fillRect(x1 - 0.5f, 0.0f, 1.0f, height);
     g.fillRect(x2 - 0.5f, 0.0f, 1.0f, height);
 
@@ -1725,7 +1742,7 @@ void PianoRollComponent::drawLoopOverlay(juce::Graphics &g)
   const float height =
       (MAX_MIDI_NOTE - MIN_MIDI_NOTE + 1) * pixelsPerSemitone;
 
-  g.setColour(juce::Colours::white.withAlpha(0.04f));
+  g.setColour(theme::light().withAlpha(0.04f));
   g.fillRect(startX, 0.0f, endX - startX, height);
 }
 
@@ -1789,7 +1806,7 @@ void PianoRollComponent::drawMidiReference(juce::Graphics &g) const
   const double visibleStart = std::max(origin, xToTime(static_cast<float>(clip.getX())));
   const double visibleEnd = std::min(end, xToTime(static_cast<float>(clip.getRight())));
   const float referenceOffset = ScaleUtils::getReferenceOffsetSemitones(pitchReferenceHz);
-  const auto referenceColour = juce::Colour(0xFF73D3E8u);
+  const auto referenceColour = theme::hue(0xFF73D3E8u);
   const auto fillColour = referenceColour.withAlpha(0.13f);
   const auto borderColour = referenceColour.withAlpha(0.85f);
   constexpr float borderWidth = 1.0f;
@@ -4555,7 +4572,7 @@ void PianoRollComponent::drawPlayheadMarker(juce::Graphics &g)
       static_cast<float>(getWidth() - APP_SCROLLBAR_THICKNESS);
   if (x < pianoKeysWidth - 6.0f || x > right + 6.0f)
     return;
-  const juce::Colour colour(0xFFFF5600u);
+  const juce::Colour colour = theme::palette().accent;
   juce::Graphics::ScopedSaveState state(g);
   g.reduceClipRegion(pianoKeysWidth, 0, getWidth() - pianoKeysWidth,
                      getHeight());
@@ -6206,10 +6223,10 @@ void PianoRollComponent::drawSelectionRect(juce::Graphics &g)
   auto rect = boxSelector->getSelectionRect();
 
   // Draw semi-transparent fill
-  g.setColour(juce::Colours::white.withAlpha(0.05f));
+  g.setColour(theme::light().withAlpha(0.05f));
   g.fillRect(rect);
 
   // Draw border
-  g.setColour(juce::Colours::white.withAlpha(0.25f));
+  g.setColour(theme::light().withAlpha(0.25f));
   g.drawRect(rect, 1.0f);
 }

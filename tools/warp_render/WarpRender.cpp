@@ -12,6 +12,7 @@
 // the whole file). Run from the repository root so Resources/models is found.
 // --snapshot draws the piano roll in the Warp and Timing tools to
 // <prefix>_*.png, with a drag of the first anchor pushed past its limit.
+#include "../../Source/Utils/UI/Theme.h"
 #include "../../Source/Audio/AnalysisParallel.h"
 #include "../../Source/Audio/NoteNoise.h"
 #include "../../Source/Audio/SourceAudio.h"
@@ -1789,6 +1790,8 @@ static int leadMemory(const juce::File &input, int copies, bool stretch)
 int main(int argc, char **argv)
 {
   juce::ScopedJuceInitialiser_GUI juce;
+  // PITCHNET_THEME=<key>: every picture in that colour scheme (Theme.h).
+  theme::applyFromEnvironment();
   if (argc < 3)
   {
     std::fprintf(stderr, "usage: WarpRender in.wav out.wav [options]\n");

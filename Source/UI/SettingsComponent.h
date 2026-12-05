@@ -17,7 +17,8 @@ enum class Language; // Forward declaration
 class SettingsComponent : public juce::Component,
                           public juce::ComboBox::Listener,
                           public juce::ChangeListener,
-                          public juce::Timer
+                          public juce::Timer,
+                          private theme::Listener
 {
 public:
   SettingsComponent(SettingsManager *settingsManager,
@@ -67,6 +68,13 @@ public:
   static juce::StringArray getAvailableDevices();
 
 private:
+  // The tabs' colours again, in the scheme in force.
+  void colourSchemeChanged() override
+  {
+    updateTabButtonStyles();
+    repaint();
+  }
+
   class SettingsLookAndFeel : public DarkLookAndFeel
   {
   public:

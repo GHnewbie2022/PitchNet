@@ -20,7 +20,8 @@
 
 class ParameterPanel : public juce::Component,
                        public juce::Button::Listener,
-                       public PanelContent
+                       public PanelContent,
+                       private theme::Listener
 {
 public:
     ParameterPanel();
@@ -48,6 +49,7 @@ public:
     juce::Slider& tempoControl() { return timelineTempoSlider; }
     juce::Slider& referenceControl() { return referenceSlider; }
     juce::Slider& brightnessControl() { return brightnessSlider; }
+    juce::Button& colourSchemeControl() { return colourSchemeButton; } // tests
 
     /** Re-applies every caption and tooltip after a language change. */
     void refreshLocalisedText();
@@ -55,6 +57,8 @@ public:
     void setUiBrightness(double brightnessPercent);
     /** Shows the interface size in use (100, 150 or 200), without a callback. */
     void setUiScale(int percent);
+    /** Shows the colour scheme in force, without a callback. */
+    void setColourScheme(theme::Scheme scheme);
     void setNoiseVisibility(bool show);
     void setDebugRecording(bool on);
     void setHostTimelineState(double bpm, int numerator, int denominator);
@@ -98,6 +102,8 @@ public:
     std::function<void(double)> onTimelineTempoChanged;
     std::function<void(TimelineGridDivision)> onTimelineGridDivisionChanged;
     std::function<void(int)> onUiScaleChanged;
+    /** A colour scheme picked from the 介面 card (the window saves it and puts it in force). */
+    std::function<void(theme::Scheme)> onColourSchemeChosen;
     std::function<void(double)> onUiBrightnessChanged;
     std::function<void(bool)> onNoiseVisibilityChanged;
     std::function<void(bool)> onDebugRecordingChanged;
@@ -116,6 +122,10 @@ public:
 
 private:
     void setupTextButton(juce::TextButton& button);
+    // Its labels' and sliders' colours, in the scheme in force (again after a change).
+    void applyColours();
+    void colourSchemeChanged() override;
+    void showColourSchemeMenu();
     void showLanguageMenu();
     void refreshLanguageButtonText();
     void applyLanguageSelection(const juce::String& languageCode);
@@ -219,6 +229,10 @@ private:
     // Interface size: standalone only (the plug-in's window belongs to the host).
     juce::Label uiScaleLabel;
     UiScaleChoice uiScaleChoice;
+    // The colour scheme (editing-ui.md, 配色): a ticked menu, as the language's.
+    juce::Label colourSchemeLabel;
+    ComboSelectionButton colourSchemeButton;
+    theme::Scheme shownScheme = theme::current(); // the one in force when made
     StyledToggleButton showBreathsAndSibilanceToggle;
     // Debug recording (DebugJournal.h): the project's journal on or off.
     StyledToggleButton debugRecordingToggle;
