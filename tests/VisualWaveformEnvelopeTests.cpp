@@ -30,6 +30,50 @@ std::vector<float> referenceBuild(const float *samples, int totalSamples,
     const int windowSamples = std::max(
         1, static_cast<int>(std::round(std::max(sampleRate * 0.012, samplesPerPixel * 10.0))));
     const int halfWindowSamples = windowSamples / 2;
+    const auto levelAt = [&](int sample)
+    {
+        double value = static_cast<double>(samples[sample]) * gain;
+        for (const auto &region : gainRegions)
+            if (sample >= region.startSample && sample < region.endSample)
+                value *= region.gain;
+        if (gainCurve != nullptr)
+        {
+            const long long position = static_cast<long long>(sample) * gainCurve->curveRate /
+                                       gainCurve->waveformRate;
+            const long long index = position - gainCurve->startSample;
+            if (index >= 0 && index < static_cast<long long>(gainCurve->gains.size()))
+                value *= gainCurve->gains[static_cast<size_t>(index)];
+        }
+        return value;
+    };
+    // Since 2026-12-05, zoomed in: a Hann window 1.5 times as long (an odd
+    // number of samples), sin squared, the weights of the samples it holds.
+    if (windowSamples <= 1024)
+    {
+        const int length = static_cast<int>(std::lround(windowSamples * 1.5)) | 1;
+        const float denominator = static_cast<float>(std::max(1, pointCount - 1));
+        for (int point = 0; point < pointCount; ++point)
+        {
+            const int centre = static_cast<int>(std::round(
+                startSample + (static_cast<double>(point) / denominator) * (endSample - startSample)));
+            double total = 0.0, weights = 0.0;
+            for (int j = 0; j < length; ++j)
+            {
+                const int sample = centre - length / 2 + j;
+                if (sample < 0 || sample >= totalSamples)
+                    continue;
+                const double s = std::sin(3.14159265358979323846 * (j + 1) / (length + 1));
+                const double v = levelAt(sample);
+                total += s * s * v * v;
+                weights += s * s;
+            }
+            values[static_cast<size_t>(point)] =
+                weights > 0.0 ? std::min(1.0f, static_cast<float>(std::sqrt(total / weights)) * 1.75f) : 0.0f;
+        }
+        rejectSinglePointSpikes(values);
+        smoothAttackRelease(values);
+        return values;
+    }
     const int prefixStartSample = std::max(0, startSample - halfWindowSamples - 1);
     const int prefixEndSample = std::min(totalSamples, endSample + halfWindowSamples + 1);
     std::vector<double> sumSquares(
@@ -70,6 +114,44 @@ std::vector<float> referenceBuild(const float *samples, int totalSamples,
     rejectSinglePointSpikes(values);
     smoothAttackRelease(values);
     return values;
+}
+
+// 2026-12-05 (the user: the notes' edges shook at the highest zoom): a voice
+// held at one level, 300 Hz with 14 overtones, at 2000 pixels a second. The
+// even 12 ms window rose and fell 9.9 % once a period; the Hann window under
+// 2 %. Zoomed out the even window stays (the same envelope as before).
+void aSteadyVoiceHasASteadyEdge()
+{
+    constexpr int rate = 44100, total = rate / 2;
+    std::vector<float> voice(static_cast<size_t>(total));
+    for (int i = 0; i < total; ++i)
+    {
+        double v = 0.0;
+        for (int k = 1; k < 15; ++k)
+            v += 0.6 / k * std::sin(2.0 * 3.14159265358979323846 * 300.0 * k * i / rate + k);
+        voice[static_cast<size_t>(i)] = static_cast<float>(0.3 * v);
+    }
+    const auto spread = [&](float pps)
+    {
+        const int start = rate / 10, end = total - rate / 10;
+        const float width = static_cast<float>(end - start) / rate * pps;
+        const int points = std::max(2, std::min(2048, static_cast<int>(std::ceil(width * 2.0f)) + 1));
+        const auto values = build(voice.data(), total, start, end, points, width, rate, pps);
+        // Away from the two ends the smoothing runs in from.
+        const auto from = values.begin() + static_cast<long>(values.size() / 5);
+        const auto to = values.end() - static_cast<long>(values.size() / 5);
+        const auto [low, high] = std::minmax_element(from, to);
+        double mean = 0.0;
+        for (auto it = from; it != to; ++it)
+            mean += *it;
+        mean /= static_cast<double>(to - from);
+        return (*high - *low) / mean;
+    };
+    const double nearest = spread(2000.0f), near = spread(430.0f);
+    std::printf("a steady voice's edge: %.2f %% at 2000 points a second, %.2f %% at 430\n",
+                100.0 * nearest, 100.0 * near);
+    CHECK(nearest < 0.02);
+    CHECK(near < 0.02);
 }
 
 // 2026-12-03 (zoomed all the way out the view stuttered): the squares are
@@ -186,6 +268,7 @@ void theSameEnvelopeSummedByBlocks()
 int main()
 {
     theSameEnvelopeSummedByBlocks();
+    aSteadyVoiceHasASteadyEdge();
     std::vector<float> samples(48000, 0.1f);
     const auto envelope = [&](float gain, const std::vector<GainRegion>& regions = {}) {
         return build(samples.data(), static_cast<int>(samples.size()), 0, 48000,

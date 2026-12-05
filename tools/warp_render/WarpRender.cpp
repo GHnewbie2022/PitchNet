@@ -3851,6 +3851,7 @@ int main(int argc, char **argv)
           clip.colour = juce::Colour(0xFFE6E6E6u); // the accompaniment's white
           clip.lengthSeconds = static_cast<double>(loaded.audio.getNumSamples()) / loaded.rate;
           clip.peaks = referenceaudio::peaksOf(loaded.audio, loaded.rate);
+          clip.detail = referenceaudio::detailOf(loaded.audio, loaded.rate);
           laneClip = std::move(clip);
           CoordinateMapper::setLaneHeight(60); // the standalone's (MainComponent::kAccompanimentLaneHeight)
           CoordinateMapper::setMinPixelsPerSecond(1.0f); // the standalone's, as the lane is

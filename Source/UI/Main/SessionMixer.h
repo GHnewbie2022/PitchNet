@@ -127,6 +127,8 @@ public:
     /** A reference track's envelope as read (referenceaudio::kPeaksPerSecond
      *  a second); empty until it is. */
     const std::vector<float>& peaksOf(const juce::String& id) const;
+    /** Its lowest and highest samples (referenceaudio::detailOf); empty until read. */
+    const std::vector<float>& detailOf(const juce::String& id) const;
     bool isReading() const;
 
     /** A track's status changed, or a track came or went: show it. Not told
@@ -149,6 +151,7 @@ private:
         bool missingTold = false;
         double rms = 0.0;
         std::vector<float> peaks; // referenceaudio::Loaded::peaks
+        std::vector<float> detail; // referenceaudio::Loaded::detail
     };
 
     struct Lead

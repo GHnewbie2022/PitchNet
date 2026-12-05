@@ -240,8 +240,10 @@ public:
     juce::Colour colour;
     double startSeconds = 0.0, lengthSeconds = 0.0;
     std::vector<float> peaks; // the loudest |sample| of each 1/kLanePeaksPerSecond s
+    std::vector<float> detail; // lowest, highest ... of each 1/kLaneDetailPerSecond s
   };
   static constexpr double kLanePeaksPerSecond = 200.0;
+  static constexpr double kLaneDetailPerSecond = 2000.0;
   void setLaneClip(std::optional<LaneClip> clip);
   bool isLaneClipSelected() const { return laneClipSelected; }
   std::function<void()> onLaneClipSelectionChanged; // the Edit menu's item follows

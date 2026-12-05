@@ -20,6 +20,8 @@
 namespace referenceaudio
 {
 constexpr double kPeaksPerSecond = 200.0;
+// The lowest and highest sample, for the lane zoomed in (lanewave::columns).
+constexpr double kDetailPerSecond = 2000.0;
 
 struct Loaded
 {
@@ -33,6 +35,9 @@ struct Loaded
     // The loudest |sample| of each 1/kPeaksPerSecond s, every channel: what
     // the accompaniment's lane draws.
     std::vector<float> peaks;
+    // The lowest and highest sample of each 1/kDetailPerSecond s, every
+    // channel, one after the other (detailOf).
+    std::vector<float> detail;
 
     bool ok() const { return audio.getNumSamples() > 0 && rate > 0; }
 };
@@ -40,6 +45,10 @@ struct Loaded
 /** The loudest |sample| of each 1/kPeaksPerSecond s of `audio`, every
  *  channel (Loaded::peaks). */
 std::vector<float> peaksOf(const juce::AudioBuffer<float>& audio, int rate);
+
+/** The lowest and the highest sample of each 1/kDetailPerSecond s of
+ *  `audio`, every channel: lowest, highest, lowest, highest ... (Loaded::detail). */
+std::vector<float> detailOf(const juce::AudioBuffer<float>& audio, int rate);
 
 /** `audio` at `toRate` (r8brain); as it is when the rates agree. */
 juce::AudioBuffer<float> toRate(const juce::AudioBuffer<float>& audio, int fromRate, int toRate);

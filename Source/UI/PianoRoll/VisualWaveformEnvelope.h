@@ -67,6 +67,10 @@ inline void smoothAttackRelease(std::vector<float> &values)
   }
 }
 
+// The longest window (samples) weighted as a Hann window (build): 1024 is 23 ms
+// at 44.1 kHz, reached at about 430 pixels a second.
+constexpr int kHannLongest = 1024;
+
 // A note summing its own stretch sums it a block of kBlock samples at a time.
 constexpr int kBlock = 64;
 
@@ -253,6 +257,65 @@ inline std::vector<float> build(const float *samples, int totalSamples,
                  ? std::max(sampleRate * 0.012, samplesPerPixel * 10.0)
                  : sampleRate * 0.012)));
   const int halfWindowSamples = windowSamples / 2;
+
+  // Zoomed in, a Hann window, its two ends faded (2026-12-05, the user: the
+  // notes' edges shook at the highest zoom). A window of even weights whose
+  // length is not a whole number of the voice's periods takes in a part of
+  // a period more or less as it slides, and the level rose and fell once a
+  // period: 9.9 % with 12 ms over a 300 Hz voice, 0.8 % with this window.
+  // It is 1.5 times as long, about as smooth as the even one was, and summed
+  // sample by sample - only while it is short (kHannLongest); zoomed out,
+  // the even window over the running total, its rise and fall finer than a
+  // pixel there.
+  if (windowSamples <= kHannLongest)
+  {
+    const int hannLength = static_cast<int>(std::lround(windowSamples * 1.5)) | 1;
+    const int hannHalf = hannLength / 2;
+    std::vector<double> weights(static_cast<size_t>(hannLength));
+    for (int j = 0; j < hannLength; ++j)
+      weights[static_cast<size_t>(j)] =
+          0.5 - 0.5 * std::cos(2.0 * 3.14159265358979323846 * (j + 1) / (hannLength + 1));
+    const bool plainHann = gainRegions.empty() && gainCurve == nullptr;
+    const float denominatorHann = static_cast<float>(std::max(1, pointCount - 1));
+    for (int point = 0; point < pointCount; ++point)
+    {
+      const double samplePosition =
+          startSample + (static_cast<double>(point) / denominatorHann) * (endSample - startSample);
+      const int centre = static_cast<int>(std::round(samplePosition));
+      const int first = std::max(0, centre - hannHalf);
+      const int last = std::min(totalSamples, centre + hannHalf + 1);
+      double total = 0.0, weightTotal = 0.0;
+      for (int sample = first; sample < last; ++sample)
+      {
+        const double weight = weights[static_cast<size_t>(sample - (centre - hannHalf))];
+        double value = static_cast<double>(samples[sample]) * gain;
+        if (!plainHann)
+        {
+          for (const auto &region : gainRegions)
+            if (sample >= region.startSample && sample < region.endSample)
+              value *= region.gain;
+          if (gainCurve != nullptr)
+          {
+            const long long position =
+                gainCurve->curveRate == gainCurve->waveformRate
+                    ? static_cast<long long>(sample)
+                    : static_cast<long long>(sample) * gainCurve->curveRate / gainCurve->waveformRate;
+            const long long index = position - gainCurve->startSample;
+            if (index >= 0 && index < static_cast<long long>(gainCurve->gains.size()))
+              value *= gainCurve->gains[static_cast<size_t>(index)];
+          }
+        }
+        total += weight * value * value;
+        weightTotal += weight;
+      }
+      values[static_cast<size_t>(point)] =
+          weightTotal > 0.0 ? std::min(1.0f, static_cast<float>(std::sqrt(total / weightTotal)) * 1.75f) : 0.0f;
+    }
+    rejectSinglePointSpikes(values);
+    smoothAttackRelease(values);
+    return values;
+  }
+
   const int prefixStartSample = std::max(0, startSample - halfWindowSamples - 1);
   const int prefixEndSample = std::min(totalSamples, endSample + halfWindowSamples + 1);
 

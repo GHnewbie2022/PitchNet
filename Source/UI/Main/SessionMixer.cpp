@@ -36,6 +36,13 @@ const std::vector<float>& SessionMixer::peaksOf(const juce::String& id) const
     return found != entries.end() ? found->second.peaks : none;
 }
 
+const std::vector<float>& SessionMixer::detailOf(const juce::String& id) const
+{
+    static const std::vector<float> none;
+    const auto found = entries.find(id);
+    return found != entries.end() ? found->second.detail : none;
+}
+
 bool SessionMixer::isReading() const
 {
     return std::any_of(entries.begin(), entries.end(),
@@ -364,6 +371,7 @@ void SessionMixer::answered(const juce::String& id, const juce::File& file, Read
     const int rate = loaded->rate;
     entry.rms = loaded->rms;
     entry.peaks = std::move(loaded->peaks);
+    entry.detail = std::move(loaded->detail);
     engine->setLayer(id, std::move(loaded->audio), rate);
     engine->setLayerGainDb(id, track->gainDb);
     engine->setLayerAudible(id, heard(*track));

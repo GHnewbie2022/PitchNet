@@ -10,6 +10,7 @@
 #include "../../Utils/Localization.h"
 #include "../../Utils/UI/Theme.h"
 #include "../Components/AppFont.h"
+#include "LaneWaveform.h"
 
 #include <algorithm>
 #include <cmath>
@@ -84,30 +85,38 @@ void PianoRollComponent::drawAccompanimentLane(juce::Graphics &g)
     g.fillRoundedRectangle(area, kClipCorner);
   }
 
-  // The waveform: for each column of pixels, the loudest of the peaks there.
-  const auto &peaks = laneClip->peaks;
-  if (!peaks.empty())
+  // The waveform: each column of pixels from the lowest to the highest
+  // sample it covers (lanewave::columns; the loudest |sample| both ways when
+  // zoomed out).
+  if (!laneClip->peaks.empty())
   {
     const float middle = area.getCentreY();
     const float half = area.getHeight() * 0.5f - 1.0f;
     const double secondsPerPixel = 1.0 / std::max(1.0e-6f, coordMapper->getPixelsPerSecond());
     const int from = std::max(pianoKeysWidth, static_cast<int>(area.getX()));
     const int to = std::min(right, static_cast<int>(area.getRight()));
+    const auto columns = lanewave::columns(laneClip->peaks, kLanePeaksPerSecond, laneClip->detail,
+                                           kLaneDetailPerSecond, from, area.getX(),
+                                           secondsPerPixel, to - from);
     g.setColour(colour.withAlpha(0.9f));
     for (int x = from; x < to; ++x)
     {
-      const double t0 = (x - area.getX()) * secondsPerPixel;
-      const auto i0 = static_cast<size_t>(std::max(0.0, std::floor(t0 * kLanePeaksPerSecond)));
-      const auto i1 = std::min(peaks.size(),
-                               std::max(i0 + 1, static_cast<size_t>(std::ceil((t0 + secondsPerPixel) * kLanePeaksPerSecond))));
-      if (i0 >= peaks.size())
-        break;
-      float peak = 0.0f;
-      for (size_t i = i0; i < i1; ++i)
-        peak = std::max(peak, peaks[i]);
-      const float h = std::min(1.0f, peak * lanePeakScale) * half;
-      if (h >= 0.5f)
-        g.fillRect(static_cast<float>(x), middle - h, 1.0f, 2.0f * h);
+      const auto &c = columns[static_cast<size_t>(x - from)];
+      if (c.low == -c.high) // the peaks, both ways: drawn as they always were
+      {
+        const float h = std::min(1.0f, c.high * lanePeakScale) * half;
+        if (h >= 0.5f)
+          g.fillRect(static_cast<float>(x), middle - h, 1.0f, 2.0f * h);
+        continue;
+      }
+      const float top = middle - juce::jlimit(-1.0f, 1.0f, c.high * lanePeakScale) * half;
+      const float bottom = middle - juce::jlimit(-1.0f, 1.0f, c.low * lanePeakScale) * half;
+      // Silence (under half a point either way) is left out, as ever; any
+      // other column at least a point high.
+      if (std::max(std::abs(c.high), std::abs(c.low)) * lanePeakScale * half < 0.5f)
+        continue;
+      const float centre = (top + bottom) * 0.5f, tall = std::max(1.0f, bottom - top);
+      g.fillRect(static_cast<float>(x), centre - tall * 0.5f, 1.0f, tall);
     }
   }
 

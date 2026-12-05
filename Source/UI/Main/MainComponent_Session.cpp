@@ -724,6 +724,7 @@ void MainComponent::continueLeadLoad() {
 
 void MainComponent::publishLaneClip() {
   static_assert(PianoRollComponent::kLanePeaksPerSecond == referenceaudio::kPeaksPerSecond);
+  static_assert(PianoRollComponent::kLaneDetailPerSecond == referenceaudio::kDetailPerSecond);
   const auto *band = session.instrumental();
   if (band == nullptr || sessionMixer.status(band->id) != SessionMixer::Status::ready || band->sampleRate <= 0 ||
       band->samples <= 0) {
@@ -736,6 +737,7 @@ void MainComponent::publishLaneClip() {
   clip.startSeconds = 0.0; // the accompaniment plays from the timeline's start
   clip.lengthSeconds = static_cast<double>(band->samples) / band->sampleRate;
   clip.peaks = sessionMixer.peaksOf(band->id);
+  clip.detail = sessionMixer.detailOf(band->id);
   pianoRoll.setLaneClip(std::move(clip));
 }
 

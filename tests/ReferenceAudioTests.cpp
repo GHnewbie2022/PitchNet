@@ -3,6 +3,7 @@
 // files one after another off the message thread. With the calls the App
 // makes.
 #include "../Source/Audio/ReferenceAudio.h"
+#include "../Source/UI/PianoRoll/LaneWaveform.h"
 #include "../Source/Utils/AudioResampler.h"
 #include "TestAssert.h"
 
@@ -221,6 +222,67 @@ void oneAfterAnother()
     }
     CHECK(order.empty());
 }
+
+// 2026-12-05 (the user: zoomed in, the accompaniment's waveform was a row of
+// bars): its lowest and highest sample each 1/2000 s, and the lane drawing
+// them zoomed in, each side as it is.
+void theLanesWaveformZoomedIn()
+{
+    using referenceaudio::detailOf;
+    // 2 channels, 1 s at 44100: a 100 Hz sine left, a little offset right.
+    juce::AudioBuffer<float> audio(2, 44100);
+    for (int i = 0; i < 44100; ++i)
+    {
+        audio.setSample(0, i, 0.5f * static_cast<float>(std::sin(2.0 * 3.14159265358979323846 * 100.0 * i / 44100.0)));
+        audio.setSample(1, i, 0.1f);
+    }
+    const auto detail = detailOf(audio, 44100);
+    CHECK(detail.size() == 2 * 2000);
+    // Pair 0 (samples 0 - 22): the sine rising from 0, the other channel at 0.1.
+    CHECK(std::abs(detail[0] - 0.0f) < 1.0e-6f && detail[1] >= 0.1f && detail[1] < 0.2f);
+    // Pair 7 (samples 154 - 176, past a quarter period of 110): the sine
+    // still above 0.3, the other channel's 0.1 the lowest of the two.
+    CHECK(std::abs(detail[14] - 0.1f) < 1.0e-6f && detail[15] > 0.3f);
+    // Over a whole period both ends of the sine.
+    float low = 1.0f, high = -1.0f;
+    for (size_t p = 0; p < 20; ++p)
+    {
+        low = std::min(low, detail[2 * p]);
+        high = std::max(high, detail[2 * p + 1]);
+    }
+    CHECK(low < -0.49f && high > 0.49f);
+    CHECK(detailOf(audio, 0).empty() && detailOf(juce::AudioBuffer<float>(), 44100).empty());
+
+    // The peaks of the same, as the lane had them: 0.5 both ways everywhere.
+    const auto peaks = referenceaudio::peaksOf(audio, 44100);
+    // At 2000 points a second: one pair a column, each side as it is - a
+    // column above the middle where the sine is above it.
+    const auto near = lanewave::columns(peaks, 200.0, detail, 2000.0, 0, 0.0f, 1.0 / 2000.0, 20);
+    CHECK(near[7].low > 0.09f && near[7].high > 0.3f && near[7].high < 0.5f);
+    CHECK(near[15].high < 0.0f || near[15].low < -0.1f); // below, half a period on
+    // Joined to the column before: no gap. A rising ramp, one channel, where
+    // each pair's samples are all above the pair before's.
+    juce::AudioBuffer<float> ramp(1, 4410);
+    for (int i = 0; i < 4410; ++i)
+        ramp.setSample(0, i, static_cast<float>(i) / 4410.0f);
+    const auto rising = lanewave::columns(referenceaudio::peaksOf(ramp, 44100), 200.0,
+                                          detailOf(ramp, 44100), 2000.0, 0, 0.0f, 1.0 / 2000.0, 150);
+    for (size_t x = 1; x < 150; ++x)
+        CHECK(rising[x].low <= rising[x - 1].high && rising[x].high >= rising[x - 1].low);
+    CHECK(rising[100].low > 0.4f); // and off the middle, as the samples are
+    // Zoomed out (100 points a second, 20 pairs a column): the peaks, both ways.
+    const auto far = lanewave::columns(peaks, 200.0, detail, 2000.0, 0, 0.0f, 1.0 / 100.0, 5);
+    CHECK(far[2].high == peaks[4] || far[2].high == std::max(peaks[4], peaks[5]));
+    CHECK(far[2].low == -far[2].high);
+    // 10 pairs a column is still the detail; past the clip's end, nothing.
+    const auto edge = lanewave::columns(peaks, 200.0, detail, 2000.0, 0, 0.0f, 10.0 / 2000.0, 3);
+    CHECK(edge[1].low != -edge[1].high);
+    const auto past = lanewave::columns(peaks, 200.0, detail, 2000.0, 4000, 0.0f, 1.0 / 2000.0, 4);
+    CHECK(past[0].low == 0.0f && past[0].high == 0.0f);
+    // Without the detail (not read yet), the peaks at any zoom.
+    const auto none = lanewave::columns(peaks, 200.0, {}, 2000.0, 0, 0.0f, 1.0 / 2000.0, 4);
+    CHECK(none[0].high == peaks[0] && none[0].low == -peaks[0]);
+}
 } // namespace
 
 int main()
@@ -230,6 +292,7 @@ int main()
     theFileWholeAtTheRateAskedFor();
     whatCannotBeRead();
     oneAfterAnother();
+    theLanesWaveformZoomedIn();
     scratch().deleteRecursively();
     std::printf("ReferenceAudioTests: all passed\n");
     return 0;

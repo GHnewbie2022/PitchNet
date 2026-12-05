@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace referenceaudio
 {
@@ -25,6 +26,32 @@ std::vector<float> peaksOf(const juce::AudioBuffer<float>& audio, int rate)
         }
     }
     return peaks;
+}
+
+std::vector<float> detailOf(const juce::AudioBuffer<float>& audio, int rate)
+{
+    std::vector<float> detail;
+    if (rate <= 0 || audio.getNumSamples() <= 0 || audio.getNumChannels() <= 0)
+        return detail;
+    const double perPair = rate / kDetailPerSecond;
+    const auto pairs = static_cast<size_t>(std::ceil(audio.getNumSamples() / perPair));
+    detail.resize(2 * pairs);
+    for (size_t p = 0; p < pairs; ++p)
+    {
+        detail[2 * p] = std::numeric_limits<float>::max();
+        detail[2 * p + 1] = std::numeric_limits<float>::lowest();
+    }
+    for (int ch = 0; ch < audio.getNumChannels(); ++ch)
+    {
+        const float* data = audio.getReadPointer(ch);
+        for (int i = 0; i < audio.getNumSamples(); ++i)
+        {
+            const size_t p = std::min(pairs - 1, static_cast<size_t>(i / perPair));
+            detail[2 * p] = std::min(detail[2 * p], data[i]);
+            detail[2 * p + 1] = std::max(detail[2 * p + 1], data[i]);
+        }
+    }
+    return detail;
 }
 
 juce::AudioBuffer<float> toRate(const juce::AudioBuffer<float>& audio, int fromRate, int toRate)
@@ -231,6 +258,7 @@ void ReferenceAudioLoader::run()
             job.result->rms = count > 0.0 ? std::sqrt(sum / count) : 0.0;
             // Its envelope, for the lane.
             job.result->peaks = referenceaudio::peaksOf(audio, job.result->rate);
+            job.result->detail = referenceaudio::detailOf(audio, job.result->rate);
         }
 
         {
