@@ -31,6 +31,7 @@
 
 #include <cstdlib>
 #include <memory>
+#include "../../Utils/AudioFileTypes.h"
 
 namespace {
 // The scale of a key that is heard (wizard::auditionStart for where from).
@@ -304,7 +305,7 @@ void MainComponent::wizardChooseFile(int voiceIndex) {
   fileChooser = std::make_unique<juce::FileChooser>(
       forVoice ? TR("dialog.select_audio") : TR("dialog.select_backing"),
       start == juce::File{} ? juce::File{} : start.getParentDirectory(),
-      "*.wav;*.aif;*.aiff;*.flac;*.mp3;*.m4a;*.ogg");
+      audiofiles::patterns());
   juce::Component::SafePointer<MainComponent> safeThis(this);
   fileChooser->launchAsync(
       juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
@@ -431,7 +432,7 @@ void MainComponent::wizardChooseFiles() {
       start = voice;
   fileChooser = std::make_unique<juce::FileChooser>(
       TR("dialog.select_audio"), start == juce::File{} ? juce::File{} : start.getParentDirectory(),
-      "*.wav;*.aif;*.aiff;*.flac;*.mp3;*.m4a;*.ogg");
+      audiofiles::patterns());
   juce::Component::SafePointer<MainComponent> safeThis(this);
   fileChooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles |
                                juce::FileBrowserComponent::canSelectMultipleItems,

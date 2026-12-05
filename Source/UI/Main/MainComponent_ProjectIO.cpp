@@ -17,6 +17,7 @@
 #include "../../Utils/SHA256Utils.h"
 
 #include <cmath>
+#include "../../Utils/AudioFileTypes.h"
 
 void MainComponent::openProjectFile(const juce::File &file, bool remember) {
   if (isLoadingAudio.load())
@@ -346,7 +347,7 @@ void MainComponent::openLoadedProject(const juce::File &file,
                 return;
               fileChooser = std::make_unique<juce::FileChooser>(
                   TR("dialog.select_audio"), juce::File{},
-                  "*.wav;*.mp3;*.flac;*.aiff;*.ogg;*.m4a");
+                  audiofiles::patterns());
               auto chooserFlags = juce::FileBrowserComponent::openMode |
                                   juce::FileBrowserComponent::canSelectFiles;
               juce::Component::SafePointer<MainComponent> safeThis(this);
@@ -482,7 +483,7 @@ void MainComponent::openLinkedProject(const juce::File &file,
             return;
           }
           safeThis->fileChooser = std::make_unique<juce::FileChooser>(
-              TR("dialog.select_audio"), juce::File{}, "*.wav;*.aif;*.aiff;*.flac");
+              TR("dialog.select_audio"), juce::File{}, audiofiles::patterns());
           safeThis->fileChooser->launchAsync(
               juce::FileBrowserComponent::openMode |
                   juce::FileBrowserComponent::canSelectFiles,
@@ -640,7 +641,7 @@ void MainComponent::relinkProjectRecording() {
   }
   fileChooser = std::make_unique<juce::FileChooser>(
       TR("dialog.select_audio"), project->getFilePath().getParentDirectory(),
-      "*.wav;*.aif;*.aiff;*.flac");
+      audiofiles::patterns());
   juce::Component::SafePointer<MainComponent> safeThis(this);
   fileChooser->launchAsync(
       juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
@@ -710,7 +711,7 @@ void MainComponent::askForProjectRecording() {
           return;
         fileChooser = std::make_unique<juce::FileChooser>(
             TR("dialog.select_audio"), juce::File{},
-            "*.wav;*.aif;*.aiff;*.flac");
+            audiofiles::patterns());
         juce::Component::SafePointer<MainComponent> safeThis(this);
         fileChooser->launchAsync(
             juce::FileBrowserComponent::openMode |

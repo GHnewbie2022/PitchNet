@@ -1,6 +1,7 @@
 #include "AudioFileManager.h"
 #include "../../Utils/AudioResampler.h"
 #include "../../Utils/Localization.h"
+#include "../../Utils/AudioFileTypes.h"
 
 AudioFileManager::AudioFileManager() {
   workerThread = std::thread([this]() {
@@ -142,7 +143,7 @@ void AudioFileManager::showOpenDialog(
     return;
 
   fileChooser = std::make_unique<juce::FileChooser>(
-      TR("dialog.select_audio"), juce::File{}, "*.wav;*.mp3;*.flac;*.aiff");
+      TR("dialog.select_audio"), juce::File{}, audiofiles::patterns());
 
   auto chooserFlags = juce::FileBrowserComponent::openMode |
                       juce::FileBrowserComponent::canSelectFiles;

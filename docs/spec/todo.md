@@ -53,8 +53,7 @@
 5. 多條參考軌合起來判調。
 6. 已開專案時，小精靈一次拖多個檔只取第一個。
 7. 外掛裡 JUCE 的確認框（AlertWindow）不跟介面大小。
-8. 檔案過濾清單有 2 處還沒併進 AudioFileTypes.h。
-9. 鎖定（L）目前沒有任何功能讀它。
+8. 鎖定（L）目前沒有任何功能讀它。
 
 （multi-lead.md、tracks-and-session.md、wizard-and-key.md、editing-ui.md）
 

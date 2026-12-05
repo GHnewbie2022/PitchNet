@@ -16,6 +16,7 @@
 #include <map>
 #include <set>
 #include <vector>
+#include "../../Utils/AudioFileTypes.h"
 
 namespace
 {
@@ -1915,7 +1916,7 @@ private:
     {
         juce::Component::SafePointer<Content> safe(this);
         chooser = std::make_unique<juce::FileChooser>(TR("polylab.open_audio"), lastDirectory,
-                                                      "*.wav;*.aif;*.aiff;*.flac;*.mp3;*.ogg;*.m4a");
+                                                      audiofiles::patterns());
         chooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
                              [safe](const juce::FileChooser& fc) {
                                  if (safe == nullptr)
