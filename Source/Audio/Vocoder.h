@@ -42,9 +42,17 @@ public:
   bool loadModel(const juce::File &modelPath);
 
   /**
+   * Loads the model unless it is loaded already. Safe from any thread: loads
+   * never overlap, and one that is under way is waited for (the App loads
+   * the model in the background at start, EditorController::preloadVocoder,
+   * so the first edit does not stop the message thread for it).
+   */
+  bool ensureLoaded(const juce::File &modelPath);
+
+  /**
    * Check if model is loaded.
    */
-  bool isLoaded() const { return loaded; }
+  bool isLoaded() const { return loaded.load(); }
 
   /**
    * Check if ONNX Runtime is available.
@@ -126,7 +134,10 @@ private:
     std::shared_ptr<std::atomic<bool>> cancelFlag;
   };
 
-  bool loaded = false;
+  std::atomic<bool> loaded{false};
+  // Held through a load (loadModel, ensureLoaded, reloadModel).
+  std::mutex loadMutex;
+  bool loadModelLocked(const juce::File &modelPath);
   int sampleRate = 44100;
   int hopSize = 512;
   int numMels = 128;

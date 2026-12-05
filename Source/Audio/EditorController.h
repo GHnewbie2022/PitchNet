@@ -77,6 +77,10 @@ public:
   }
 
   void reloadInferenceModels(bool async);
+  // The vocoder's model loaded on a thread of its own, once (it is called
+  // with the pitch models' load): the first edit would otherwise load it on
+  // the message thread, about 74 ms.
+  void preloadVocoder();
   bool isSelectedPitchDetectorLoaded() const;
   // Diagnostics: RMVPE, FCPE and SwiftF0 F0 on their own frame grids, from
   // the last Ensemble analysis (empty after a single-detector one).
@@ -211,6 +215,8 @@ private:
   std::function<void()> pendingReload;
   std::condition_variable reloadFinished;
   std::thread modelReloadThread;
+  std::thread vocoderPreloadThread;
+  std::atomic<bool> vocoderPreloadStarted{false};
 
   // Async load state
   std::thread loaderThread;

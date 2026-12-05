@@ -244,7 +244,7 @@ void MainComponent::openLoadedProject(const juce::File &file,
                     vocoder && !vocoder->isLoaded()) {
                   auto modelPath = PlatformPaths::getVocoderModelFile();
                   if (modelPath.exists()) {
-                    if (!vocoder->loadModel(modelPath)) {
+                    if (!vocoder->ensureLoaded(modelPath)) {
                       juce::AlertWindow::showMessageBoxAsync(
                           juce::AlertWindow::WarningIcon, TR("error.inference_failed"),
                           TR("error.vocoder_load_failed") + "\n" +
@@ -835,7 +835,7 @@ void MainComponent::loadAudioFile(const juce::File &file,
             vocoder && !vocoder->isLoaded()) {
           auto modelPath = PlatformPaths::getVocoderModelFile();
           if (modelPath.exists()) {
-            if (!vocoder->loadModel(modelPath)) {
+            if (!vocoder->ensureLoaded(modelPath)) {
               juce::AlertWindow::showMessageBoxAsync(
                   juce::AlertWindow::WarningIcon, TR("error.inference_failed"),
                   TR("error.vocoder_load_failed") + "\n" +

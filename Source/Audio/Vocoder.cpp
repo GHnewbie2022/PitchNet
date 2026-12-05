@@ -315,6 +315,20 @@ Vocoder::resolvePreferredModelFile(const juce::File &requestedModelPath) const
 
 bool Vocoder::loadModel(const juce::File &modelPath)
 {
+  const std::lock_guard<std::mutex> lock(loadMutex);
+  return loadModelLocked(modelPath);
+}
+
+bool Vocoder::ensureLoaded(const juce::File &modelPath)
+{
+  const std::lock_guard<std::mutex> lock(loadMutex);
+  if (loaded.load())
+    return true;
+  return loadModelLocked(modelPath);
+}
+
+bool Vocoder::loadModelLocked(const juce::File &modelPath)
+{
   const auto preferredModelPath = resolvePreferredModelFile(modelPath);
 #if __APPLE__
   if (preferredModelPath.hasFileExtension("mlmodelc") ||
@@ -1309,8 +1323,9 @@ bool Vocoder::reloadModel()
     return false;
   }
 
-  // Lock to prevent reload during inference
+  // Lock to prevent reload during inference, and during another load
   std::lock_guard<std::mutex> lock(inferenceMutex);
+  std::lock_guard<std::mutex> loading(loadMutex);
 
   log("Reloading model with new settings...");
 
@@ -1331,7 +1346,7 @@ bool Vocoder::reloadModel()
   usingCoreMLModel = false;
 #endif
 
-  return loadModel(modelFile);
+  return loadModelLocked(modelFile);
 }
 
 #ifdef HAVE_ONNXRUNTIME

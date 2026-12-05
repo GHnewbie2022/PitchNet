@@ -4550,7 +4550,7 @@ void MainComponent::setHostAudio(const juce::AudioBuffer<float> &buffer,
           auto modelPath = PlatformPaths::getVocoderModelFile();
           if (modelPath.exists())
           {
-            if (!vocoder->loadModel(modelPath))
+            if (!vocoder->ensureLoaded(modelPath))
             {
               juce::AlertWindow::showMessageBoxAsync(
                   juce::AlertWindow::WarningIcon, TR("error.inference_failed"),

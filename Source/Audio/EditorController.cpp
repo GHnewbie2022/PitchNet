@@ -153,6 +153,8 @@ EditorController::~EditorController()
   requestShutdown();
   if (modelReloadThread.joinable())
     modelReloadThread.join();
+  if (vocoderPreloadThread.joinable())
+    vocoderPreloadThread.join();
   if (loaderThread.joinable())
     loaderThread.join();
   if (loaderJoinerThread.joinable())
@@ -178,10 +180,30 @@ GPUProvider EditorController::getProviderFromDevice(
   return GPUProvider::CPU;
 }
 
+void EditorController::preloadVocoder()
+{
+  if (!vocoder || vocoder->isLoaded() || shuttingDown.load() ||
+      vocoderPreloadStarted.exchange(true))
+    return;
+  const auto modelPath = PlatformPaths::getVocoderModelFile();
+  if (!modelPath.exists())
+    return; // said when a project needs it (the paths that load it)
+  vocoderPreloadThread = std::thread([this, modelPath]()
+                                     {
+    if (shuttingDown.load())
+      return;
+    const auto started = juce::Time::getMillisecondCounterHiRes();
+    const bool ok = vocoder->ensureLoaded(modelPath);
+    LOG("EditorController: vocoder preloaded in background (" +
+        juce::String(ok ? "ok" : "failed") + ", " +
+        juce::String(juce::Time::getMillisecondCounterHiRes() - started, 1) + " ms)"); });
+}
+
 void EditorController::reloadInferenceModels(bool async)
 {
   if (shuttingDown.load())
     return;
+  preloadVocoder();
   auto provider = getProviderFromDevice(device);
   int resolvedDeviceId = deviceId < 0 ? 0 : deviceId;
 
@@ -775,8 +797,10 @@ void EditorController::resynthesizeIncrementalAsync(
     if (onProgress)
       onProgress(TR("progress.loading_vocoder"));
 
+    // Normally loaded already (preloadVocoder); if that is still under way
+    // this waits for it rather than loading a second time.
     auto modelPath = PlatformPaths::getVocoderModelFile();
-    if (!modelPath.exists() || !vocoder->loadModel(modelPath))
+    if (!modelPath.exists() || !vocoder->ensureLoaded(modelPath))
     {
       if (onComplete)
         onComplete(false);
@@ -1408,7 +1432,7 @@ void EditorController::analyzeAudioImpl(
 
   if (modelPath.exists() && !vocoder->isLoaded())
   {
-    if (vocoder->loadModel(modelPath))
+    if (vocoder->ensureLoaded(modelPath))
     {
       switchToClassicIfVocoderOnCpu();
     }
