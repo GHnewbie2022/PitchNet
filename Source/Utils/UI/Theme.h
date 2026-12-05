@@ -7,9 +7,10 @@
 #include <typeinfo>
 
 // ── Colour schemes (editing-ui.md, "配色") ─────────────────────────────
-// Seven schemes the user picks from on the parameter panel (the user,
-// 2026-12-05): the default, the one the app always had, and six quieter
-// ones. Everything drawn reads the scheme in force through this header; no
+// Five schemes the user picks from on the parameter panel (the user,
+// 2026-12-05): the default, the one the app always had, and four quieter
+// ones (港曉 and 霧鼠 were tried and taken out the same day: too little
+// contrast). Everything drawn reads the scheme in force through this header; no
 // colour is written into a component any more. The default scheme draws
 // every pixel as before: each function here gives back exactly what it was
 // handed while the default is in force.
@@ -21,11 +22,9 @@ enum class Scheme
     aizome,       // 藍染
     moonHaze,     // 月霞
     fuji,         // 富士
-    harbor,       // 港曉
-    mouseGrey,    // 霧鼠
     persimmon     // 柿霞
 };
-constexpr int kSchemeCount = 7;
+constexpr int kSchemeCount = 5;
 
 /** The scheme at this place in the menu (out of range: the default). */
 Scheme schemeAt(int index);

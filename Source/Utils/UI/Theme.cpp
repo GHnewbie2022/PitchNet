@@ -55,20 +55,6 @@ const Fields& fieldsOf(Scheme scheme)
                              {0xFF7F95BEu, 0xFFA498B8u, 0xFFD2A6A0u, 0xFFE68A72u},
                              {0xFF5F76A0u, 0xFF827698u, 0xFFAE827Cu, 0xFFC0664Eu},
                              false};
-    static const Fields harbor{0xFF50566Au, 0xFF5A6076u, 0xFF5E647Au, 0xFF6A7086u, 0xFF7E8498u,
-                               0xFFF8ECE6u, 0xFFD6CACAu, 0xFFECB8AAu,
-                               0xFF656B81u, 0xFF61677Du, 0xFF555B70u, 0xFF6E748Au, 0xFF596075u,
-                               0xFFFFFFFFu, 0xFFDCD0D0u,
-                               {0xFF2E4A78u, 0xFF5C4C78u, 0xFF8C5656u, 0xFFA64032u},
-                               {0xFF203660u, 0xFF463A60u, 0xFF704040u, 0xFF862C20u},
-                               false};
-    static const Fields mouseGrey{0xFF4E525Cu, 0xFF5A5F6Au, 0xFF5F646Eu, 0xFF6B707Bu, 0xFF7E838Eu,
-                                  0xFFF2EDE4u, 0xFFCEC9C0u, 0xFFE8CFA4u,
-                                  0xFF666B75u, 0xFF626771u, 0xFF575B65u, 0xFF6E737Eu, 0xFF5A5E68u,
-                                  0xFFFFFFFFu, 0xFFD8D2C6u,
-                                  {0xFF3F5A7Eu, 0xFF5C5470u, 0xFF8A6A4Au, 0xFF8E3E2Cu},
-                                  {0xFF2C4462u, 0xFF463F58u, 0xFF6E5236u, 0xFF6E2A1Au},
-                                  false};
     static const Fields persimmon{0xFFE2D8D3u, 0xFFD7CBC5u, 0xFFEEE6E2u, 0xFFF8F2EFu, 0xFFD3BEB8u,
                                   0xFF2C2A30u, 0xFF7A6E70u, 0xFFD45530u,
                                   0xFFEDE4E0u, 0xFFE9E0DBu, 0xFFDDD0CAu, 0xFFF8F2EFu, 0xFFDCD0CAu,
@@ -81,8 +67,6 @@ const Fields& fieldsOf(Scheme scheme)
     case Scheme::aizome: return aizome;
     case Scheme::moonHaze: return moonHaze;
     case Scheme::fuji: return fuji;
-    case Scheme::harbor: return harbor;
-    case Scheme::mouseGrey: return mouseGrey;
     case Scheme::persimmon: return persimmon;
     case Scheme::standard: break;
     }
@@ -391,8 +375,6 @@ juce::String keyOf(Scheme scheme)
     case Scheme::aizome: return "aizome";
     case Scheme::moonHaze: return "moonhaze";
     case Scheme::fuji: return "fuji";
-    case Scheme::harbor: return "harbor";
-    case Scheme::mouseGrey: return "mouse";
     case Scheme::persimmon: return "persimmon";
     case Scheme::standard: break;
     }

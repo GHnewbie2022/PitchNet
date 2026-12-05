@@ -112,7 +112,12 @@ void theKeys()
     CHECK(theme::schemeFromKey({}) == Scheme::standard);
     CHECK(theme::schemeFromKey("purple") == Scheme::standard);
     CHECK(theme::schemeFromKey(" Fuji ") == Scheme::fuji);
-    CHECK(theme::schemeAt(-1) == Scheme::standard && theme::schemeAt(7) == Scheme::standard);
+    CHECK(theme::schemeAt(-1) == Scheme::standard && theme::schemeAt(theme::kSchemeCount) == Scheme::standard);
+    // Five (the user, 2026-12-05: 港曉 and 霧鼠 taken out, too little
+    // contrast); one of them stored before reads as the default.
+    CHECK(theme::kSchemeCount == 5);
+    CHECK(theme::schemeFromKey("harbor") == Scheme::standard);
+    CHECK(theme::schemeFromKey("mouse") == Scheme::standard);
 }
 
 void theNames()
@@ -121,12 +126,12 @@ void theNames()
     const auto was = languages.getLanguage();
     // The user, 2026-12-05: no 暗, 中 or 亮 after the names.
     languages.setLanguage("zh-TW");
-    const char* const zhTW[] = {"預設・科技風", "藍染", "月霞", "富士", "港曉", "霧鼠", "柿霞"};
+    const char* const zhTW[] = {"預設・科技風", "藍染", "月霞", "富士", "柿霞"};
     for (int i = 0; i < theme::kSchemeCount; ++i)
         CHECK(TR(theme::nameKey(theme::schemeAt(i))) == juce::String::fromUTF8(zhTW[i]));
     CHECK(TR("param.colour_scheme") == juce::String::fromUTF8("配色"));
     languages.setLanguage("ja");
-    CHECK(TR("theme.harbor") == juce::String::fromUTF8("港暁"));
+    CHECK(TR("theme.default") == juce::String::fromUTF8("デフォルト・テック"));
     for (const char* code : {"en", "es", "pt", "ru", "ko", "zh", "ja", "zh-TW"})
     {
         languages.setLanguage(code);
@@ -208,7 +213,7 @@ void keptColoursFollow()
         theme::keep(other, [&calls, i](juce::Component&) { calls += i; });
     CHECK(calls == 3); // each applied when kept
     calls = 0;
-    theme::setCurrent(Scheme::harbor);
+    theme::setCurrent(Scheme::fuji);
     CHECK(calls == 2); // only the second, once
 
     // One that went away is forgotten.
@@ -347,10 +352,10 @@ void theSetting()
 
     SettingsManager settings; // reads the user's file; nothing is saved
     const auto stored = settings.getColourScheme();
-    settings.setColourScheme("harbor");
-    CHECK(settings.getColourScheme() == "harbor");
-    settings.followColourScheme("mouse"); // another window of this process chose
-    CHECK(settings.getColourScheme() == "mouse");
+    settings.setColourScheme("fuji");
+    CHECK(settings.getColourScheme() == "fuji");
+    settings.followColourScheme("aizome"); // another window of this process chose
+    CHECK(settings.getColourScheme() == "aizome");
     juce::ignoreUnused(stored);
 }
 
@@ -367,8 +372,8 @@ void inThePanel()
         CHECK(picker.isVisible() && picker.getWidth() > 0 && picker.getBottom() <= panel.getHeight());
         CHECK(picker.getButtonText() == TR("theme.fuji")); // the one in force when made
         // Chosen elsewhere (another window): it follows.
-        theme::setCurrent(Scheme::harbor);
-        CHECK(picker.getButtonText() == TR("theme.harbor"));
+        theme::setCurrent(Scheme::aizome);
+        CHECK(picker.getButtonText() == TR("theme.aizome"));
         panel.setColourScheme(Scheme::standard);
         CHECK(picker.getButtonText() == TR("theme.default"));
     }
