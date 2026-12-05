@@ -2135,6 +2135,21 @@ void MainComponent::applyUiScale(int percent)
                               maxBounds.getWidth(), bounds.getWidth()),
                  juce::jlimit(juce::jmin(constraints.minHeight, maxBounds.getHeight()),
                               maxBounds.getHeight(), bounds.getHeight()));
+  // A start screen showing: grow the window so its card keeps its full size,
+  // as far as the screen allows (the content, under the title bar).
+  std::optional<juce::Point<int>> card;
+  if (welcomeOverlay != nullptr && welcomeOverlay->isVisible())
+    card = welcomeOverlay->naturalCardSize();
+  else if (wizardIsShowing())
+    card = juce::Point<int>(kWizardCardWidth, kWizardCardHeight);
+  auto limit = maxBounds;
+  if (card.has_value())
+    if (auto *peer = window->getPeer())
+      if (const auto frame = peer->getFrameSizeIfPresent()) // in screen points
+        limit = limit.withTrimmedTop(juce::roundToInt(static_cast<float>(frame->getTop()) /
+                                                      uiscale::factor(fitted)));
+  if (card.has_value())
+    bounds = WindowSizing::grownToHold(bounds, WindowSizing::startScreenRoom(*card), limit);
   window->setBounds(bounds.constrainedWithin(maxBounds));
 }
 

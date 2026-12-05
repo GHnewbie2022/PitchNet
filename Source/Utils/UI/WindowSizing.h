@@ -54,6 +54,38 @@ inline std::optional<juce::Point<int>> rememberedSizeToApply(bool pluginMode, bo
   return rememberedSizeToApply(pluginMode, width, height);
 }
 
+/**
+ * The start screens' cards are drawn 1.3 times their own size, with 40
+ * points around them; smaller only when the window cannot hold that.
+ */
+constexpr float kStartScreenScale = 1.3f;
+constexpr float kStartScreenMargin = 40.0f;
+
+/** The room, in points, a start screen's card needs to be drawn at its full size. */
+inline juce::Point<int> startScreenRoom(juce::Point<int> cardSize)
+{
+  return {static_cast<int>(std::ceil((static_cast<float>(cardSize.x) + kStartScreenMargin) * kStartScreenScale)),
+          static_cast<int>(std::ceil((static_cast<float>(cardSize.y) + kStartScreenMargin) * kStartScreenScale))};
+}
+
+/**
+ * The window grown, around its centre, to hold `room` - never made smaller,
+ * never larger than `limit` and moved inside it. A larger interface size
+ * chosen on a start screen leaves the window as large on screen as before,
+ * so in points it shrank and the card shrank with it: 150 % and 200 % came
+ * out the same size (2026-12-05, the user: "150 跟 200 一樣大"). The window
+ * now grows instead, as far as the screen allows.
+ */
+inline juce::Rectangle<int> grownToHold(juce::Rectangle<int> window, juce::Point<int> room,
+                                        juce::Rectangle<int> limit)
+{
+  const int width = juce::jmin(juce::jmax(window.getWidth(), room.x), limit.getWidth());
+  const int height = juce::jmin(juce::jmax(window.getHeight(), room.y), limit.getHeight());
+  if (width <= window.getWidth() && height <= window.getHeight())
+    return window;
+  return window.withSizeKeepingCentre(width, height).constrainedWithin(limit);
+}
+
 const juce::Displays::Display *getPrimaryDisplay();
 const juce::Displays::Display *getDisplayForComponent(
     const juce::Component *component);

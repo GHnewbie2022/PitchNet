@@ -547,6 +547,46 @@ void aRememberedSizeInTheStandaloneOnly()
     CHECK(!WindowSizing::rememberedSizeToApply(false, false, 0, 689));
 }
 
+// 2026-12-05 (the user: "150 跟 200 一樣大"): a larger interface size chosen
+// on a start screen left the window as large on screen, the card shrank to
+// fit it, and at 150 % and 200 % it came out 910 screen points high both
+// times. The window grows to hold the card at 1.3, as far as the screen goes.
+void theStartScreenWindowGrows()
+{
+    using WindowSizing::grownToHold;
+    using WindowSizing::startScreenRoom;
+    const juce::Point<int> card{620, 492}; // the welcome card, 5 recent files
+    const auto room = startScreenRoom(card);
+    CHECK(room.x == 858 && room.y == 692);
+    // That room holds the card at its full 1.3.
+    CHECK(static_cast<float>(room.x) / (620.0f + WindowSizing::kStartScreenMargin) >= 1.3f);
+    CHECK(static_cast<float>(room.y) / (492.0f + WindowSizing::kStartScreenMargin) >= 1.3f);
+
+    // The user's window at 200 %: 752 x 492 points, the screen 1280 x 693
+    // under the title bar. It grows around its centre to 858 x 692.
+    const juce::Rectangle<int> screen{0, 14, 1280, 693};
+    const auto at200 = grownToHold({264, 114, 752, 492}, room, screen);
+    CHECK(at200.getWidth() == 858 && at200.getHeight() == 692);
+    CHECK(screen.contains(at200));
+    CHECK(std::abs(at200.getCentreX() - juce::Rectangle<int>(264, 114, 752, 492).getCentreX()) <= 1);
+    // At 150 % the same window is 1003 x 656: only its height grows.
+    const auto at150 = grownToHold({100, 100, 1003, 656}, room, {0, 19, 1706, 924});
+    CHECK(at150.getWidth() == 1003 && at150.getHeight() == 692);
+    // So on screen the card is 1.3 x 2 x 492 at 200 % and 1.3 x 1.5 x 492 at
+    // 150 %: no longer the same.
+
+    // Never smaller, and untouched when it already holds the card.
+    const juce::Rectangle<int> big{10, 20, 1200, 800};
+    CHECK(grownToHold(big, room, {0, 0, 2560, 1400}) == big);
+    // A screen too small: as large as the screen, inside it.
+    const auto small = grownToHold({0, 0, 700, 400}, room, {0, 10, 800, 600});
+    CHECK(small.getWidth() == 800 && small.getHeight() == 600 && small.getY() == 10);
+    // Moved back inside when growing pushed it off the screen.
+    const auto edge = grownToHold({1000, 600, 700, 400}, room, {0, 0, 1920, 1080});
+    CHECK(edge.getRight() <= 1920 && edge.getBottom() <= 1080);
+    CHECK(edge.getWidth() == 858 && edge.getHeight() == 692);
+}
+
 // 2026-12-02 (L15): the window could not be made narrower than 960 points
 // of the interface (1920 screen points at 200 %). The toolbar folds as it
 // narrows - the tools off the centre, the note colour as its dot, the logo
@@ -663,6 +703,7 @@ int main()
 {
     juce::ScopedJuceInitialiser_GUI juce;
     aRememberedSizeInTheStandaloneOnly();
+    theStartScreenWindowGrows();
     theTimeCardARowEach();
     theToolbarFoldsWhenNarrow();
     theSizes();

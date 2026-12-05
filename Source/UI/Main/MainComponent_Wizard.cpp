@@ -16,6 +16,7 @@
 //   confirm   the project's key and its changes of key, one step of the
 //             history (KeyChangeAction).
 
+#include "../../Utils/UI/WindowSizing.h"
 #include "../MainComponent.h"
 
 #include "../../Audio/AccompanimentPick.h"
@@ -83,11 +84,13 @@ void MainComponent::layOutStartScreen(juce::Component &overlay, juce::Point<int>
   // only when the window cannot hold the card with a margin around it - and
   // below its own size too, in a window down to half the screen (the user,
   // 2026-12-02), rather than cut off.
-  constexpr float kStartScreenScale = 1.3f;
+  // The window grows to hold them when the interface size is changed on
+  // them (WindowSizing::grownToHold).
+  using WindowSizing::kStartScreenMargin;
   constexpr float kSmallestScale = 0.4f;
-  constexpr float kMargin = 40.0f;
+  constexpr float kMargin = kStartScreenMargin;
   const float scale = juce::jlimit(
-      kSmallestScale, kStartScreenScale,
+      kSmallestScale, WindowSizing::kStartScreenScale,
       std::min(static_cast<float>(getWidth()) / (static_cast<float>(cardSize.x) + kMargin),
                static_cast<float>(getHeight()) / (static_cast<float>(cardSize.y) + kMargin)));
   overlay.setTransform(juce::AffineTransform::scale(scale));
