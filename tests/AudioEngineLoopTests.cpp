@@ -412,6 +412,57 @@ void aHeldToneStaysSteady()
     }
 }
 
+// 8b. A held tone while the device changes rate: not heard until
+// convertForDeviceRate gives it again converted with r8brain (no
+// interpolation; the user, 2026-12-05: "全部都走 r8brain"), then steady at
+// its own pitch.
+int crossingsPerSecond(const juce::AudioBuffer<float> &out, int from, int count, double rate)
+{
+    int crossings = 0;
+    for (int i = from + 1; i < from + count; ++i)
+        if ((out.getSample(0, i) >= 0.0f) != (out.getSample(0, i - 1) >= 0.0f))
+            ++crossings;
+    return static_cast<int>(std::lround(crossings * rate / count));
+}
+
+void aHeldToneThroughARateChange()
+{
+    const int overlap = 8192;
+    juce::AudioBuffer<float> voice(1, static_cast<int>(kRate * 3));
+    voice.clear();
+    const auto tone = auditionshape::makeLoopTone(440.0, kRate, 1.0, overlap, 0.18f, 256);
+    AudioEngine engine;
+    engine.setEdgeFades(false);
+    engine.prepareToPlay(kBlock, kRate);
+    engine.loadWaveform(voice, static_cast<int>(kRate), false);
+    engine.beginAuditionLoop(tone, static_cast<int>(kRate), false, overlap);
+    auto out = playBlocks(engine, 100);
+    CHECK(std::abs(crossingsPerSecond(out, 4800, 48000, kRate) - 880) <= 4); // (whole periods in its loop: about 440 Hz)
+
+    engine.prepareToPlay(kBlock, 44100.0); // the device now runs at 44.1 kHz
+    out = playBlocks(engine, 20);
+    CHECK(out.getMagnitude(0, 0, out.getNumSamples()) == 0.0f); // not converted yet: silent
+
+    engine.convertForDeviceRate();
+    CHECK(engine.isAuditioning());
+    out = playBlocks(engine, 200); // 2.3 s at 44.1 kHz, through a join
+    // 440 Hz still (read as if at 44.1 kHz, it would be 479 Hz), steady.
+    const int crossings = crossingsPerSecond(out, 8192, 44100, 44100.0);
+    float lowest = 1.0f, highest = 0.0f;
+    for (int start = 8192; start + 220 <= out.getNumSamples(); start += 220)
+    {
+        float peak = 0.0f;
+        for (int i = start; i < start + 220; ++i)
+            peak = std::max(peak, std::abs(out.getSample(0, i)));
+        lowest = std::min(lowest, peak);
+        highest = std::max(highest, peak);
+    }
+    std::printf("  8b. through a rate change: %d crossings a second, loudness %.4f to %.4f\n",
+                crossings, lowest, highest);
+    CHECK(std::abs(crossings - 880) <= 4);
+    CHECK(lowest > 0.18f * 0.98f && highest < 0.18f * 1.02f);
+}
+
 // 9. The stream's edges (2026-12-04, the user: "被空白鍵打斷開始播放時都有
 // clicking 硬切，連單純空白鍵自己開始結束也會有硬切 … 希望要有 fade 處理"): what
 // plays is faded in where it begins (8 ms) and, where it stops, jumps or gives
@@ -720,6 +771,7 @@ int main()
     seekingEndsIt();
     aHeldNoteLetGoFadesOut();
     aHeldToneStaysSteady();
+    aHeldToneThroughARateChange();
     theStreamsEdges();
     std::printf("AudioEngineLoopTests: all passed\n");
     return 0;

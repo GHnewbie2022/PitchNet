@@ -206,41 +206,35 @@ void AudioEngine::renderNextBlock(
     auto *outputBuffer = bufferToFill.buffer;
     const int numOutputSamples = bufferToFill.numSamples;
     const int startSample = bufferToFill.startSample;
-    auto renderLoopSample = [this](const juce::AudioBuffer<float> &waveform,
-                                   int sampleRate, int loopOverlap,
-                                   double &position) {
+    // Sample for sample: the take is at the device's rate (converted with
+    // r8brain in beginAuditionLoop, again in convertForDeviceRate). One at
+    // another rate - the moment between a device rate change and that - is
+    // not heard and does not move.
+    const int deviceRate = static_cast<int>(std::lround(currentSampleRate));
+    auto renderLoopSample = [](const juce::AudioBuffer<float> &waveform,
+                               int loopOverlap, double &position) {
       const int sampleCount = waveform.getNumSamples();
       const int overlap =
           std::min(std::max(1, loopOverlap), std::max(1, sampleCount / 2));
-      const double overlapStart = static_cast<double>(sampleCount - overlap);
-      const double sampleRatio = currentSampleRate > 0.0
-                                     ? static_cast<double>(sampleRate) / currentSampleRate
-                                     : 1.0;
-      auto sampleAt = [&waveform, sampleCount](double samplePosition) {
-        samplePosition = juce::jlimit(0.0,
-                                      static_cast<double>(sampleCount - 1),
-                                      samplePosition);
-        const int left = static_cast<int>(samplePosition);
-        const int right = std::min(sampleCount - 1, left + 1);
-        const float fraction = static_cast<float>(samplePosition - left);
-        const auto *data = waveform.getReadPointer(0);
-        return data[left] + fraction * (data[right] - data[left]);
-      };
-
-      float value = sampleAt(position);
-      if (position >= overlapStart) {
+      const int overlapStart = sampleCount - overlap;
+      const auto *data = waveform.getReadPointer(0);
+      const int at = juce::jlimit(0, sampleCount - 1, static_cast<int>(position));
+      float value = data[at];
+      if (at >= overlapStart) {
         // (AuditionShape.h: gains that add up to 1, so a steady tone made to
         // loop stays steady. At equal power a held piano key swelled and
         // sank at every join.)
-        const float t = static_cast<float>((position - overlapStart) / overlap);
+        const float t = static_cast<float>(at - overlapStart) / static_cast<float>(overlap);
         value = value * auditionshape::joinTail(t) +
-                sampleAt(position - overlapStart) * auditionshape::joinHead(t);
+                data[at - overlapStart] * auditionshape::joinHead(t);
       }
-      position += sampleRatio;
+      position = static_cast<double>(at + 1);
       while (position >= sampleCount)
         position -= static_cast<double>(sampleCount - overlap);
       return value;
     };
+    const bool heard = auditionSampleRate == deviceRate;
+    const bool previousHeard = previousAuditionSampleRate == deviceRate;
 
     outputBuffer->clear(startSample, numOutputSamples);
     auto *output = outputBuffer->getWritePointer(0, startSample);
@@ -248,17 +242,18 @@ void AudioEngine::renderNextBlock(
     double previousPosition = previousAuditionReadPosition.load();
     int transitionRemaining = auditionTransitionSamplesRemaining.load();
     const int transitionTotal = auditionTransitionSamplesTotal.load();
-    for (int i = 0; i < numOutputSamples; ++i) {
-      float value = renderLoopSample(auditionWaveform, auditionSampleRate,
-                                     auditionLoopOverlap, position);
+    for (int i = 0; heard && i < numOutputSamples; ++i) {
+      float value = renderLoopSample(auditionWaveform, auditionLoopOverlap, position);
       if (transitionRemaining > 0 && transitionTotal > 0 &&
           previousAuditionWaveform.getNumSamples() > 0) {
         const float t = 1.0f - static_cast<float>(transitionRemaining) /
                                     static_cast<float>(transitionTotal);
-        const float oldValue = renderLoopSample(previousAuditionWaveform,
-                                                previousAuditionSampleRate,
-                                                previousAuditionLoopOverlap,
-                                                previousPosition);
+        // (The one before a device rate change is not heard: from silence.)
+        const float oldValue =
+            previousHeard ? renderLoopSample(previousAuditionWaveform,
+                                             previousAuditionLoopOverlap,
+                                             previousPosition)
+                          : 0.0f;
         value = oldValue * std::cos(t * juce::MathConstants<float>::halfPi) +
                 value * std::sin(t * juce::MathConstants<float>::halfPi);
         --transitionRemaining;
@@ -873,6 +868,13 @@ void AudioEngine::convertForDeviceRate() {
     const auto source = deviceSourceWaveform; // loadWaveform replaces it
     loadWaveform(source, deviceSourceSampleRate, true);
   }
+  // A note held: its take again, converted from what it was made at, from
+  // where it had got to.
+  if (auditionSource.getNumSamples() > 0 && auditionActive.load() &&
+      auditionReleaseRemaining.load() == 0) {
+    const auto source = auditionSource; // beginAuditionLoop replaces it
+    beginAuditionLoop(source, auditionSourceRate, true, auditionSourceOverlap);
+  }
   // A scale half played is not worth converting: it is played again.
   stopOverlay();
   // The layers are their owner's to give again, at the rate there is now.
@@ -1150,6 +1152,11 @@ void AudioEngine::beginAuditionLoop(const juce::AudioBuffer<float> &sourceBuffer
                                     int loopOverlapSamples) {
   if (sourceBuffer.getNumSamples() <= 0)
     return;
+  // Kept as given, for a device rate change (convertForDeviceRate).
+  if (&sourceBuffer != &auditionSource)
+    auditionSource.makeCopyOf(sourceBuffer);
+  auditionSourceRate = sourceSampleRate;
+  auditionSourceOverlap = loopOverlapSamples;
   int sampleRate = sourceSampleRate;
   const auto buffer = toDeviceRate(sourceBuffer, sampleRate);
   // The overlap is in the source's samples: converted along with the audio,
@@ -1179,10 +1186,14 @@ void AudioEngine::beginAuditionLoop(const juce::AudioBuffer<float> &sourceBuffer
   }
   const bool continuing = keepPosition && auditionActive.load() &&
                           auditionWaveform.getNumSamples() > 0;
+  // (At another rate than the take it follows - a device rate change - the
+  // place is taken over in time.)
   const double carriedPosition =
       continuing ? juce::jlimit(0.0,
                                 static_cast<double>(buffer.getNumSamples() - 1),
-                                auditionReadPosition.load())
+                                std::floor(auditionReadPosition.load() *
+                                           static_cast<double>(sampleRate > 0 ? sampleRate : auditionSampleRate) /
+                                           static_cast<double>(auditionSampleRate)))
                  : 0.0;
   auditionWaveform.makeCopyOf(buffer);
   auditionSampleRate = sampleRate > 0 ? sampleRate : waveformSampleRate;

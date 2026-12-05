@@ -226,6 +226,11 @@ private:
   int waveformSampleRate = 44100;
   juce::AudioBuffer<float> auditionWaveform;
   int auditionSampleRate = 44100;
+  // The held take as it was given (message thread): converted again when the
+  // device changes rate.
+  juce::AudioBuffer<float> auditionSource;
+  int auditionSourceRate = 0;
+  int auditionSourceOverlap = 8192;
   juce::AudioBuffer<float> previousAuditionWaveform;
   int previousAuditionSampleRate = 44100;
   int auditionLoopOverlap = 8192;
