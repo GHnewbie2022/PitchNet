@@ -76,6 +76,9 @@ public:
   }
 
   void cancel() { finish(false); }
+  // Removal comes a moment after finishing, so a finished popup may still
+  // be on screen; it no longer counts as open.
+  bool isOpen() const { return !finished; }
 
   void paint(juce::Graphics &g) override
   {
@@ -181,6 +184,15 @@ void dismissPopup()
 {
   if (auto *content = activePopup.getComponent())
     content->cancel();
+}
+
+bool dismissIfShowing()
+{
+  auto *content = activePopup.getComponent();
+  if (content == nullptr || !content->isOpen())
+    return false;
+  content->cancel();
+  return true;
 }
 
 void showPopup(juce::Component *parent, juce::Rectangle<int> anchorBounds,

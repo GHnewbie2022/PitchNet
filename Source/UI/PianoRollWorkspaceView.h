@@ -23,6 +23,8 @@ public:
   void setProject(Project *project);
   void dismissPitchCenterPopup();
   void showPitchCenterPopup();
+  // Opens the pitch macro popup, or cancels and closes it when it is open.
+  void togglePitchCenterPopup();
   std::function<std::vector<TrackPitchMacroTarget>()> getTrackPitchMacroTargets;
   void refreshOverview();
   void repaintOverviewViewport();

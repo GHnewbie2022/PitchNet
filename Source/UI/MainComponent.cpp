@@ -1269,7 +1269,7 @@ MainComponent::MainComponent(bool enableAudioDevice)
   };
   toolbar.onCorrectPitchCenter = [this]
   {
-    pianoRollView.showPitchCenterPopup();
+    pianoRollView.togglePitchCenterPopup();
   };
   toolbar.setUndoRedoEnabled(historyCanUndo(), historyCanRedo());
 

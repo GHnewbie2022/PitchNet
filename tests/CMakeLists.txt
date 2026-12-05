@@ -258,3 +258,8 @@ if(APPLE)
         COMMAND ${CMAKE_COMMAND} -E create_symlink "${ONNXRUNTIME_LIBRARY}"
                 "${CMAKE_BINARY_DIR}/Frameworks/libonnxruntime.dylib")
 endif()
+
+add_executable(QuantizePitchDialogTests QuantizePitchDialogTests.cpp)
+target_link_libraries(QuantizePitchDialogTests PRIVATE pitchnet_ui)
+target_compile_features(QuantizePitchDialogTests PRIVATE cxx_std_17)
+add_test(NAME QuantizePitchDialogTests COMMAND QuantizePitchDialogTests)

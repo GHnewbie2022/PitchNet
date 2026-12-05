@@ -287,6 +287,13 @@ void PianoRollWorkspaceView::dismissPitchCenterPopup()
   QuantizePitchDialog::dismissPopup();
 }
 
+void PianoRollWorkspaceView::togglePitchCenterPopup()
+{
+  if (QuantizePitchDialog::dismissIfShowing())
+    return;
+  showPitchCenterPopup();
+}
+
 void PianoRollWorkspaceView::showPitchCenterPopup()
 {
   dismissPitchCenterPopup();

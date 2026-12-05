@@ -26,4 +26,9 @@ void showPopup(juce::Component *parent,
 // Cancels the active preview, if any, and removes its popup.
 void dismissPopup();
 
+// Cancels and closes the popup if one is open and not yet finished, as its
+// Cancel button does; returns whether it did. The toolbar's macro button
+// uses it so a second press closes the popup instead of reopening it.
+bool dismissIfShowing();
+
 } // namespace QuantizePitchDialog
