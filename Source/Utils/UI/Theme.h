@@ -107,6 +107,10 @@ inline juce::Colour grey(juce::Colour colour) { return grey(colour.getARGB()); }
  *  as far as the scheme's colours are from the default's (the user, 2026-12-05). */
 juce::Colour hue(juce::uint32 argb);
 inline juce::Colour hue(juce::Colour colour) { return hue(colour.getARGB()); }
+/** A marker that must stand out on the roll (vocal fry kept, R3's outline):
+ *  the default's colour and hue()'s, half each, as the notes in pitch
+ *  accuracy are (the user, 2026-12-05: hue() alone made the fry green dull). */
+juce::Colour marker(juce::uint32 argb);
 /** The default's accents - its orange #FF5600 and the original purple #7C6AFF,
  *  and their lighter and darker kin - as the scheme's accent. */
 juce::Colour accent(juce::uint32 argb);

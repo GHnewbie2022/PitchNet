@@ -7,6 +7,7 @@
 #include "../Source/Utils/UI/Theme.h"
 #include "../Source/UI/Main/SettingsManager.h"
 #include "../Source/UI/ParameterPanel.h"
+#include "../Source/UI/SynthEngineColours.h"
 #include "../Source/Utils/Localization.h"
 #include "TestAssert.h"
 
@@ -72,6 +73,7 @@ void theDefaultIsAsBefore()
     {
         CHECK(theme::grey(argb).getARGB() == argb);
         CHECK(theme::hue(argb).getARGB() == argb);
+        CHECK(theme::marker(argb).getARGB() == argb);
         CHECK(theme::accent(argb).getARGB() == argb);
         CHECK(theme::shade(argb).getARGB() == argb);
         CHECK(theme::onShade(argb).getARGB() == argb);
@@ -287,6 +289,35 @@ void colourKeepsItsMeaning()
     theme::setCurrent(Scheme::standard);
 }
 
+// 2026-12-05 (the user: the fry green went a dull dark green in 藍染): the
+// markers on the roll - fry kept, R3's outline - are the default's colour
+// and hue()'s, half each. In 藍染 the green is #6AA42A where hue() alone
+// gave #567634; its hue kept, brighter and more saturated than hue()'s.
+void markersStandOut()
+{
+    theme::setCurrent(Scheme::aizome);
+    const auto green = synthEngineColour::keptFry();
+    CHECK(std::abs(green.getRed() - 0x6A) <= 1 && std::abs(green.getGreen() - 0xA4) <= 1 &&
+          std::abs(green.getBlue() - 0x2A) <= 1);
+    for (auto scheme : theOthers())
+    {
+        theme::setCurrent(scheme);
+        for (juce::uint32 argb : {0xFF7ED321u, 0xFFFFD60Au})
+        {
+            const juce::Colour was(argb);
+            const auto quiet = theme::hue(argb), marked = theme::marker(argb);
+            CHECK(near(marked, was.interpolatedWith(quiet, 0.5f)));
+            CHECK(hueApart(was, marked) < 0.01f);
+            CHECK(marked.getSaturationHSL() > quiet.getSaturationHSL());
+        }
+        CHECK(synthEngineColour::keptFry() == theme::marker(0xFF7ED321u));
+        CHECK(synthEngineColour::of(Note::SynthEngine::RubberBand) == theme::marker(0xFFFFD60Au));
+    }
+    theme::setCurrent(Scheme::standard);
+    CHECK(synthEngineColour::keptFry().getARGB() == 0xFF7ED321u);
+    CHECK(synthEngineColour::of(Note::SynthEngine::RubberBand).getARGB() == 0xFFFFD60Au);
+}
+
 void theAccompanimentStandsOut()
 {
     theme::setCurrent(Scheme::standard);
@@ -407,6 +438,7 @@ int main()
         keptColoursFollow();
         theGroundsAndGreys();
         colourKeepsItsMeaning();
+        markersStandOut();
         theAccompanimentStandsOut();
         textReads();
         picturesFollow();

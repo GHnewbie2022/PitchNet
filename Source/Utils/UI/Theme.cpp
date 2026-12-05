@@ -446,6 +446,12 @@ juce::Colour hue(juce::uint32 argb)
     return s.scheme == Scheme::standard ? c(argb) : hueIn(s, argb);
 }
 
+juce::Colour marker(juce::uint32 argb)
+{
+    const auto& s = state();
+    return s.scheme == Scheme::standard ? c(argb) : c(argb).interpolatedWith(hueIn(s, argb), 0.5f);
+}
+
 juce::Colour accent(juce::uint32 argb)
 {
     const auto& s = state();

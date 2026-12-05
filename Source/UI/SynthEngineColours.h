@@ -18,7 +18,7 @@ inline bool has(Note::SynthEngine engine) { return engine == Note::SynthEngine::
 inline juce::Colour of(Note::SynthEngine engine)
 {
   juce::ignoreUnused(engine);
-  return theme::hue(0xffffd60au); // yellow
+  return theme::marker(0xffffd60au); // yellow
 }
 
 /**
@@ -28,5 +28,5 @@ inline juce::Colour of(Note::SynthEngine engine)
  * to red by how far the note is off pitch, breath is hatched light blue,
  * sibilance orange, R3 outlined yellow - nothing else on the roll is green.
  */
-inline juce::Colour keptFry() { return theme::hue(0xff7ed321u); }
+inline juce::Colour keptFry() { return theme::marker(0xff7ed321u); }
 } // namespace synthEngineColour
