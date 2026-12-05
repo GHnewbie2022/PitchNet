@@ -32,7 +32,7 @@
 1. 全域（config.json 的 `editPreferences`，一改就存、不必存檔、所有專案與所有外掛視窗共用；使用者決定 2026-12-03：「格線應該是要 global 才對」）：格線、橫軸（時間／節拍）、拖曳吸附的開關與模式、雙擊吸附、工具列 Snap。預設：自適應、節拍、拖曳吸附關（半音階）、雙擊吸附音高置中、Snap 關。
 2. 留在專案：速度、拍號、A4 基準、調性與格線底色的音階模式。MIDI 參考跟著那條人聲軌，除錯紀錄跟著專案。
 3. 專案檔與軌道檔不存、也不讀那 6 個值（舊檔裡有的略過）。
-4. 語言、亮度、介面大小、顯示呼吸聲與齒音本來就在 config.json。歡迎畫面的背景（`welcomeBackdrop`）也在這裡，見 wizard-and-key.md。
+4. 語言、亮度、介面大小、配色、顯示呼吸聲與齒音本來就在 config.json。歡迎畫面的背景（`welcomeBackdrop`）也在這裡，見 wizard-and-key.md。
 5. 「橫軸」區塊每項一行：○ 時間、○ 節拍、拍號、格線、速度，值對齊成一欄。標題叫「橫軸」是使用者指定（叫「時間」會跟選項重名）。
 6. 速度、A4、亮度不吃滾輪（滾輪留給面板捲動）；亮度 Cmd+點回 100%。面板在矮視窗可捲動。
 
@@ -79,12 +79,30 @@
 6. P、S、M 沒登記成全域快速鍵；P 在鋼琴捲軸有鍵盤焦點時可用。
 7. 「依軌道顏色」用宿主經 ARA 給的軌道顏色。
 
-兩邊都有：音符顏色、Snap（J）、自適應格線與全域設定、介面大小（各自的值）、縮放到整首、Loop 橫條規則、淡黃提示。
+兩邊都有：音符顏色、Snap（J）、自適應格線與全域設定、介面大小（各自的值）、配色（同一個值）、縮放到整首、Loop 橫條規則、淡黃提示。
+
+## 10. 配色
+
+1. 7 組，在右側面板「介面」那一格最後一列「配色 ▾」選（使用者決定 2026-12-05）：預設・科技風（原本的樣子）、藍染、月霞、富士、港曉、霧鼠、柿霞（唯一的亮色）。名稱不加暗／中／亮。中、日文用漢字（日文「港暁」）；英、韓、西、葡、俄文用 Aizome、Moon haze、Fuji morning、Harbor dawn、Mouse grey、Persimmon haze，預設那組用各語言原本的「預設」。樣稿：色盤預覽/已選配色_暗到亮.html。
+2. 全域，存 config.json 的 `colourScheme`（default／aizome／moonhaze／fuji／harbor／mouse／persimmon；不認得的值當預設）。獨立版與外掛共用同一個值；同一個 Cubase 裡所有外掛視窗一起換。存檔時只寫自己這邊選過的值，沒選過就保留檔案裡的（跟介面大小同一種做法）。獨立版啟動時、外掛每次開視窗時讀。
+3. 換的那一下：選單關掉後拍下視窗當下的樣子蓋上、換色、淡出 180 ms（同介面大小，見 motion.md 第 3 節）。macOS 標題列由系統畫，直接換。
+4. 預設那組每個像素跟有配色之前一樣。
+5. 各部分怎麼換（Utils/UI/Theme.h）：
+   1. 灰階（底、卡片、邊框、文字）：照原本的亮度，落在該組的工具列、底、卡片、邊框、次要文字、文字之間的對應位置。
+   2. 原本的橘（#FF5600）、紫（#7C6AFF）和它們的深淺：換成該組的強調色。
+   3. 有意義的顏色（錯誤紅、R3 黃、氣泡音綠、呼吸藍、齒音橘、軌道 16 色、調式色、伸縮青與粉紅、M／S／♪、淡黃提示）：色相不變，飽和度不超過該組、亮度照該組跟預設的差移動（使用者 2026-12-05「做法甲」）。存在檔案裡的軌道顏色不變，只改畫出來的。
+   4. 伴奏的預設白（#E6E6E6）：畫成該組文字色與音高曲線色裡跟底色對比較高的那個（使用者 2026-12-05：當初用白色就是要對比最高）。
+   5. 原本的白色、黑色疊層：暗色組照舊用白與深色；柿霞的白色疊層改用文字色（深），黑色疊層也用深色，深色小標籤上的字用卡片色（淺）。
+   6. 寫在亮色底上的字（調性旗、M／S／♪、軌道色上的字）：該組最淺與最深的兩個色裡，在那個底上對比較高的那個。
+   7. 工具列圖示、標誌、游標圖：逐像素換（灰走第 1 條、橘走第 2 條），每組換一次後沿用。
+   8. 鋼琴捲軸留著的圖（音符層、總覽、波形、鎖定色、游標）在換配色後的第一次重畫時重畫一次，之後每格不多做事。
+6. 不換的（使用者 2026-12-05）：macOS 紅黃綠鈕、歡迎畫面 4 種漸層背景與上面的霧面玻璃（玻璃上的字維持原色）、測試用畫面（幀率監看、除錯曲線、PolyLab、傅立葉濾波對話框）。整個視窗的亮度疊層也維持黑白。
+7. 柿霞時 macOS 標題列與系統控制項用淺色外觀，其他組用深色。
 
 ## 限制
 
 1. 外掛裡 JUCE 內建確認框（AlertWindow）不跟外掛介面大小，仍是 100%。
-2. 獨立版與 Cubase 同時開著時，config.json 以最後寫入的一邊為準（介面大小除外）。
+2. 獨立版與 Cubase 同時開著時，config.json 以最後寫入的一邊為準（介面大小與配色除外）。一邊換配色，另一邊已開著的視窗不跟著換（獨立版下次啟動、外掛下次開視窗時才讀）。
 3. 提示出現後滑鼠在同一顆按鈕上移動，提示不跟著移（JUCE 行為）。
 4. 未做：播放時的節拍聲（設計已定，只做獨立版，見 todo.md）；Snap 的提示與選單說明沒列出音符邊界與切開（見 todo.md）。
 
@@ -100,6 +118,6 @@
 
 ## 測試開關與工具
 
-1. 環境變數：`PITCHNET_UI_SCALE_SCRIPT`、`PITCHNET_TOOLTIP_AT="x,y …"`（螢幕點）、`PITCHNET_LANG`、`PITCHNET_NOTE_COLOURING`、`PITCHNET_AUDITION_CHECK`。
+1. 環境變數：`PITCHNET_THEME=<配色代號>`（WarpRender 截圖用該配色；App 不讀）、`PITCHNET_UI_SCALE_SCRIPT`、`PITCHNET_TOOLTIP_AT="x,y …"`（螢幕點）、`PITCHNET_LANG`、`PITCHNET_NOTE_COLOURING`、`PITCHNET_AUDITION_CHECK`。
 2. WarpRender 截圖：`--shot`（`--lane` 加伴奏列）、`--panel-shot`、`--toolbar-shot`（印出最小寬度）、`--tooltip-shot`。
-3. config.json（~/Library/PitchNet/）：`editPreferences`、`uiScalePercent`、`pluginUiScalePercent`、`welcomeBackdrop`、`noteColouring`、`trackListWidth`、`tidyTrackNames`、`recentOpened`。
+3. config.json（~/Library/PitchNet/）：`editPreferences`、`uiScalePercent`、`pluginUiScalePercent`、`welcomeBackdrop`、`colourScheme`、`noteColouring`、`trackListWidth`、`tidyTrackNames`、`recentOpened`。
