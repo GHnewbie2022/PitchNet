@@ -52,10 +52,9 @@
 4. 左右聲像；各軌時間位移。
 5. 多條參考軌合起來判調。
 6. 已開專案時，小精靈一次拖多個檔只取第一個。
-7. Snap 的提示文字（8 種語言）沒列出拖邊界與切開。
-8. 外掛裡 JUCE 的確認框（AlertWindow）不跟介面大小。
-9. 檔案過濾清單有 2 處還沒併進 AudioFileTypes.h。
-10. 鎖定（L）目前沒有任何功能讀它。
+7. 外掛裡 JUCE 的確認框（AlertWindow）不跟介面大小。
+8. 檔案過濾清單有 2 處還沒併進 AudioFileTypes.h。
+9. 鎖定（L）目前沒有任何功能讀它。
 
 （multi-lead.md、tracks-and-session.md、wizard-and-key.md、editing-ui.md）
 
