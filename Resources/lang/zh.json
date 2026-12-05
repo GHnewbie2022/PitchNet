@@ -454,8 +454,6 @@
   "export.track_voice": "人声",
   "export.track_mix": "总轨（听到的所有轨道）",
   "export.source_rate": "录音为 {rate} Hz，选择相同采样率不会转换",
-  "export.mix_over_title": "总轨超过 0 dBFS",
-  "export.mix_over": "总轨峰值为 {peak} dBFS。16 或 24 位文件会削掉超过 0 dBFS 的部分；降低音量后重新导出即可避免。",
   "welcome.clear_recent": "清除",
   "welcome.backdrop": "背景",
   "welcome.backdrop_plain": "默认",

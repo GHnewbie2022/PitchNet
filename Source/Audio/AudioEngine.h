@@ -3,6 +3,7 @@
 
 #include "../JuceHeader.h"
 #include "../Models/Project.h"
+#include "OutputLimiter.h"
 #include <atomic>
 #include <cmath>
 #include <functional>
@@ -55,6 +56,11 @@ public:
   // Always on in the app; the tests of other things turn it off to compare
   // the output with the audio sample for sample.
   void setEdgeFades(bool on) { edgeFades.store(on); }
+  // The output limiter (OutputLimiter.h) on the transport as it plays: the
+  // voice, the layers and the sound laid over, held at -0.1 dBFS with no
+  // delay. Not on a stretch played once or a held note (the voice alone).
+  // Always on in the app; tests of other things may turn it off.
+  void setOutputLimiter(bool on) { limiterOn.store(on); }
   bool isPlayingRange() const { return rangeActive.load(); }
   static constexpr double kRangeFadeSeconds = 0.008; // = auditionshape::kOnceFadeSeconds
 
@@ -375,6 +381,15 @@ private:
   } edges;
   void streamInterrupted();
   void renderNextBlock(const juce::AudioSourceChannelInfo &bufferToFill);
+
+  // The output limiter: one per channel, and what follows each block read
+  // ahead for it (audio thread; sized in prepareToPlay). limiterChannels:
+  // how many the last block limited, 0 if none - the stop fade then takes
+  // their gains for what it fades out (OutputLimiter.h: futureGain).
+  std::atomic<bool> limiterOn{true};
+  std::array<outputlimiter::Stream, 2> limiters;
+  std::array<std::vector<float>, 2> limiterAhead;
+  int limiterChannels = 0;
 
   std::atomic<bool> loopFadeCancel{false};
   int loopFadeLength = 0, loopFadeDone = 0;

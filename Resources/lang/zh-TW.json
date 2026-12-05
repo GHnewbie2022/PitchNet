@@ -470,8 +470,6 @@
   "export.track_voice": "人聲",
   "export.track_mix": "總軌（聽到的所有軌道）",
   "export.source_rate": "錄音是 {rate} Hz，選相同的取樣率不會轉檔",
-  "export.mix_over_title": "總軌超過 0 dBFS",
-  "export.mix_over": "總軌的峰值是 {peak} dBFS。16 或 24 位元的檔會把超過 0 dBFS 的部分削掉；把音量拉低後重新匯出可以避免。",
   "welcome.clear_recent": "清除",
   "welcome.backdrop": "背景",
   "welcome.backdrop_plain": "預設",

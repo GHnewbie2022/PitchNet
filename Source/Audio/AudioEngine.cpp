@@ -114,6 +114,17 @@ void AudioEngine::prepareToPlay(int samplesPerBlockExpected,
   playbackRatio = static_cast<double>(waveformSampleRate) / sampleRate;
   interpolator.reset();
   fractionalPosition = 0.0;
+  // The output limiter reads ahead the longest half-cycle and the stop fade
+  // (which goes out limited) past each block.
+  {
+    const int maxBlock = std::max(8192, 2 * samplesPerBlockExpected);
+    const int ahead = outputlimiter::maxHalfCycle(sampleRate) + kEdgeCapacity;
+    for (size_t ch = 0; ch < limiters.size(); ++ch) {
+      limiters[ch].prepare(maxBlock, ahead, sampleRate);
+      limiterAhead[ch].assign(static_cast<size_t>(ahead), 0.0f);
+    }
+    limiterChannels = 0;
+  }
   // The project's audio is at another rate, or there are layers that were
   // given at the rate the device had: both are seen to on the message thread.
   if ((deviceSourceSampleRate > 0 &&
@@ -603,6 +614,75 @@ void AudioEngine::renderNextBlock(
     loopFadeLength = loopFadeDone = 0;
   }
 
+  // The sound laid over once (the scale a key is confirmed with): from where
+  // it had got to, whatever the transport did.
+  if (overlayActive.load()) {
+    const int overlayLength = overlayWaveform.getNumSamples();
+    const int count = std::min(numOutputSamples, overlayLength - overlayPosition);
+    if (count > 0 && overlayRate == static_cast<int>(std::lround(currentSampleRate))) {
+      const float overlayLevel = overlayGain.load();
+      const int overlayChannels = overlayWaveform.getNumChannels();
+      for (int ch = 0; ch < outputBuffer->getNumChannels(); ++ch)
+        outputBuffer->addFrom(ch, startSample, overlayWaveform,
+                              std::min(ch, overlayChannels - 1), overlayPosition,
+                              count, overlayLevel);
+    }
+    overlayPosition += std::max(0, count);
+    if (count <= 0 || overlayPosition >= overlayLength)
+      overlayActive.store(false);
+  }
+
+  // The output limiter (OutputLimiter.h) on all of it. What follows the
+  // block is read ahead from the audio in memory as the transport would go
+  // on to it - the voice and the layers through the loop, the sound laid
+  // over - so nothing is delayed. (Where it then plays otherwise - a loop's
+  // crossfade, a swap - the limiter still holds the ceiling.)
+  limiterChannels = 0;
+  {
+    const bool limiting = !auditioning && !ranged && unity && limiterOn.load();
+    if (!carriesOn || !limiting)
+      for (auto &limiter : limiters)
+        limiter.reset();
+    const int channels = std::min(outputBuffer->getNumChannels(), static_cast<int>(limiters.size()));
+    if (limiting && channels > 0 && !limiterAhead[0].empty()) {
+      const int written = numOutputSamples - samplesRemaining;
+      const int ahead = static_cast<int>(limiterAhead[0].size());
+      const int overlayLength = overlayWaveform.getNumSamples();
+      const bool overlayOn = overlayActive.load() &&
+                             overlayRate == static_cast<int>(std::lround(currentSampleRate));
+      const float overlayLevel = overlayGain.load();
+      for (int ch = 0; ch < channels; ++ch) {
+        float *next = limiterAhead[static_cast<size_t>(ch)].data();
+        int64_t at = pos;
+        for (int k = 0; k < ahead; ++k, ++at) {
+          if (loopActive && at >= loopEnd)
+            at = loopStart;
+          float value = 0.0f;
+          if (at >= 0 && at < waveformLength) {
+            value = activeWaveform.getSample(std::min(ch, sourceChannels - 1),
+                                             static_cast<int>(at)) * gain;
+            for (const auto &layer : layers) {
+              const auto &audio = layer->audio;
+              const float level = layer->gain.load();
+              if (!layer->audible.load() || layer->rate != activeSampleRate ||
+                  !(level > 0.0f) || at >= audio.getNumSamples())
+                continue;
+              value += audio.getSample(std::min(ch, audio.getNumChannels() - 1),
+                                       static_cast<int>(at)) * level;
+            }
+          }
+          if (overlayOn && overlayPosition + k < overlayLength)
+            value += overlayWaveform.getSample(std::min(ch, overlayWaveform.getNumChannels() - 1),
+                                               overlayPosition + k) * overlayLevel;
+          next[k] = value;
+        }
+        limiters[static_cast<size_t>(ch)].process(outputBuffer->getWritePointer(ch, startSample),
+                                                  written, next, ahead);
+      }
+      limiterChannels = channels;
+    }
+  }
+
   // The stream's edges (AuditionShape.h). One that began is faded in; and
   // what this one would go on to after this block is kept, faded out, for
   // the block that does not carry it on (getNextAudioBlock).
@@ -650,6 +730,10 @@ void AudioEngine::renderNextBlock(
               value += audio.getSample(std::min(ch, audio.getNumChannels() - 1),
                                        static_cast<int>(at)) * level;
             }
+          // Faded out after the limiter, with the gains it set for this.
+          if (limiterChannels > 0)
+            value = outputlimiter::apply(
+                value, limiters[static_cast<size_t>(std::min(ch, limiterChannels - 1))].futureGain(i));
           edges.next[channel][static_cast<size_t>(i)] = value * weight;
         }
       }
@@ -658,24 +742,6 @@ void AudioEngine::renderNextBlock(
     edges.expected = goesOn;
     edges.ranged = ranged;
     edges.position = pos;
-  }
-
-  // The sound laid over once (the scale a key is confirmed with): from where
-  // it had got to, whatever the transport did.
-  if (overlayActive.load()) {
-    const int overlayLength = overlayWaveform.getNumSamples();
-    const int count = std::min(numOutputSamples, overlayLength - overlayPosition);
-    if (count > 0 && overlayRate == static_cast<int>(std::lround(currentSampleRate))) {
-      const float overlayLevel = overlayGain.load();
-      const int overlayChannels = overlayWaveform.getNumChannels();
-      for (int ch = 0; ch < outputBuffer->getNumChannels(); ++ch)
-        outputBuffer->addFrom(ch, startSample, overlayWaveform,
-                              std::min(ch, overlayChannels - 1), overlayPosition,
-                              count, overlayLevel);
-    }
-    overlayPosition += std::max(0, count);
-    if (count <= 0 || overlayPosition >= overlayLength)
-      overlayActive.store(false);
   }
 
   if (auditioning)

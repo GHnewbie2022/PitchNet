@@ -4,6 +4,7 @@
 // (ExportHelper::buildExportAudio), the dialog's own list and button, and
 // the playback engine to say what "as they are heard" is.
 #include "../Source/UI/Main/ExportHelper.h"
+#include "../Source/Audio/OutputLimiter.h"
 #include "../Source/UI/Main/SessionMixer.h"
 #include "../Source/Models/SessionSave.h"
 #include "../Source/UI/Wizard/DropSort.h"
@@ -100,7 +101,7 @@ void theVoiceAlone()
                                                             song.voiceRate, rate);
             auto built = ExportHelper::buildExportAudio(asking(ExportTrack::voice, {}, rate, channels), song.voice,
                                                         song.voiceRate, -12.0f, false, song.references);
-            CHECK(built.error.isEmpty() && built.mixPeak == 0.0f && same(built.audio, wanted));
+            CHECK(built.error.isEmpty() && same(built.audio, wanted));
             // With no reference tracks, and with one whose file is gone: the same.
             built = ExportHelper::buildExportAudio(asking(ExportTrack::voice, {}, rate, channels), song.voice,
                                                    song.voiceRate, 0.0f, true, {});
@@ -167,7 +168,7 @@ void theWhole()
     auto built = ExportHelper::buildExportAudio(ask, song.voice, song.voiceRate, -3.0f, true, song.references);
     CHECK(built.error.isEmpty() && built.audio.getNumSamples() == 66150);
     CHECK(same(built.audio, sum(true, true, true), 1.0e-6f));
-    CHECK(std::abs(built.mixPeak - built.audio.getMagnitude(0, 66150)) < 1.0e-6f && built.mixPeak > 0.2f);
+    CHECK(built.audio.getMagnitude(0, 66150) > 0.2f); // under the ceiling: the limiter left it as it was
 
     // A muted track is not in it - and its file is not even read.
     auto muted = song.references;
@@ -187,11 +188,20 @@ void theWhole()
     built = ExportHelper::buildExportAudio(ask, song.voice, song.voiceRate, -3.0f, true, {});
     CHECK(built.error.isEmpty() && same(built.audio, sum(true, false, false), 1.0e-6f));
 
-    // Over full scale is told, not turned down.
+    // Over full scale: through the output limiter (OutputLimiter.h), as it plays.
     auto loud = song.references;
     loud[0].gainDb = loud[1].gainDb = 12.0f;
     built = ExportHelper::buildExportAudio(ask, song.voice, song.voiceRate, 12.0f, true, loud);
-    CHECK(built.error.isEmpty() && built.mixPeak > 1.0f);
+    const float g12 = gainOf(12.0f);
+    juce::AudioBuffer<float> plain(1, 66150);
+    plain.clear();
+    plain.addFrom(0, 0, song.voice, 0, 0, 44100, g12);
+    plain.addFrom(0, 0, band, 0, 0, band.getNumSamples(), g12);
+    plain.addFrom(0, 0, song.demoAudio, 0, 0, 66150, g12);
+    CHECK(plain.getMagnitude(0, 66150) > 1.0f);
+    outputlimiter::limit(plain.getWritePointer(0), plain.getNumSamples(), 44100.0);
+    CHECK(built.error.isEmpty() && same(built.audio, plain, 1.0e-6f));
+    CHECK(built.audio.getMagnitude(0, 66150) <= outputlimiter::kCeiling);
 
     // A track that is heard and cannot be read: said, nothing written. Nothing heard at all: said too.
     auto gone = song.references;

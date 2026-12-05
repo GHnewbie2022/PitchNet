@@ -25,6 +25,7 @@ set(PITCHNET_TEST_SOURCES
     KindStretchTests.cpp
     MidiReferenceTests.cpp
     MixdownTests.cpp
+    OutputLimiterTests.cpp
     NoteGainCurveTests.cpp
     NonAraLifecycleTests.cpp
     OriginalWaveformRestoreTests.cpp

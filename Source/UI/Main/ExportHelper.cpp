@@ -1,6 +1,7 @@
 #include "ExportHelper.h"
 #include "../../Utils/AudioResampler.h"
 #include "../../Audio/Mixdown.h"
+#include "../../Audio/OutputLimiter.h"
 #include "../../Utils/Localization.h"
 #include "../StyledComponents.h"
 #include <cmath>
@@ -163,7 +164,11 @@ ExportAudio buildExportAudio(const ExportSettings &settings, const std::vector<E
   }
   auto mixed = mixdown::mix(tracks, settings.sampleRate, settings.channels);
   result.audio = std::move(mixed.audio);
-  result.mixPeak = mixed.peak;
+  // Through the output limiter, as it plays (OutputLimiter.h): at most
+  // -0.1 dBFS, and sample for sample where it never got there.
+  for (int ch = 0; ch < result.audio.getNumChannels(); ++ch)
+    outputlimiter::limit(result.audio.getWritePointer(ch), result.audio.getNumSamples(),
+                         settings.sampleRate);
   return result;
 }
 

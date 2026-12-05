@@ -3078,7 +3078,6 @@ void MainComponent::exportFile()
                       {
             juce::String error;
             bool success = false;
-            float mixPeak = 0.0f;
 
             do {
               // The track asked for, at the channels and rate asked for
@@ -3090,7 +3089,6 @@ void MainComponent::exportFile()
                 break;
               }
               juce::AudioBuffer<float> exportBuffer = std::move(built.audio);
-              mixPeak = built.mixPeak;
 
               if (file.existsAsFile() && !file.deleteFile()) {
                 error = TR("dialog.failed_delete") + "\n" + file.getFullPathName();
@@ -3140,7 +3138,7 @@ void MainComponent::exportFile()
               }
             } while (false);
 
-            juce::MessageManager::callAsync([safeThis, success, error, mixPeak]() {
+            juce::MessageManager::callAsync([safeThis, success, error]() {
               if (safeThis == nullptr)
                 return;
               safeThis->toolbar.setEnabled(true);
@@ -3148,14 +3146,6 @@ void MainComponent::exportFile()
               if (!success) {
                 StyledMessageBox::show(
                     safeThis.getComponent(), TR("dialog.export_failed"), error,
-                    StyledMessageBox::WarningIcon);
-              } else if (mixPeak > 1.0f) {
-                // Written as it is: the levels are the user's. Said, so that
-                // a fixed-point file's clipping is no surprise.
-                StyledMessageBox::show(
-                    safeThis.getComponent(), TR("export.mix_over_title"),
-                    TR("export.mix_over")
-                        .replace("{peak}", juce::String(juce::Decibels::gainToDecibels(mixPeak), 1)),
                     StyledMessageBox::WarningIcon);
               }
             }); })

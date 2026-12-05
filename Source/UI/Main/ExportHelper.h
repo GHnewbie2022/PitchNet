@@ -54,7 +54,6 @@ juce::AudioFormat *findFormatForExtension(juce::AudioFormatManager &manager,
 /** What an export writes, or why it cannot. */
 struct ExportAudio {
   juce::AudioBuffer<float> audio; // at settings.sampleRate, settings.channels
-  float mixPeak = 0.0f;           // of the whole: over 1 clips in a fixed-point file
   juce::String error;             // empty when the audio is there
 };
 

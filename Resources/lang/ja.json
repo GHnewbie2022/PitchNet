@@ -453,8 +453,6 @@
   "export.track_voice": "ボーカル",
   "export.track_mix": "ミックス（聞こえているすべてのトラック）",
   "export.source_rate": "録音は {rate} Hz です。同じレートなら変換されません",
-  "export.mix_over_title": "ミックスが 0 dBFS を超えています",
-  "export.mix_over": "ミックスのピークは {peak} dBFS です。16／24 ビットのファイルでは 0 dBFS を超えた部分がクリップします。フェーダーを下げて書き出し直すと回避できます。",
   "welcome.clear_recent": "クリア",
   "welcome.backdrop": "背景",
   "welcome.backdrop_plain": "デフォルト",

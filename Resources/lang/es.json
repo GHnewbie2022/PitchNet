@@ -423,8 +423,6 @@
   "export.track_voice": "Voz",
   "export.track_mix": "Mezcla (todas las pistas como se oyen)",
   "export.source_rate": "La grabación es de {rate} Hz: con la misma frecuencia se exporta sin conversión",
-  "export.mix_over_title": "La mezcla supera 0 dBFS",
-  "export.mix_over": "El pico de la mezcla es de {peak} dBFS. En un archivo de 16 o 24 bits se recorta lo que supera 0 dBFS. Baja un fader y exporta de nuevo para evitarlo.",
   "welcome.clear_recent": "Borrar",
   "welcome.backdrop": "Fondo",
   "welcome.backdrop_plain": "Predeterminado",

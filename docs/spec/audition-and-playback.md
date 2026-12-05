@@ -1,6 +1,6 @@
 # 試聽與播放
 
-範圍：音符的試聽（按住音符、耳機按鈕、鋼琴鍵提示聲）、播放開始與停止的淡化、Loop 繞回、播放中換上新聲音、S／M 快速鍵，以及外掛在宿主（Cubase）裡的對應行為。
+範圍：音符的試聽（按住音符、耳機按鈕、鋼琴鍵提示聲）、播放開始與停止的淡化、Loop 繞回、輸出限制器、播放中換上新聲音、S／M 快速鍵，以及外掛在宿主（Cubase）裡的對應行為。
 相關：notes-and-pitch-curve.md、project-and-recording.md。Loop 橫條的滑鼠規則與 P 鍵在 editing-ui.md。
 
 原則：外掛的規則與行為跟獨立版一致；例外各自寫明理由。共用的形狀與常數在 Source/Audio/AuditionShape.h，外掛按住試聽的判斷在 Source/Plugin/HeldAudition.h。
@@ -56,6 +56,18 @@
 4. Loop 繞回：等功率交叉淡化 10 ms（AudioEngine::kLoopCrossfadeSeconds）。使用者回報 Loop 跳回開頭有硬切感（2026-12-02）。
 5. 逐樣本比對的引擎測試要先 setEdgeFades(false)；App 永遠開著。
 
+## 5b. 輸出限制器（Source/Audio/OutputLimiter.h）
+
+1. 獨立版的走帶播放（人聲、各層、疊加的音階聲）與總軌匯出都經過同一個限制器：上限 -0.1 dBFS，只看樣本峰值，不做 true peak。單軌匯出、耳機預覽（單次預覽）、按住試聽、外掛都不套。使用者決定（2026-12-04 範圍；2026-12-05 不要 true peak：「現代設備不會遇到 ADDA 過載」，聲音以 A.O.M. Invisible Limiter G3 預設為參考）。
+2. 規則：每個聲道各自以過零點切成半週期；超過 50 ms 沒有過零點，在後半段最小聲的樣本切開。沒超過上限的半週期增益剛好是 1，逐樣本不變。超過的半週期以局部峰值當節點：從起點到最大峰之間每個創新高的局部峰值，加上從終點往回看到最大峰之間每個創新高的局部峰值。節點增益剛好把它壓到上限（沒超過的節點是 1），節點之間直線過渡，第一個與最後一個節點的增益維持到過零點。任何樣本都不超過上限。
+3. 依據：照 G3（Oversampling #1、Channel Link 0%）逐樣本實測的規則。error 5 軌疊加整首跟 G3 相消最大差 -35.7 dBFS；使用者在 RX 確認，原話「很大聲的情況聽不出差異」，殘差不再追（試聽用途，2026-12-05）。
+4. 播放沒有延遲，游標不變：每一塊從記憶體往後讀「最長半週期＋停止淡出容量」（48 kHz 是 2400＋4096 個樣本），照走帶會走的路（Loop 繞回、播到結尾後無聲、疊加的音階聲）當成接下來的聲音，用來決定這一塊的增益。逐塊結果跟整首一次處理相同。
+5. 實際播出的跟往後讀的不同時（Loop 繞回的交叉淡化、播放中換上新聲音、開始淡入），增益照讀到的算，樣本仍不超過上限。
+6. 停止、暫停、換位置的 12 ms 淡出套在限制之後：淡出的內容乘限制器替接下來那段算好的增益。開始的 8 ms 淡入也在限制之後。疊加的音階聲改在淡入淡出之前加入，一起經過限制器。
+7. 新的一段播放（開始、換位置、單次預覽之後）從頭算，不接上一段的半週期。
+8. 曾試過、不採用：x42-dpl、LSP Limiter（壓縮量大時「扭扭的」：每個峰值把整個混音壓下一段時間，0.5～20 Hz 的增益起伏約 G3 的 4～5 倍）；換段時在過零點前後 8 個樣本平滑的原型（跟 G3 差較多）。
+9. 測試：OutputLimiterTests。其他引擎測試沒超過上限就不受影響；要關掉用 setOutputLimiter(false)。
+
 ## 6. 外掛的播放（宿主開始／停止）
 
 1. 外掛的播放渲染器對自己那一軌加：開始淡入 8 ms、宿主停止後的第一塊淡出 12 ms（HostEdges）。使用者選「加」（2026-12-04）。
@@ -93,5 +105,5 @@
    2. `preview once (ARA): begun …, silent …, played out …, cut short … (… as the host played, … by a held note), host playing …`。
    3. 獨立版：`audition: …`、`audition finished: engine at … s, back to … s`。
 4. 逐塊軌跡（Source/Plugin/RenderTrace.h）預設關（使用者決定 2026-12-04），外掛載入時設了環境變數 `PITCHNET_RENDER_TRACE` 才記錄：單次預覽碰過宿主播放時，停止後約 1.2 秒把最近 5 秒寫到 `~/Library/Logs/PitchNet/preview_trace_日期_時間.txt`（兩種渲染器每一塊的時間、位置、路徑代碼、首尾樣本；路徑代碼 f＝停止後的淡出塊）。
-5. 單元測試：AuditionShapeTests、HeldAuditionTests、AudioEngineLoopTests、AudioEngineSwapTests、LocatorTests、TooltipTests。
+5. 單元測試：AuditionShapeTests、HeldAuditionTests、AudioEngineLoopTests、AudioEngineSwapTests、OutputLimiterTests、LocatorTests、TooltipTests。
 6. 驗證外掛能編譯用目標 PitchNetPlugin（不安裝）；重建外掛後要完全結束 Cubase 再開。

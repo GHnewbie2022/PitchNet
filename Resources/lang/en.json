@@ -512,8 +512,6 @@
   "export.track_voice": "Voice",
   "export.track_mix": "Mix (all tracks as heard)",
   "export.source_rate": "The recording is {rate} Hz: the same rate exports without conversion",
-  "export.mix_over_title": "The mix goes over 0 dBFS",
-  "export.mix_over": "The mix peaks at {peak} dBFS. In a 16 or 24-bit file, what is over 0 dBFS is clipped. Lower a fader and export again to avoid it.",
   "welcome.clear_recent": "Clear",
   "welcome.backdrop": "Background",
   "welcome.backdrop_plain": "Default",
