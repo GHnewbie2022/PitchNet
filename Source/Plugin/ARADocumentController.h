@@ -23,16 +23,6 @@
 
 #if JucePlugin_Enable_ARA
 
-// Persistent per-region resampler state so the interpolator survives across
-// audio blocks (avoids block-boundary clicks when a region's rate differs from
-// the host rate). Mirrors VocalNet's ResamplingState.
-struct AraResamplingState {
-  std::vector<juce::LagrangeInterpolator> interpolators;
-  juce::int64 nextSourceSample = 0;
-  juce::int64 lastRenderedOutputEnd = std::numeric_limits<juce::int64>::lowest();
-  double ratio = 1.0;
-  bool initialised = false;
-};
 
 class IMainView;
 class PitchNetAudioProcessor;
@@ -225,17 +215,9 @@ private:
   void ensureRenderResourcesFor(juce::ARAPlaybackRegion *region);
   void didAddPlaybackRegion(
       ARA::PlugIn::PlaybackRegion *playbackRegion) noexcept override;
-  void willRemovePlaybackRegion(
-      ARA::PlugIn::PlaybackRegion *playbackRegion) noexcept override;
 
   std::map<juce::ARAAudioSource *, std::unique_ptr<juce::ARAAudioSourceReader>>
       readers;
-  // Persistent resampler state per region, split by source so a failed processed
-  // render cannot poison the raw-source fallback state.
-  std::unordered_map<juce::ARAPlaybackRegion *, AraResamplingState>
-      rawResamplingStates;
-  std::unordered_map<juce::ARAPlaybackRegion *, AraResamplingState>
-      processedResamplingStates;
   std::unique_ptr<juce::AudioBuffer<float>> tempBuffer;
   std::shared_ptr<HostUiSyncState> hostUiSyncState =
       std::make_shared<HostUiSyncState>();

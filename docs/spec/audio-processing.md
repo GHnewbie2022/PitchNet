@@ -107,15 +107,15 @@ PitchNet 內部固定 44.1 kHz 單聲道（Constants.h 的 SAMPLE_RATE，聲碼�
 2. B：處理結果用 r8brain（CDSPResampler24，過渡帶 2.5%）一次轉回錄音的取樣率。載入時的轉換也是 r8brain。
 3. C：伸縮層直接在錄音原本的取樣率上跑，只伸縮的範圍不經過取樣率轉換。
 4. 原因：原本整段都走「轉 44.1 → 內插轉回」。5 點拉格朗日來回 15 kHz 掉 1.2 dB、在 18.9 kHz 產生 -17.7 dB 的非諧波雜散；直線內插 15 kHz 掉 4.1 dB。r8brain 在 21 kHz 以下 0.00 dB、雜散低於 -100 dB。
-5. 獨立版：音效卡取樣率跟錄音不同時，再用 r8brain 事先轉一次。
+5. 獨立版：音效卡取樣率跟錄音不同時，再用 r8brain 事先轉一次。換音效卡取樣率後、轉好之前，人聲與各軌都不發聲，走帶停在原位，不用內插暫代。使用者決定（2026-12-05）：轉換很快，那時不會有人在聽，「沒必要用爛的作法暫代」。
 6. 外掛：編輯發布時用跟獨立版相同的 sourceaudio::build，只存跟錄音不同的片段（differingPieces）；播放與試聽時先讀宿主的原始音訊，再把片段貼上去（overlay）。
-7. 外掛、宿主取樣率跟素材不同時：背景執行緒用 r8brain 把「宿主音訊＋片段」一次轉成宿主取樣率，播放直接複製（PitchNetAudioModification::requestHostRate）。轉好之前暫用 Lagrange 逐塊轉換；離線匯出在 prepareToPlay 同步轉好，不用 Lagrange。拖音高試聽的轉換是 r8brain。Cubase 匯入時會把素材轉成專案取樣率，這個情況實際不會出現，沒有實測。
+7. 外掛、宿主取樣率跟素材不同時：背景執行緒用 r8brain 把「宿主音訊＋片段」一次轉成宿主取樣率，播放直接複製（PitchNetAudioModification::requestHostRate）。轉好之前那個區段不發聲，不用 Lagrange 逐塊暫代（使用者決定 2026-12-05，同第 5 項）；離線匯出在 prepareToPlay 同步轉好。耳機預覽（編輯器渲染器）也讀這份轉好的音訊；拖音高試聽的轉換是 r8brain。Cubase 匯入時會把素材轉成專案取樣率，這個情況實際不會出現，沒有實測。
 
 限制：
 
 1. 立體聲錄音的編輯範圍內，兩聲道放同一份單聲道處理結果；範圍外各聲道保留。
-2. 播放中切換音效卡取樣率沒測（使用者的 UAD 切換時會停頓，實際不會發生）。
-3. 外掛編輯器渲染器直接讀其他區段的路徑（PitchNetEditorRenderer::readPlaybackRangeIntoBuffer）在取樣率不同時仍是 Lagrange。
+2. 播放中切換音效卡取樣率只有單元測試（AudioEngineLayerTests 6b），App 裡沒走過（使用者的 UAD 切換時會停頓，實際不會發生）。
+3. 按住試聽中切換音效卡取樣率，轉好之前那一小段仍用直線內插（AudioEngine 的 renderLoopSample）。
 
 ## 7. 測試開關與工具
 

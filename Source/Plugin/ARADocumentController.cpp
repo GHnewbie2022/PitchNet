@@ -97,7 +97,7 @@ juce::AudioBuffer<float> resampleAuditionBuffer(
 bool readPlaybackRegionIntoBlock(
     juce::ARAPlaybackRegion *region, juce::ARAAudioSourceReader &reader,
     double outputSampleRate, juce::int64 blockStartSample,
-    juce::AudioBuffer<float> &buffer, AraResamplingState *state = nullptr,
+    juce::AudioBuffer<float> &buffer,
     const std::vector<sourceaudio::Piece> *pieces = nullptr) {
   // `pieces` (spec Q5): the edit, at the source's rate and channel count, laid
   // over the source before any rate conversion. Caller holds the lock.
@@ -144,57 +144,11 @@ bool readPlaybackRegionIntoBlock(
     return true;
   }
 
-  const double ratio = sourceRate / outputSampleRate;
-
-  // Persistent resampler: continue reading from state.nextSourceSample and keep
-  // interpolator phase across blocks; reset only on ratio change or a playhead
-  // jump. Falls back to a fresh interpolator per call when state is null.
-  juce::int64 readStart = sourceStart;
-  if (state != nullptr) {
-    const auto absoluteOutputStart = blockStartSample + outputStart;
-    if (!state->initialised || !juce::approximatelyEqual(state->ratio, ratio) ||
-        state->lastRenderedOutputEnd != absoluteOutputStart) {
-      state->interpolators.clear();
-      state->interpolators.reserve(
-          static_cast<size_t>(std::max(1, buffer.getNumChannels())));
-      for (int i = 0; i < std::max(1, buffer.getNumChannels()); ++i)
-        state->interpolators.emplace_back();
-      state->nextSourceSample = sourceStart;
-      state->lastRenderedOutputEnd = absoluteOutputStart;
-      state->ratio = ratio;
-      state->initialised = true;
-    }
-    readStart = state->nextSourceSample;
-  }
-
-  const int sourceLength =
-      std::max(1, static_cast<int>(std::ceil(outputLength * ratio)) + 16);
-  juce::AudioBuffer<float> sourceBuffer(buffer.getNumChannels(), sourceLength);
-  sourceBuffer.clear();
-  if (!reader.read(&sourceBuffer, 0, sourceLength, readStart, true,
-                   sourceChannels > 1))
-    return false;
-  if (pieces != nullptr)
-    sourceaudio::overlay(*pieces, readStart, sourceBuffer, 0, sourceLength);
-
-  int inputSamplesUsed = 0;
-  for (int ch = 0; ch < buffer.getNumChannels(); ++ch) {
-    juce::LagrangeInterpolator localInterpolator;
-    juce::LagrangeInterpolator &interpolator =
-        state != nullptr ? state->interpolators[static_cast<size_t>(ch)]
-                         : localInterpolator;
-    const int used = interpolator.process(
-        ratio,
-        sourceBuffer.getReadPointer(
-            std::min(ch, sourceBuffer.getNumChannels() - 1)),
-        buffer.getWritePointer(ch, outputStart), outputLength);
-    inputSamplesUsed = std::max(inputSamplesUsed, used);
-  }
-  if (state != nullptr) {
-    state->nextSourceSample += inputSamplesUsed;
-    state->lastRenderedOutputEnd = blockStartSample + outputStart + outputLength;
-  }
-  return true;
+  // At another rate it is not heard here: the host-rate audio converted
+  // with r8brain (mixHostRateRegionAudio) plays it once that is ready, with
+  // no per-block stand-in (the user, 2026-12-05: no Lagrange). Cubase
+  // converts what it imports to the project's rate, so it does not come up.
+  return false;
 }
 
 // Spec Q5 at a host rate that differs from the source: the region's span of
@@ -253,8 +207,7 @@ static bool mixProcessedRegionAudio(juce::AudioBuffer<float> &buffer,
                                     juce::int64 processedStartInModification,
                                     double modificationSampleRate,
                                     double outputSampleRate,
-                                    juce::int64 blockStartSample,
-                                    AraResamplingState *state = nullptr) {
+                                    juce::int64 blockStartSample) {
   if (processedRate <= 0.0 || outputSampleRate <= 0.0 ||
       processed.getNumSamples() <= 0)
     return false;
@@ -306,68 +259,7 @@ static bool mixProcessedRegionAudio(juce::AudioBuffer<float> &buffer,
     return true;
   }
 
-  const double ratio = processedRate / outputSampleRate;
-
-  // Persistent resampler: continue from state.nextSourceSample and keep phase
-  // across blocks; reset on ratio change or playhead jump. Fresh per call when
-  // state is null.
-  juce::int64 readStart = sourceStart;
-  if (state != nullptr) {
-    const auto absoluteOutputStart = blockStartSample + outputStart;
-    if (!state->initialised || !juce::approximatelyEqual(state->ratio, ratio) ||
-        state->lastRenderedOutputEnd != absoluteOutputStart) {
-      state->interpolators.clear();
-      state->interpolators.reserve(
-          static_cast<size_t>(std::max(1, buffer.getNumChannels())));
-      for (int i = 0; i < std::max(1, buffer.getNumChannels()); ++i)
-        state->interpolators.emplace_back();
-      state->nextSourceSample = sourceStart;
-      state->lastRenderedOutputEnd = absoluteOutputStart;
-      state->ratio = ratio;
-      state->initialised = true;
-    }
-    readStart = state->nextSourceSample;
-  }
-  if (readStart < 0 || readStart >= processed.getNumSamples())
-    return false;
-
-  const int sourceLength =
-      std::max(1, static_cast<int>(std::ceil(outputLength * ratio)) + 16);
-  const int copyLen = std::min(
-      sourceLength, processed.getNumSamples() - static_cast<int>(readStart));
-  if (copyLen <= 0)
-    return false;
-
-  juce::AudioBuffer<float> sourceBuffer(std::max(1, processed.getNumChannels()),
-                                        sourceLength);
-  sourceBuffer.clear();
-  for (int ch = 0; ch < sourceBuffer.getNumChannels(); ++ch)
-    sourceBuffer.copyFrom(ch, 0, processed,
-                          std::min(ch, processed.getNumChannels() - 1),
-                          static_cast<int>(readStart), copyLen);
-
-  juce::AudioBuffer<float> resampled(buffer.getNumChannels(), outputLength);
-  resampled.clear();
-  int inputSamplesUsed = 0;
-  for (int ch = 0; ch < buffer.getNumChannels(); ++ch) {
-    juce::LagrangeInterpolator localInterpolator;
-    juce::LagrangeInterpolator &interpolator =
-        state != nullptr ? state->interpolators[static_cast<size_t>(ch)]
-                         : localInterpolator;
-    const int used = interpolator.process(
-        ratio,
-        sourceBuffer.getReadPointer(
-            std::min(ch, sourceBuffer.getNumChannels() - 1)),
-        resampled.getWritePointer(ch), outputLength);
-    inputSamplesUsed = std::max(inputSamplesUsed, used);
-  }
-  for (int ch = 0; ch < buffer.getNumChannels(); ++ch)
-    buffer.addFrom(ch, outputStart, resampled, ch, 0, outputLength);
-  if (state != nullptr) {
-    state->nextSourceSample += inputSamplesUsed;
-    state->lastRenderedOutputEnd = blockStartSample + outputStart + outputLength;
-  }
-  return true;
+  return false; // at another rate: as readPlaybackRegionIntoBlock
 }
 } // namespace
 
@@ -423,21 +315,15 @@ void PitchNetPlaybackRenderer::releaseResources() {
   if (auto *docCtrl = getDocController())
     rendertrace::mark(*docCtrl->getPreviewState().trace, 'P', 'r', this);
   readers.clear();
-  rawResamplingStates.clear();
-  processedResamplingStates.clear();
   tempBuffer.reset();
 }
 
 void PitchNetPlaybackRenderer::ensureRenderResourcesFor(
     juce::ARAPlaybackRegion *region) {
   // Model thread only (prepareToPlay and region assignment). Allocating the
-  // reader and both resampler slots here is what keeps processBlock()
-  // allocation-free.
+  // reader here is what keeps processBlock() allocation-free.
   if (region == nullptr)
     return;
-
-  rawResamplingStates.try_emplace(region);
-  processedResamplingStates.try_emplace(region);
 
   auto *modification = region->getAudioModification();
   auto *source =
@@ -462,16 +348,6 @@ void PitchNetPlaybackRenderer::didAddPlaybackRegion(
               ? region->getAudioModification<PitchNetAudioModification>()
               : nullptr)
     modification->requestHostRate(sampleRate);
-}
-
-void PitchNetPlaybackRenderer::willRemovePlaybackRegion(
-    ARA::PlugIn::PlaybackRegion *playbackRegion) noexcept {
-  // Drop resampler state keyed by this pointer so a later region that reuses
-  // the address cannot inherit it. Readers are keyed by audio source and are
-  // cleared in releaseResources().
-  auto *region = static_cast<juce::ARAPlaybackRegion *>(playbackRegion);
-  rawResamplingStates.erase(region);
-  processedResamplingStates.erase(region);
 }
 
 bool PitchNetPlaybackRenderer::renderProcessedRegions(
@@ -530,17 +406,10 @@ bool PitchNetPlaybackRenderer::renderProcessedRegions(
           auto *source = modification->getAudioSource();
           const double modificationRate =
               source != nullptr ? source->getSampleRate() : 0.0;
-          // Never operator[] here: it would insert and allocate on the audio
-          // thread. A missing slot degrades resampling quality for a block
-          // rather than dropping the region.
-          auto processedState = processedResamplingStates.find(region);
           renderedRegion = mixProcessedRegionAudio(
               buffer, *region, data->audio, data->sampleRate,
               data->startSampleInModification, modificationRate, sampleRate,
-              timeInSamples,
-              processedState != processedResamplingStates.end()
-                  ? &processedState->second
-                  : nullptr);
+              timeInSamples);
         }
       }
     }
@@ -551,21 +420,14 @@ bool PitchNetPlaybackRenderer::renderProcessedRegions(
     if (!renderedRegion && intersectsBlock) {
       auto *source = region->getAudioModification()->getAudioSource();
       auto it = source != nullptr ? readers.find(source) : readers.end();
-      auto rawState = rawResamplingStates.find(region);
       rawAttempted = true;
-      rawHadResources =
-          (it != readers.end() && rawState != rawResamplingStates.end());
-      // Resources are created on the model thread by ensureRenderResourcesFor().
-      // A missing resampler slot must not mean silence: readPlaybackRegionIntoBlock
-      // accepts a null state and falls back to a fresh interpolator per call, which
-      // allocates nothing. Only a missing reader forces us to skip.
+      rawHadResources = it != readers.end();
+      // Readers are made on the model thread by ensureRenderResourcesFor();
+      // a missing one forces us to skip.
       if (it != readers.end()) {
-        AraResamplingState *rawStatePtr =
-            rawState != rawResamplingStates.end() ? &rawState->second : nullptr;
         tempBuffer->clear();
         if (readPlaybackRegionIntoBlock(region, *it->second, sampleRate,
-                                        timeInSamples, *tempBuffer,
-                                        rawStatePtr, pieces)) {
+                                        timeInSamples, *tempBuffer, pieces)) {
           for (int ch = 0; ch < std::min(buffer.getNumChannels(),
                                          tempBuffer->getNumChannels());
                ++ch)
@@ -955,28 +817,9 @@ bool PitchNetEditorRenderer::readPlaybackRangeIntoBuffer(
     return true;
   }
 
-  const double ratio = sourceSampleRate / sampleRate;
-  const int sourceSamplesToRead =
-      std::max(1, static_cast<int>(std::ceil(readLength * ratio)) + 16);
-  juce::AudioBuffer<float> sourceBuffer(buffer.getNumChannels(),
-                                        sourceSamplesToRead);
-  sourceBuffer.clear();
-  if (!it->second->read(&sourceBuffer, 0, sourceSamplesToRead, inputOffset,
-                        true, sourceChannels > 1))
-    return false;
-  if (pieces != nullptr)
-    sourceaudio::overlay(*pieces, inputOffset, sourceBuffer, 0,
-                         sourceSamplesToRead);
-
-  for (int ch = 0; ch < buffer.getNumChannels(); ++ch) {
-    juce::LagrangeInterpolator interpolator;
-    interpolator.process(
-        ratio, sourceBuffer.getReadPointer(std::min(ch, sourceChannels - 1)),
-        buffer.getWritePointer(ch, static_cast<int>(outputOffset)),
-        static_cast<int>(readLength));
-  }
-
-  return true;
+  // At another rate: the host-rate audio, converted with r8brain
+  // (renderPreviewBuffer); no per-block stand-in.
+  return false;
 }
 
 void PitchNetEditorRenderer::renderPreviewBuffer(
@@ -1034,16 +877,20 @@ void PitchNetEditorRenderer::renderPreviewBuffer(
       // One modification, one processed buffer - see the playback renderer.
       const auto *data = modification->getProcessedData();
       auto *source = modification->getAudioSource();
-      if (data != nullptr && data->hasPieces() && source != nullptr &&
+      const auto previewStartSample = static_cast<juce::int64>(
+          std::llround(previewRange.getStart() * sampleRate));
+      if (const auto *converted = modification->getHostRateAudio(sampleRate)) {
+        // At a host rate other than the source's: converted with r8brain,
+        // as the playback renderer plays it.
+        renderedPreview = mixHostRateRegionAudio(input, *region, *converted,
+                                                 sampleRate, previewStartSample);
+      } else if (data != nullptr && data->hasPieces() && source != nullptr &&
           juce::approximatelyEqual(data->piecesSampleRate,
                                    source->getSampleRate())) {
         pieces = &data->pieces; // Spec Q5, as in the playback renderer.
       } else if (data != nullptr && data->hasAudio()) {
-        auto *source = modification->getAudioSource();
         const double modificationRate =
             source != nullptr ? source->getSampleRate() : 0.0;
-        const auto previewStartSample = static_cast<juce::int64>(
-            std::llround(previewRange.getStart() * sampleRate));
         renderedPreview = mixProcessedRegionAudio(
             input, *region, data->audio, data->sampleRate,
             data->startSampleInModification, modificationRate, sampleRate,

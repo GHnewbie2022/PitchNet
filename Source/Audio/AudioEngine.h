@@ -253,10 +253,6 @@ private:
 
   double currentSampleRate = 44100.0;
 
-  // For sample rate conversion
-  juce::LagrangeInterpolator interpolator;
-  double playbackRatio = 1.0;      // waveformSampleRate / deviceSampleRate
-  double fractionalPosition = 0.0; // Sub-sample position for interpolation
 
   // Thread safety for waveform updates
   juce::SpinLock waveformLock;

@@ -11,6 +11,7 @@
 #include "../Source/Audio/AudioEngine.h"
 #include "../Source/Audio/KeyFinder/ScaleTone.h"
 #include "../Source/Audio/ReferenceAudio.h"
+#include "../Source/Utils/AudioResampler.h"
 
 #include <cmath>
 #include <cstdio>
@@ -394,6 +395,41 @@ void theDeviceChangesRate()
 
 // 30. Several layers: each at its own level, added; one not heard; a mono one
 // on both sides; an id's own level and being heard, whatever the others are.
+// 6b. Between a device rate change and the conversion (convertForDeviceRate,
+// on the message thread) nothing is heard and the transport waits where it
+// is - no stand-in conversion (the user, 2026-12-05: no Lagrange). Then the
+// voice plays converted with r8brain from where it was.
+void beforeTheConversionNothingIsHeard()
+{
+    const int length = 48000 * 3;
+    juce::AudioBuffer<float> voice(1, length);
+    for (int i = 0; i < length; ++i)
+        voice.setSample(0, i, static_cast<float>(0.5 * std::sin(2 * kPi * 330.0 * i / 48000.0)));
+    AudioEngine engine;
+    engine.setEdgeFades(false); // compared sample for sample
+    engine.prepareToPlay(kBlock, 48000.0);
+    engine.loadWaveform(voice, 48000, false);
+    engine.play();
+    auto out = playBlocks(engine, 20);
+    CHECK(out.getMagnitude(0, 0, out.getNumSamples()) > 0.45f);
+    const double before = engine.getPosition();
+
+    engine.prepareToPlay(kBlock, 44100.0); // not converted yet
+    out = playBlocks(engine, 10);
+    CHECK(out.getMagnitude(0, 0, out.getNumSamples()) == 0.0f);
+    CHECK(std::abs(engine.getPosition() - before) < 1.0e-9);
+
+    engine.convertForDeviceRate();
+    const auto converted = AudioResampler::resample(voice, 48000, 44100);
+    const int from = static_cast<int>(std::llround(engine.getPosition() * 44100.0));
+    CHECK(std::abs(engine.getPosition() - before) < 1.0e-4);
+    out = playBlocks(engine, 20);
+    const double worst = largestDifference(out, 0, 0, out.getNumSamples(),
+                                           [&](int i) { return converted.getSample(0, from + i); });
+    std::printf("  6b. before the conversion: silent, waiting; then r8brain's, largest difference %.2e\n", worst);
+    CHECK(worst < 1.0e-6);
+}
+
 void severalLayers()
 {
     const int length = static_cast<int>(kRate * 2);
@@ -624,6 +660,7 @@ int main()
     shorterThanTheVoice();
     aSoundLaidOverOnce();
     theDeviceChangesRate();
+    beforeTheConversionNothingIsHeard();
     severalLayers();
     everyLayerFollowsTheTransport();
     aLayerAtAnotherRate();

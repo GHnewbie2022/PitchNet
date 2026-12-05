@@ -153,9 +153,9 @@ public:
   //============================================================================
   // Spec Q5 at a host rate that differs from the source: the playback audio
   // (the host's audio with the edit pieces laid over it) converted once with
-  // r8brain, as the standalone converts for its device, instead of Lagrange
-  // per block. Built on a worker thread; until it is ready the renderer keeps
-  // its per-block conversion.
+  // r8brain, as the standalone converts for its device. Built on a worker
+  // thread; until it is ready the region is not heard (there is no per-block
+  // stand-in; Cubase converts what it imports to the project's rate anyway).
   struct HostRateAudio {
     juce::AudioBuffer<float> audio;
     double rate = 0.0;

@@ -111,9 +111,6 @@ void AudioEngine::prepareToPlay(int samplesPerBlockExpected,
                                 double sampleRate) {
   const bool rateChanged = std::abs(currentSampleRate - sampleRate) > 0.5;
   currentSampleRate = sampleRate;
-  playbackRatio = static_cast<double>(waveformSampleRate) / sampleRate;
-  interpolator.reset();
-  fractionalPosition = 0.0;
   // The output limiter reads ahead the longest half-cycle and the stop fade
   // (which goes out limited) past each block.
   {
@@ -299,7 +296,6 @@ void AudioEngine::renderNextBlock(
         previousAuditionReadPosition.store(0.0);
         auditionTransitionSamplesTotal.store(0);
         auditionTransitionSamplesRemaining.store(0);
-        interpolator.reset();
       }
     }
     return;
@@ -316,6 +312,16 @@ void AudioEngine::renderNextBlock(
       currentSampleRate > 0.0 ? static_cast<double>(activeSampleRate) / currentSampleRate
                               : 1.0;
   int64_t waveformLength = activeWaveform.getNumSamples();
+
+  // Audio is converted to the device rate with r8brain when it is loaded
+  // (toDeviceRate) and played sample for sample. Between a device rate
+  // change and that conversion it is not heard - the layers are not either
+  // - and the transport waits where it is. (The user, 2026-12-05: no
+  // Lagrange stand-in for that moment; nobody listens then.)
+  if (std::abs(activePlaybackRatio - 1.0) >= 1.0e-9) {
+    bufferToFill.clearActiveBufferRegion();
+    return;
+  }
 
   // The position, to the message thread (at most one call waiting).
   const auto postPosition = [this]() {
@@ -372,7 +378,6 @@ void AudioEngine::renderNextBlock(
     bufferToFill.clearActiveBufferRegion();
     playing = false;
     overlayActive.store(false);
-    interpolator.reset();
     if (ranged) {
       // Stopped on its end; the window sees the end and finishes there.
       rangeActive.store(false);
@@ -404,17 +409,10 @@ void AudioEngine::renderNextBlock(
   if (loopActive && pos >= loopEnd) {
     wrapped(0, pos);
     pos = loopStart;
-    interpolator.reset();
   }
 
-  // Audio is converted to the device rate when it is loaded (toDeviceRate),
-  // so it normally plays sample for sample. The interpolator only covers the
-  // moment between a device rate change and that conversion.
-  const bool unity = std::abs(activePlaybackRatio - 1.0) < 1.0e-9;
   const int64_t blockStart = pos; // where this block starts reading
   const int sourceChannels = activeWaveform.getNumChannels();
-  const float *inputData = activeWaveform.getReadPointer(0);
-  float *outputData = outputBuffer->getWritePointer(0, startSample);
 
   outputBuffer->clear(startSample, numOutputSamples);
 
@@ -429,57 +427,32 @@ void AudioEngine::renderNextBlock(
       if (loopActive) {
         wrapped(writeOffset, pos);
         pos = loopStart;
-        interpolator.reset();
         continue;
       }
       break;
     }
 
-    int maxOutput = static_cast<int>(inputAvailable / activePlaybackRatio);
-    if (maxOutput <= 0) {
-      if (loopActive) {
-        wrapped(writeOffset, pos);
-        pos = loopStart;
-        interpolator.reset();
-        continue;
-      }
-      break;
-    }
+    const int outCount =
+        static_cast<int>(std::min<int64_t>(samplesRemaining, inputAvailable));
+    for (int ch = 0; ch < outputBuffer->getNumChannels(); ++ch)
+      outputBuffer->copyFrom(ch, startSample + writeOffset, activeWaveform,
+                             std::min(ch, sourceChannels - 1),
+                             static_cast<int>(pos), outCount);
 
-    int outCount = std::min(samplesRemaining, maxOutput);
-    int samplesUsed = outCount;
-    if (unity) {
-      for (int ch = 0; ch < outputBuffer->getNumChannels(); ++ch)
-        outputBuffer->copyFrom(ch, startSample + writeOffset, activeWaveform,
-                               std::min(ch, sourceChannels - 1),
-                               static_cast<int>(pos), outCount);
-    } else {
-      samplesUsed = interpolator.process(activePlaybackRatio, inputData + pos,
-                                         outputData + writeOffset, outCount,
-                                         static_cast<int>(inputAvailable),
-                                         0 // No wrap
-      );
-      for (int ch = 1; ch < outputBuffer->getNumChannels(); ++ch)
-        outputBuffer->copyFrom(ch, startSample + writeOffset,
-                               outputData + writeOffset, outCount);
-    }
-
-    pos += samplesUsed;
+    pos += outCount;
     samplesRemaining -= outCount;
     writeOffset += outCount;
 
     if (loopActive && pos >= loopEnd) {
       wrapped(writeOffset, pos);
       pos = loopStart;
-      interpolator.reset();
     }
   }
 
   // Just after a swap: crossfade from the outgoing audio kept at the swap
-  // into what was output, sample for sample (unity rate only: otherwise the
-  // tail and the output are not on the same grid, and the swap is plain).
+  // into what was output, sample for sample.
   if (swapTailRemaining > 0 && swapTailChannels > 0) {
-    if (unity) {
+    {
       const int count = std::min(numOutputSamples, swapTailRemaining);
       const int first = swapTailLength - swapTailRemaining;
       for (int ch = 0; ch < outputBuffer->getNumChannels(); ++ch) {
@@ -493,8 +466,6 @@ void AudioEngine::renderNextBlock(
         }
       }
       swapTailRemaining -= count;
-    } else {
-      swapTailRemaining = 0;
     }
   }
 
@@ -513,7 +484,7 @@ void AudioEngine::renderNextBlock(
     const double rangeLength = static_cast<double>(playEnd) - rangeStart;
     const int written = numOutputSamples - samplesRemaining;
     for (int i = 0; i < written; ++i) {
-      const double at = static_cast<double>(blockStart) + i * activePlaybackRatio + 0.5;
+      const double at = static_cast<double>(blockStart) + i + 0.5;
       const float weight =
           auditionshape::onceWeight(at - rangeStart, rangeLength, waveformSampleRate);
       if (weight >= 1.0f)
@@ -524,9 +495,8 @@ void AudioEngine::renderNextBlock(
   }
 
   // The layers, each read at the places the block just read the project's
-  // audio at (the same walk through a loop). Only sample for sample: in the
-  // moment after a device rate change they are not on one grid.
-  if (unity && !ranged)
+  // audio at (the same walk through a loop).
+  if (!ranged)
     for (const auto &layer : layers) {
       const auto &audio = layer->audio;
       const float level = layer->gain.load();
@@ -567,7 +537,7 @@ void AudioEngine::renderNextBlock(
   // that runs past the block is carried into the next one.
   if (loopFadeCancel.exchange(false))
     loopFadeLength = loopFadeDone = 0;
-  if (!auditioning && unity && loopActive) {
+  if (!auditioning && loopActive) {
     const int asked = loopCrossfadeOverride.load();
     const int64_t wanted =
         asked >= 0 ? asked
@@ -639,7 +609,7 @@ void AudioEngine::renderNextBlock(
   // crossfade, a swap - the limiter still holds the ceiling.)
   limiterChannels = 0;
   {
-    const bool limiting = !auditioning && !ranged && unity && limiterOn.load();
+    const bool limiting = !auditioning && !ranged && limiterOn.load();
     if (!carriesOn || !limiting)
       for (auto &limiter : limiters)
         limiter.reset();
@@ -698,7 +668,7 @@ void AudioEngine::renderNextBlock(
 
     const bool goesOn = samplesRemaining == 0;
     edges.nextLength = 0;
-    if (goesOn && unity && edgeFades.load()) {
+    if (goesOn && edgeFades.load()) {
       const int length = juce::jlimit(
           1, kEdgeCapacity,
           juce::roundToInt(auditionshape::kStopFadeSeconds * currentSampleRate));
@@ -753,7 +723,6 @@ void AudioEngine::renderNextBlock(
   if (!loopActive && samplesRemaining > 0) {
     playing = false;
     overlayActive.store(false);
-    interpolator.reset();
     if (ranged) {
       // Stopped on its end; the window sees the end and finishes there.
       rangeActive.store(false);
@@ -865,11 +834,6 @@ void AudioEngine::applyPendingWaveformSwap() {
   waveformSampleRate = pendingWaveformSampleRate;
   std::swap(playingHashes, pendingHashes); // no allocation on the audio thread
   pendingDiffStart = pendingDiffEnd = -1;
-
-  if (currentSampleRate > 0)
-    playbackRatio = static_cast<double>(waveformSampleRate) / currentSampleRate;
-  else
-    playbackRatio = 1.0;
 
   waveformSwapPending.store(false, std::memory_order_release);
 }
@@ -1073,21 +1037,11 @@ void AudioEngine::loadWaveform(const juce::AudioBuffer<float> &sourceBuffer,
 
     if (!preservePosition) {
       currentPosition.store(0);
-      fractionalPosition = 0.0;
     } else if (rateChanged) {
       currentPosition.store(juce::jlimit<int64_t>(
           0, newLength,
           static_cast<int64_t>(positionSeconds * waveformSampleRate)));
     }
-
-    // Update playback ratio for sample rate conversion
-    if (currentSampleRate > 0)
-      playbackRatio =
-          static_cast<double>(waveformSampleRate) / currentSampleRate;
-    else
-      playbackRatio = 1.0;
-
-    interpolator.reset();
   }
 
   if (loopEnabled.load()) {
@@ -1126,8 +1080,6 @@ void AudioEngine::playRangeOnce(double startSeconds, double endSeconds) {
     rangeStartSample.store(start);
     rangeEndSample.store(end);
     currentPosition.store(start);
-    interpolator.reset();
-    fractionalPosition = 0.0;
     overlayActive.store(false);
     rangeActive.store(true);
   }
@@ -1151,8 +1103,6 @@ void AudioEngine::stop() {
   overlayActive.store(false); // what was laid over the transport goes with it
   overlayPosition = 0;
   currentPosition.store(0);
-  interpolator.reset();
-  fractionalPosition = 0.0;
 }
 
 void AudioEngine::seek(double timeSeconds) {
@@ -1160,8 +1110,6 @@ void AudioEngine::seek(double timeSeconds) {
   int64_t newPos = static_cast<int64_t>(timeSeconds * waveformSampleRate);
   newPos = juce::jlimit<int64_t>(0, currentWaveform.getNumSamples(), newPos);
   currentPosition.store(newPos);
-  interpolator.reset();
-  fractionalPosition = 0.0;
   rangeActive.store(false);
   loopFadeCancel.store(true);
 }
@@ -1242,7 +1190,6 @@ void AudioEngine::beginAuditionLoop(const juce::AudioBuffer<float> &sourceBuffer
   auditionPosition.store(0);
   auditionReadPosition.store(carriedPosition);
   auditionActive.store(true);
-  interpolator.reset();
   playing.store(true);
 }
 
@@ -1266,7 +1213,6 @@ void AudioEngine::endAuditionLoop() {
   previousAuditionReadPosition.store(0.0);
   auditionTransitionSamplesTotal.store(0);
   auditionTransitionSamplesRemaining.store(0);
-  interpolator.reset();
 }
 
 double AudioEngine::getPosition() const {

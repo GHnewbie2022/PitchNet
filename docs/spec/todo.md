@@ -114,7 +114,6 @@
 3. 拖視窗邊緣時頂不到螢幕最上面。
 4. 外掛接回宿主聲音時，那個專案正顯示在畫面上就不會自動切開。
 5. 外掛偵測錄音被改過是在主執行緒做，畫面停 1～3 秒。
-6. 外掛的 PitchNetEditorRenderer::readPlaybackRangeIntoBuffer 仍用 Lagrange 轉取樣率（其餘已改 r8brain）。
 
 ## 9. 擱置（有重啟條件）
 
