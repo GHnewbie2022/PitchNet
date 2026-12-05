@@ -4,6 +4,7 @@
 
 #include <array>
 #include <functional>
+#include <optional>
 #include <typeinfo>
 
 // ── Colour schemes (editing-ui.md, "配色") ─────────────────────────────
@@ -111,6 +112,10 @@ inline juce::Colour hue(juce::Colour colour) { return hue(colour.getARGB()); }
  *  the default's colour and hue()'s, half each, as the notes in pitch
  *  accuracy are (the user, 2026-12-05: hue() alone made the fry green dull). */
 juce::Colour marker(juce::uint32 argb);
+/** In a light scheme, the dark edge around a marker so it is seen on the
+ *  light ground (the user, 2026-12-05: 柿霞's R3 yellow, 1.9 : 1 against its
+ *  rows, was eaten by them); none in a dark one. */
+std::optional<juce::Colour> markerEdge();
 /** The default's accents - its orange #FF5600 and the original purple #7C6AFF,
  *  and their lighter and darker kin - as the scheme's accent. */
 juce::Colour accent(juce::uint32 argb);

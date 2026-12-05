@@ -218,6 +218,7 @@ void fillKeptFry(juce::Graphics &g, const AudioData &audioData, const Note &note
   juce::Graphics::ScopedSaveState state(g);
   g.reduceClipRegion(bodyShape);
   g.setColour(synthEngineColour::keptFry());
+  juce::RectangleList<float> filled;
   for (const auto &[from, to] : kept)
   {
     const int first = std::max(from, sourceStart);
@@ -227,8 +228,23 @@ void fillKeptFry(juce::Graphics &g, const AudioData &audioData, const Note &note
     const float left = std::max(x, xAt(first));
     const float right = std::min(x + width, xAt(last));
     if (right > left)
-      g.fillRect(juce::Rectangle<float>(left, bounds.getY() - 1.0f, right - left,
-                                        bounds.getHeight() + 2.0f));
+    {
+      const juce::Rectangle<float> span(left, bounds.getY() - 1.0f, right - left,
+                                        bounds.getHeight() + 2.0f);
+      g.fillRect(span);
+      filled.add(span);
+    }
+  }
+  // In a light scheme the body's edge along the green is drawn dark (inside
+  // the body: 1 point), so the green is seen on the light ground.
+  if (const auto edge = theme::markerEdge(); edge.has_value() && !filled.isEmpty())
+  {
+    juce::RectangleList<int> clip;
+    for (const auto &r : filled)
+      clip.add(r.getSmallestIntegerContainer());
+    g.reduceClipRegion(clip);
+    g.setColour(*edge);
+    g.strokePath(bodyShape, juce::PathStrokeType(2.0f));
   }
 }
 
@@ -909,20 +925,41 @@ void NoteRenderer::draw(juce::Graphics &g, Pass pass, bool splitModeActive,
       // dashed outline: the choice is kept for when it is edited.
       if (synthEngineColour::has(synthEngine) && !bodyShape.isEmpty())
       {
-        g.setColour(synthEngineColour::of(synthEngine));
+        // In a light scheme a dark edge first, 1 point each side of the
+        // yellow (theme::markerEdge): the yellow alone is lost on the ground.
+        const auto edge = theme::markerEdge();
         if (note.isNeutralForOriginalWaveform())
         {
-          juce::Path dashed;
           const float dashes[] = {5.0f, 4.0f};
-          juce::PathStrokeType(1.5f, juce::PathStrokeType::curved,
-                               juce::PathStrokeType::butt)
-              .createDashedStroke(dashed, wholeShape.isEmpty() ? bodyShape : wholeShape,
-                                  dashes, 2);
-          g.fillPath(dashed);
+          const auto dashedAt = [&](float thickness)
+          {
+            juce::Path dashed;
+            juce::PathStrokeType(thickness, juce::PathStrokeType::curved,
+                                 juce::PathStrokeType::butt)
+                .createDashedStroke(dashed, wholeShape.isEmpty() ? bodyShape : wholeShape,
+                                    dashes, 2);
+            return dashed;
+          };
+          if (edge.has_value())
+          {
+            g.setColour(*edge);
+            g.fillPath(dashedAt(3.5f));
+          }
+          g.setColour(synthEngineColour::of(synthEngine));
+          g.fillPath(dashedAt(1.5f));
         }
         else
+        {
+          if (edge.has_value())
+          {
+            g.setColour(*edge);
+            g.strokePath(bodyShape, juce::PathStrokeType(4.5f, juce::PathStrokeType::curved,
+                                                         juce::PathStrokeType::rounded));
+          }
+          g.setColour(synthEngineColour::of(synthEngine));
           g.strokePath(bodyShape, juce::PathStrokeType(2.5f, juce::PathStrokeType::curved,
                                                        juce::PathStrokeType::rounded));
+        }
       }
 
       // Every selected note has the box, one clicked alone too (the user,

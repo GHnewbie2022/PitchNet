@@ -460,6 +460,8 @@ void ToolbarComponent::paint(juce::Graphics &g)
         g.setColour(theme::palette().capsule);
         g.fillRoundedRectangle(toolContainerBounds.toFloat(), 8.0f);
     }
+
+    ToggleButton::paintGlows(g, *this);
 }
 
 void ToolbarComponent::resized()

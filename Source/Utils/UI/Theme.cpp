@@ -42,7 +42,7 @@ const Fields& fieldsOf(Scheme scheme)
                                {0xFF3F5F80u, 0xFF675E7Eu, 0xFF9A6C4Eu, 0xFF823428u},
                                false};
     static const Fields moonHaze{0xFF1A1D24u, 0xFF22262Fu, 0xFF20242Cu, 0xFF2A2F39u, 0xFF3A404Cu,
-                                 0xFFF0E8DAu, 0xFFA19D98u, 0xFFD8C09Au,
+                                 0xFFF0E8DAu, 0xFFA19D98u, 0xFFE0A84Eu, // accent #D8C09A until 2026-12-05: too near its greys (ΔE 24)
                                  0xFF252A33u, 0xFF22262Eu, 0xFF1A1D24u, 0xFF2C323Du, 0xFF22262Eu,
                                  0xFFF0E8DAu, 0xFFA19D98u,
                                  {0xFF8399B4u, 0xFFA19D98u, 0xFFC9B48Au, 0xFFB87A5Au},
@@ -450,6 +450,14 @@ juce::Colour marker(juce::uint32 argb)
 {
     const auto& s = state();
     return s.scheme == Scheme::standard ? c(argb) : c(argb).interpolatedWith(hueIn(s, argb), 0.5f);
+}
+
+std::optional<juce::Colour> markerEdge()
+{
+    const auto& p = state().palette;
+    if (!p.light)
+        return std::nullopt;
+    return p.darkInk.withAlpha(0.7f);
 }
 
 juce::Colour accent(juce::uint32 argb)

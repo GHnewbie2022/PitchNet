@@ -313,7 +313,23 @@ void markersStandOut()
         CHECK(synthEngineColour::keptFry() == theme::marker(0xFF7ED321u));
         CHECK(synthEngineColour::of(Note::SynthEngine::RubberBand) == theme::marker(0xFFFFD60Au));
     }
+    // A dark edge around them in the light scheme alone, standing out from
+    // its rows (the yellow alone was 1.9 : 1 there).
+    for (auto scheme : theOthers())
+    {
+        theme::setCurrent(scheme);
+        const auto edge = theme::markerEdge();
+        CHECK(edge.has_value() == theme::palette().light);
+        if (edge.has_value())
+        {
+            const auto onRow = theme::palette().rowLight.overlaidWith(*edge);
+            CHECK(contrast(onRow, theme::palette().rowLight) >= 3.0);
+            CHECK(contrast(synthEngineColour::of(Note::SynthEngine::RubberBand),
+                           theme::palette().rowLight) < 3.0); // why it is there
+        }
+    }
     theme::setCurrent(Scheme::standard);
+    CHECK(!theme::markerEdge().has_value());
     CHECK(synthEngineColour::keptFry().getARGB() == 0xFF7ED321u);
     CHECK(synthEngineColour::of(Note::SynthEngine::RubberBand).getARGB() == 0xFFFFD60Au);
 }
