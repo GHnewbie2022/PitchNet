@@ -144,29 +144,43 @@ bool attachRecording(Project &project, const juce::File &projectFile,
   return false;
 }
 
-void rebuildWarped(AudioData &audioData, const std::vector<std::uint8_t> &kinds)
+void stretchSource(const juce::AudioBuffer<float> &source, int rate, const warp::WarpMap &map,
+                   const std::vector<std::uint8_t> &kinds, warp::RunCaches *caches,
+                   juce::AudioBuffer<float> &out, const std::function<void(double)> &progress)
 {
-  audioData.stretchKinds = kinds;
-  const auto &source = audioData.sourceAudio;
-  const int rate = audioData.sourceSampleRate;
-  if (audioData.warpMap.isIdentity() || source.getNumSamples() <= 0 || rate <= 0)
+  if (map.isIdentity() || source.getNumSamples() <= 0 || rate <= 0)
   {
-    audioData.warpedSourceAudio.setSize(0, 0);
+    out.setSize(0, 0);
     return;
   }
-
   warp::WarpedSourceSettings settings;
   settings.sampleRate = rate;
   settings.hopSize = static_cast<double>(HOP_SIZE) * rate / SAMPLE_RATE;
-  settings.kinds = &audioData.stretchKinds;
+  settings.kinds = &kinds;
   const int samples = source.getNumSamples();
-  audioData.warpedSourceAudio.setSize(source.getNumChannels(), samples, false,
-                                      true, false);
-  for (int channel = 0; channel < source.getNumChannels(); ++channel)
-    warp::renderWarpedSource(source.getReadPointer(channel), samples,
-                             audioData.warpMap,
-                             audioData.warpedSourceAudio.getWritePointer(channel),
-                             samples, settings);
+  const int channels = source.getNumChannels();
+  out.setSize(channels, samples, false, true, false);
+  for (int channel = 0; channel < channels; ++channel)
+  {
+    settings.cache = caches != nullptr ? &caches->get("source " + std::to_string(channel)) : nullptr;
+    // This channel's share of the whole.
+    const std::function<void(double)> share = [&progress, channel, channels](double done) {
+      if (progress)
+        progress((channel + done) / channels);
+    };
+    settings.progress = &share;
+    warp::renderWarpedSource(source.getReadPointer(channel), samples, map,
+                             out.getWritePointer(channel), samples, settings);
+  }
+}
+
+void rebuildWarped(AudioData &audioData, const std::vector<std::uint8_t> &kinds)
+{
+  audioData.stretchKinds = kinds;
+  audioData.warpedOriginalConverted = false;
+  stretchSource(audioData.sourceAudio, audioData.sourceSampleRate, audioData.warpMap,
+                audioData.stretchKinds, audioData.warpRunCaches.get(),
+                audioData.warpedSourceAudio);
 }
 
 std::vector<std::pair<int, int>> editedRanges(const float *composite,
@@ -250,6 +264,11 @@ Playback build(const AudioData &audioData,
   const int outputSamples = result.audio.getNumSamples();
   const int fade = std::max(1, static_cast<int>(kFadeSeconds * rate));
 
+  // The ranges converted before and not changed since are taken as they
+  // were (ConvertedPieces.h).
+  auto *pieces = audioData.playbackPieces.get();
+  std::vector<ConvertedPieces::Entry> used;
+  int reused = 0, convertedNow = 0;
   for (const auto &[start, end] : ranges)
   {
     // Convert a step-aligned stretch around the range, so sample k of the
@@ -258,15 +277,26 @@ Playback build(const AudioData &audioData,
     int last = end + kResamplePad;
     last = (last + step - 1) / step * step;
     const int length = last - first;
-    juce::AudioBuffer<float> piece(1, length);
-    piece.clear();
     const int available = std::min(last, compositeSamples) - first;
-    if (available > 0)
-      piece.copyFrom(0, 0, composite, 0, first, available);
-    const int convertedLength =
-        static_cast<int>(toSourceSample(length, rate));
-    const auto converted = AudioResampler::resample(
-        piece, SAMPLE_RATE, static_cast<double>(rate), convertedLength);
+    const std::uint64_t input =
+        ConvertedPieces::hashOf(composite.getReadPointer(0) + first, std::max(0, available));
+    auto kept = pieces != nullptr ? pieces->find(length, rate, input) : nullptr;
+    if (kept != nullptr)
+      ++reused;
+    else
+    {
+      juce::AudioBuffer<float> piece(1, length);
+      piece.clear();
+      if (available > 0)
+        piece.copyFrom(0, 0, composite, 0, first, available);
+      const int convertedLength =
+          static_cast<int>(toSourceSample(length, rate));
+      kept = std::make_shared<const juce::AudioBuffer<float>>(AudioResampler::resample(
+          piece, SAMPLE_RATE, static_cast<double>(rate), convertedLength));
+      ++convertedNow;
+    }
+    used.push_back({length, rate, input, kept});
+    const auto &converted = *kept;
     const int offset = static_cast<int>(toSourceSample(first, rate));
 
     const int from = static_cast<int>(toSourceSample(start, rate));
@@ -292,6 +322,8 @@ Playback build(const AudioData &audioData,
       }
     }
   }
+  if (pieces != nullptr)
+    pieces->keep(std::move(used), reused, convertedNow);
   return result;
 }
 

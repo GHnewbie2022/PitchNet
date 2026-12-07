@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../JuceHeader.h"
+#include "../Audio/Synthesis/RenderProgress.h"
 #include "RegionPreview.h"
 #include <functional>
 #include <memory>
@@ -92,6 +93,9 @@ public:
   virtual void showAnalysisProgress(double progress) = 0;
   virtual void hideAnalysisProgress() = 0;
   virtual void finishBackendRender(bool success) = 0;
+  /// How far the render under way has come, 0 to 1 (the plug-in's backend
+  /// renders: EditorController::onRenderFraction).
+  virtual void setRenderProgress(RenderFraction) {}
   virtual void setTrackPitchMacroTargets(
       std::function<std::vector<TrackPitchMacroTarget>()>) {}
   virtual void setOnProjectDataChanged(std::function<void()> callback) = 0;

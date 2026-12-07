@@ -1,5 +1,7 @@
 #pragma once
 
+#include <functional>
+
 #include "../JuceHeader.h"
 #include "../Models/Project.h"
 
@@ -59,6 +61,18 @@ bool attachRecording(Project &project, const juce::File &projectFile,
  * belongs to; kept in stretchKinds).
  */
 void rebuildWarped(AudioData &audioData, const std::vector<std::uint8_t> &kinds);
+
+/**
+ * What rebuildWarped does, on buffers of the caller's: `source` (at `rate`)
+ * laid out by `map` into `out` (the identity, an empty source or no rate:
+ * `out` empty), each channel with its RunCache from `caches` (may be null).
+ * `progress` is told 0 to 1 across the channels. Reads nothing else, so it
+ * may run on any thread with buffers no one else writes.
+ */
+void stretchSource(const juce::AudioBuffer<float> &source, int rate, const warp::WarpMap &map,
+                   const std::vector<std::uint8_t> &kinds, warp::RunCaches *caches,
+                   juce::AudioBuffer<float> &out,
+                   const std::function<void(double)> &progress = {});
 
 struct Playback
 {

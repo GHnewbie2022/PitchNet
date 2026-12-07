@@ -13,6 +13,9 @@
 // --snapshot draws the piano roll in the Warp and Timing tools to
 // <prefix>_*.png, with a drag of the first anchor pushed past its limit.
 #include "../../Source/Utils/UI/Theme.h"
+#include <cstring>
+#include <random>
+#include <chrono>
 #include "../../Source/Audio/AnalysisParallel.h"
 #include "../../Source/Audio/NoteNoise.h"
 #include "../../Source/Audio/SourceAudio.h"
@@ -4611,6 +4614,374 @@ int main(int argc, char **argv)
     const bool saved = ProjectSerializer::saveToFile(p, output);
     controller.requestShutdown();
     return saved ? 0 : 1;
+  }
+  // WarpRender <in.pitchnet> <out.pitchnet> --simulate <seed>: a project
+  // worked all through, to try the App on: every note's length scaled by a
+  // random 0.80 - 1.25 (an anchor at each edge, the end one moved, as the
+  // warp tool commits: warp::apply) and its pitch moved by a random 0.2 - 1.5
+  // semitones up or down (as a pitch drag ends), then rendered as the App
+  // renders after an edit and saved with its composite.
+  if (argc >= 5 && juce::String::fromUTF8(argv[3]) == "--simulate")
+  {
+    Project loaded;
+    if (!ProjectSerializer::loadFromFile(loaded, input))
+      return 1;
+    sourceaudio::attachRecording(loaded, input);
+    juce::String ortError;
+    if (!OnnxRuntime::initialise(&ortError))
+      return 1;
+    EditorController controller(false);
+    controller.setProject(std::make_unique<Project>(loaded));
+    auto &p = *controller.getProject();
+    auto &data = p.getAudioData();
+    if (data.melSpectrogram.empty())
+    {
+      MelSpectrogram mel(data.sampleRate, N_FFT, HOP_SIZE, NUM_MELS, FMIN, FMAX);
+      data.melSpectrogram = mel.compute(data.originalWaveform.getReadPointer(0),
+                                        data.originalWaveform.getNumSamples());
+    }
+    std::mt19937 random(static_cast<std::uint32_t>(juce::String::fromUTF8(argv[4]).getIntValue()));
+    std::uniform_real_distribution<double> ratio(0.80, 1.25), size(0.2, 1.5);
+    std::bernoulli_distribution up(0.5);
+
+    // Timing: anchors at every note's edges, then each note's end moved.
+    warp::fitToProject(data);
+    const auto before = data.warpMap;
+    auto map = before;
+    std::vector<std::pair<double, double>> spans; // source start, end
+    for (const auto &n : p.getNotes())
+      if (!n.isRest())
+        spans.push_back({static_cast<double>(n.getSrcStartFrame()), static_cast<double>(n.getSrcEndFrame())});
+    std::sort(spans.begin(), spans.end());
+    for (const auto &[a, b] : spans)
+    {
+      map.addAnchorAtSource(a);
+      map.addAnchorAtSource(b);
+    }
+    int stretched = 0;
+    for (const auto &[a, b] : spans)
+    {
+      int end = -1;
+      for (size_t k = 0; k < map.anchors().size(); ++k)
+        if (map.anchors()[k].source == b)
+          end = static_cast<int>(k);
+      if (end < 0)
+        continue;
+      const double start = map.destinationAt(a);
+      map.moveAnchor(end, start + (b - a) * ratio(random));
+      ++stretched;
+    }
+    data.warpMap = before;
+    warp::apply(p, map);
+
+    // Pitch: every note dragged.
+    int moved = 0;
+    for (auto &n : p.getNotes())
+    {
+      if (n.isRest())
+        continue;
+      const double by = size(random) * (up(random) ? 1.0 : -1.0);
+      n.setMidiNote(static_cast<float>(n.getMidiNote() + by));
+      n.setPitchOffset(0.0f);
+      n.markDirty();
+      n.markSynthDirty();
+      ++moved;
+    }
+    PitchCurveProcessor::rebuildBaseFromNotes(p);
+    int first = -1, last = -1;
+    for (const auto &n : p.getNotes())
+      if (!n.isRest())
+      {
+        first = first < 0 ? n.getStartFrame() : std::min(first, n.getStartFrame());
+        last = std::max(last, n.getEndFrame());
+      }
+    p.markNoteEditDirtyRange(first, last);
+    std::printf("%d anchors, %d notes stretched, %d notes moved; rendering\n",
+                static_cast<int>(map.anchors().size()), stretched, moved);
+    const auto started = std::chrono::steady_clock::now();
+    std::atomic<bool> pending{false}, done{false}, ok{false};
+    controller.resynthesizeIncrementalAsync(
+        p, nullptr, [&](bool success) { ok = success; done = true; }, pending, false);
+    const bool finished = waitFor(done, 1800000);
+    std::printf("render %s in %.1f s\n", finished && ok.load() ? "ok" : "failed",
+                std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count());
+    const bool saved = ProjectSerializer::saveToFile(p, output);
+    controller.requestShutdown();
+    return saved && finished && ok.load() ? 0 : 1;
+  }
+  // WarpRender <in.pitchnet> - --time-warp-edit <anchor> <frames>: one
+  // anchor of an opened project moved by `frames`, as the warp tool commits
+  // it; how long each part of the render after it takes, and how much of
+  // the track each part redid.
+  if (argc >= 6 && juce::String::fromUTF8(argv[3]) == "--time-warp-edit")
+  {
+    Project loaded;
+    if (!ProjectSerializer::loadFromFile(loaded, input))
+      return 1;
+    sourceaudio::attachRecording(loaded, input);
+    juce::String ortError;
+    if (!OnnxRuntime::initialise(&ortError))
+      return 1;
+    EditorController controller(false);
+    controller.setProject(std::make_unique<Project>(loaded));
+    auto &p = *controller.getProject();
+    auto &data = p.getAudioData();
+    const auto ms = [](auto from) {
+      return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - from).count();
+    };
+    auto t = std::chrono::steady_clock::now();
+    warp::rebuildReference(data); // as the App does on open
+    std::printf("open: reference built in %.0f ms\n", ms(t));
+    auto &cache = data.warpRunCaches->get("source 0");
+    for (const auto &e : cache.entries)
+      std::printf("  run %.2f - %.2f s (%.2f s)\n", e.first / (double)data.sourceSampleRate,
+                  e.last / (double)data.sourceSampleRate, (e.last - e.first) / (double)data.sourceSampleRate);
+    const int index = juce::String::fromUTF8(argv[4]).getIntValue();
+    auto map = data.warpMap;
+    const double at = map.anchors()[static_cast<size_t>(index)].destination;
+    map.moveAnchor(index, at + juce::String::fromUTF8(argv[5]).getDoubleValue());
+    std::printf("anchor %d at %.2f s moved\n", index, at * HOP_SIZE / SAMPLE_RATE);
+    juce::AudioBuffer<float> stretchedBefore;
+    stretchedBefore.makeCopyOf(data.warpedSourceAudio);
+    const bool appPath = argc >= 7 && juce::String::fromUTF8(argv[6]) == "app";
+    if (appPath)
+    {
+      // The App loads the vocoder when it starts: here, before timing.
+      std::atomic<bool> pending{false}, done{false};
+      controller.resynthesizeIncrementalAsync(p, nullptr, [&](bool) { done = true; }, pending, false);
+      waitFor(done, 600000);
+      // PITCHNET_EDIT_REPEATS=<n>: n - 1 drags of the same anchor first,
+      // back and forth, as a user makes them: the bar's shares are what the
+      // last renders took (RenderProgress.h).
+      const char *repeats = std::getenv("PITCHNET_EDIT_REPEATS");
+      for (int k = 1; repeats != nullptr && k < std::atoi(repeats); ++k)
+      {
+        auto other = data.warpMap;
+        other.moveAnchor(index, at + (k % 2 == 1 ? -1.0 : 1.0) * juce::String::fromUTF8(argv[5]).getDoubleValue());
+        warp::apply(p, other);
+        std::atomic<bool> again{false}, finished{false};
+        controller.resynthesizeIncrementalAsync(p, nullptr, [&](bool) { finished = true; }, again, false);
+        waitFor(finished, 600000);
+        // As the App builds playback after each render (loadProjectAudio):
+        // the ranges it keeps are those of the render before.
+        const auto playbackAt = std::chrono::steady_clock::now();
+        sourceaudio::build(data);
+        std::printf("playback after warm-up drag %d: %.1f ms, %d ranges converted, %d taken again\n", k,
+                    ms(playbackAt), data.playbackPieces->lastConverted(), data.playbackPieces->lastReused());
+      }
+    }
+    warp::apply(p, map);
+    const auto hashOfComposite = [&data]() {
+      std::uint64_t h = 1469598103934665603ull;
+      for (int c = 0; c < data.waveform.getNumChannels(); ++c)
+        for (int i = 0; i < data.waveform.getNumSamples(); ++i)
+        {
+          std::uint32_t bits;
+          const float v = data.waveform.getSample(c, i);
+          std::memcpy(&bits, &v, sizeof bits);
+          h = (h ^ bits) * 1099511628211ull;
+        }
+      return h;
+    };
+    // `app`: as the App does it - the render asked for with the layout
+    // still to do, so the layout runs on its own thread first.
+    if (appPath)
+    {
+      std::vector<double> told;
+      std::vector<std::array<double, 4>> heard; // ms, value, glide to, glide ms
+      const auto began = std::chrono::steady_clock::now();
+      // The App's toolbar, fed as MainComponent feeds it (each request
+      // begins a wait, the fractions on the message thread, a callback ends
+      // the wait when rendering is over), and drawn every 16 ms as a screen
+      // would: what it shows, every 20 ms, is what the user would see.
+      ToolbarComponent toolbar;
+      toolbar.setBounds(0, 0, 1200, 60);
+      toolbar.setVisible(true);
+      std::vector<std::pair<double, double>> shown; // ms, the bar (-1: gone)
+      struct Screen : juce::Timer
+      {
+        std::function<void()> tick;
+        void timerCallback() override { tick(); }
+      } screen;
+      screen.tick = [&toolbar, &shown, began] {
+        toolbar.createComponentSnapshot(toolbar.getLocalBounds());
+        shown.push_back({std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - began).count(),
+                         toolbar.isShowingProgress() ? toolbar.getProgress() : -1.0});
+      };
+      screen.startTimer(16);
+      controller.onRenderFraction = [&told, &heard, &toolbar, began](RenderFraction f) {
+        told.push_back(f.value);
+        heard.push_back({std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - began).count(),
+                         f.value, f.glideTo, f.glideMs});
+        toolbar.setRenderProgress(f);
+      };
+      toolbar.beginRenderWait();
+      t = std::chrono::steady_clock::now();
+      std::atomic<bool> pending{false}, done{false}, ok{false};
+      // PITCHNET_SECOND_DRAG_MS=<ms>: the anchor dragged again that long
+      // after the first render was asked for, as the App asks (the same
+      // pending flag, a callback of its own): when each callback comes, and
+      // whether a render runs or waits to then (MainComponent ends the bar
+      // only when neither).
+      const char *secondDrag = std::getenv("PITCHNET_SECOND_DRAG_MS");
+      std::setvbuf(stdout, nullptr, _IOLBF, 0); // lines as they come, also into a pipe
+      int calls = 0, secondCalls = 0;
+      std::atomic<bool> secondDone{false};
+      controller.resynthesizeIncrementalAsync(
+          p, nullptr,
+          [&](bool success) {
+            ++calls;
+            std::printf("first request's callback #%d at %.0f ms (%s): render busy %d, rerun pending %d\n", calls,
+                        ms(t), success ? "ok" : "not ok", controller.isRenderBusy() ? 1 : 0,
+                        pending.load() ? 1 : 0);
+            ok = success;
+            if (controller.renderingIsOver(pending)) // as MainComponent ends the bar
+            {
+              toolbar.endRenderWait();
+              done = true;
+            }
+          },
+          pending, false);
+      if (secondDrag != nullptr)
+      {
+        const auto until = juce::Time::getMillisecondCounterHiRes() + std::atof(secondDrag);
+        while (juce::Time::getMillisecondCounterHiRes() < until)
+          juce::MessageManager::getInstance()->runDispatchLoopUntil(5);
+        auto again = data.warpMap;
+        again.moveAnchor(index, at - juce::String::fromUTF8(argv[5]).getDoubleValue());
+        warp::apply(p, again);
+        toolbar.beginRenderWait();
+        controller.resynthesizeIncrementalAsync(
+            p, nullptr,
+            [&](bool success) {
+              ++secondCalls;
+              std::printf("second request's callback #%d at %.0f ms: render busy %d, rerun pending %d\n",
+                          secondCalls, ms(t), controller.isRenderBusy() ? 1 : 0, pending.load() ? 1 : 0);
+              secondDone = true;
+              // A drag after the first render was done starts a render of
+              // its own: its callback ends the chain then (the App ends the
+              // bar from every callback).
+              if (controller.renderingIsOver(pending))
+              {
+                toolbar.endRenderWait();
+                ok = success;
+                done = true;
+              }
+            },
+            pending, false);
+        std::printf("second request at %.0f ms: render busy %d, rerun pending %d\n", ms(t),
+                    controller.isRenderBusy() ? 1 : 0, pending.load() ? 1 : 0);
+      }
+      const double returnedMs = ms(t);
+      waitFor(done, 1800000);
+      std::printf("app path: returned to the caller after %.1f ms, done after %.0f ms (%s)\n",
+                  returnedMs, ms(t), ok.load() ? "ok" : "failed");
+      if (secondDrag != nullptr)
+      {
+        waitFor(secondDone, 1500); // taken over by a running render: never comes
+        std::printf("callbacks: first request %d, second request %d; render busy %d, rerun pending %d\n", calls,
+                    secondCalls, controller.isRenderBusy() ? 1 : 0, pending.load() ? 1 : 0);
+      }
+      juce::String fractions;
+      for (const double f : told)
+        fractions << juce::String(f, 2) << " ";
+      std::printf("bar told: %s\n", fractions.toRawUTF8());
+      // What the bar showed, every 20 ms, till it went: an even pace is a
+      // straight line, and it goes once it was drawn full.
+      {
+        const double untilMs = ms(t) + 800.0;
+        while (ms(t) < untilMs && toolbar.isShowingProgress())
+          juce::MessageManager::getInstance()->runDispatchLoopUntil(5);
+        screen.stopTimer();
+        juce::String line;
+        double next = 0.0;
+        for (const auto &[at, bar] : shown)
+          if (at >= next)
+          {
+            line << juce::String(static_cast<int>(at)) << ":" << (bar < 0.0 ? juce::String("gone") : juce::String(bar, 2))
+                 << " ";
+            next = at + 20.0;
+          }
+        std::printf("bar shown every 20 ms: %s\n", line.toRawUTF8());
+      }
+      if (!heard.empty())
+      {
+        if (std::getenv("PITCHNET_BAR_EVENTS") != nullptr)
+          for (const auto &h : heard)
+            std::printf("  %6.1f ms: %.3f -> %.3f over %.0f ms\n", h[0], h[1], h[2], h[3]);
+      }
+      { // What the App does on the message thread after a render
+        // (EditorController -> AudioEngine::loadProjectAudio): playback
+        // built again, the edited ranges this drag did not change taken as
+        // the last build converted them (ConvertedPieces.h).
+        const auto t0 = std::chrono::steady_clock::now();
+        const auto playback = sourceaudio::build(data);
+        std::printf("playback after this drag: %.1f ms, %d ranges converted, %d taken again (%d samples at %d Hz)\n",
+                    ms(t0), data.playbackPieces->lastConverted(), data.playbackPieces->lastReused(),
+                    playback.audio.getNumSamples(), playback.sampleRate);
+        AudioData cold = data; // the same, every range converted
+        cold.playbackPieces = std::make_shared<sourceaudio::ConvertedPieces>();
+        const auto fromNothing = sourceaudio::build(cold);
+        bool same = fromNothing.audio.getNumSamples() == playback.audio.getNumSamples() &&
+                    fromNothing.audio.getNumChannels() == playback.audio.getNumChannels();
+        for (int c = 0; same && c < playback.audio.getNumChannels(); ++c)
+          same = std::memcmp(fromNothing.audio.getReadPointer(c), playback.audio.getReadPointer(c),
+                             sizeof(float) * static_cast<size_t>(playback.audio.getNumSamples())) == 0;
+        std::printf("playback the same as built from nothing: %s\n", same ? "yes, bit for bit" : "NO");
+      }
+      std::printf("composite hash %016llx\n", static_cast<unsigned long long>(hashOfComposite()));
+      controller.requestShutdown();
+      return 0;
+    }
+    // The App's three steps (WarpLayer.h, LayoutJob): the first and the
+    // last hold the message thread, the middle one runs on its own.
+    t = std::chrono::steady_clock::now();
+    auto job = warp::prepareLayout(p);
+    const double prepareMs = ms(t);
+    auto t2 = std::chrono::steady_clock::now();
+    warp::computeLayout(*job);
+    const double computeMs = ms(t2);
+    t2 = std::chrono::steady_clock::now();
+    const bool committed = warp::commitLayout(p, *job);
+    std::printf("layout steps: prepare %.1f ms, compute %.1f ms, commit %.1f ms (%s); "
+                "message thread %.1f ms\n",
+                prepareMs, computeMs, ms(t2), committed ? "written" : "NOT WRITTEN",
+                prepareMs + ms(t2));
+    {
+      long long firstDiff = -1, lastDiff = -1;
+      const auto &now = data.warpedSourceAudio;
+      for (int i = 0; i < std::min(now.getNumSamples(), stretchedBefore.getNumSamples()); ++i)
+        if (now.getSample(0, i) != stretchedBefore.getSample(0, i))
+        {
+          if (firstDiff < 0)
+            firstDiff = i;
+          lastDiff = i;
+        }
+      const double rate = data.sourceSampleRate;
+      const auto points = map.points();
+      std::printf("stretch differs %.2f - %.2f s; the moved anchor's neighbours %.2f and %.2f s\n",
+                  firstDiff / rate, lastDiff / rate,
+                  points[static_cast<size_t>(index)].destination * HOP_SIZE / SAMPLE_RATE,
+                  points[static_cast<size_t>(index) + 2].destination * HOP_SIZE / SAMPLE_RATE);
+    }
+    std::printf("layOut %.0f ms: runs rendered %d, taken again %d\n", ms(t), cache.rendered, cache.reused);
+    int dirty = 0, notes = 0;
+    for (const auto &n : p.getNotes())
+      if (!n.isRest())
+      {
+        ++notes;
+        dirty += n.isDirty() ? 1 : 0;
+      }
+    std::printf("notes to render again: %d of %d\n", dirty, notes);
+    t = std::chrono::steady_clock::now();
+    std::atomic<bool> pending{false}, done{false}, ok{false};
+    controller.resynthesizeIncrementalAsync(
+        p, nullptr, [&](bool success) { ok = success; done = true; }, pending, false);
+    waitFor(done, 1800000);
+    std::printf("render after layOut: %.0f ms (%s)\n", ms(t), ok.load() ? "ok" : "failed");
+    std::printf("composite hash %016llx\n", static_cast<unsigned long long>(hashOfComposite()));
+    controller.requestShutdown();
+    return 0;
   }
   // WarpRender <in.pitchnet> <out.pitchnet> --keep-drag <noteStart> head|tail
   // <frames> [...] [--undo] [--shot <out.png>]: the App's drag of a note's

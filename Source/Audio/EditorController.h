@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../JuceHeader.h"
+#include "Synthesis/RenderProgress.h"
 #include "AudioEngine.h"
 #include "Engine/PlaybackController.h"
 #include "FCPEPitchDetector.h"
@@ -91,9 +92,23 @@ public:
   bool isInferenceBusy() const;
   /// An incremental render is running (it writes the project's composite).
   bool isRenderBusy() const;
+  /** Nothing renders and nothing waits to (`pendingRerun` as given to
+   *  resynthesizeIncrementalAsync). A request made while a render runs
+   *  starts none of its own: it cancels that render, which runs again and
+   *  ends with the first request's callback - so that callback, not the
+   *  later request's, is when the wait is over, and only if this holds
+   *  then. */
+  bool renderingIsOver(const std::atomic<bool> &pendingRerun) const
+  {
+    return !isRenderBusy() && !pendingRerun.load();
+  }
   /// Called as an incremental render is about to start, with nothing running
   /// (the standalone hands a waiting undo its sound here, SoundHistory.h).
   std::function<void(Project &)> beforeIncrementalRender;
+  // How far the render resynthesizeIncrementalAsync started has come, 0 to
+  // 1, on the message thread (IncrementalSynthesizer::setFractionListener,
+  // RenderProgress.h). Reruns after a newer edit start again from 0.
+  std::function<void(RenderFraction)> onRenderFraction;
   bool isLoading() const { return isLoadingAudio.load(); }
 
   using ProgressCallback =

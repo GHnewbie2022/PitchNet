@@ -668,6 +668,12 @@ MainComponent::MainComponent(bool enableAudioDevice)
       if (safeSelf != nullptr)
         safeSelf->applyDeferredSound(project);
     };
+    // The render's bar fills as far as the render has come.
+    ownedEditorController->onRenderFraction = [safeSelf](RenderFraction fraction)
+    {
+      if (safeSelf != nullptr)
+        safeSelf->setRenderProgress(fraction);
+    };
 
   }
   if (!isPluginMode())
@@ -4225,8 +4231,9 @@ void MainComponent::resynthesizeIncremental()
     return;
   }
 
-  toolbar.showProgress(TR("progress.synthesizing"));
-  toolbar.setProgress(-1.0f);
+  // Filled as the render comes on (onRenderFraction); on from where it is
+  // if an earlier render's bar is still up.
+  toolbar.beginRenderWait();
   setToolGroupEnabled(false);
 
   if (isPluginMode() && onRequestBackendRender)
@@ -4240,19 +4247,14 @@ void MainComponent::resynthesizeIncremental()
   juce::Component::SafePointer<MainComponent> safeThis(this);
   editorController->resynthesizeIncrementalAsync(
       *project,
-      [safeThis](const juce::String &message)
-      {
-        if (safeThis == nullptr)
-          return;
-        safeThis->toolbar.showProgress(message);
-      },
+      nullptr, // the bar shows how far, not what (onRenderFraction)
       [safeThis](bool success)
       {
         if (safeThis == nullptr)
           return;
 
         safeThis->setToolGroupEnabled(true);
-        safeThis->toolbar.hideProgress();
+        safeThis->endRenderWaitWhenIdle();
 
         if (!success)
         {
@@ -4271,6 +4273,13 @@ void MainComponent::resynthesizeIncremental()
       },
       pendingIncrementalResynth,
       isPluginMode());
+}
+
+void MainComponent::endRenderWaitWhenIdle()
+{
+  if (editorController != nullptr && !editorController->renderingIsOver(pendingIncrementalResynth))
+    return; // still rendering, or about to: its own end takes the bar down
+  toolbar.endRenderWait();
 }
 
 void MainComponent::onNoteSelected(Note *note)

@@ -258,7 +258,6 @@ ToolbarComponent::ToolbarComponent()
     addChildComponent(progressLabel);
 
     progressLabel.setVisible(false);
-    progressBar.setLookAndFeel(&DarkLookAndFeel::getInstance());
     applyColours();
 }
 
@@ -280,8 +279,7 @@ void ToolbarComponent::applyColours()
     zoomSlider.setColour(juce::Slider::backgroundColourId, APP_COLOR_SURFACE_ALT);
     zoomSlider.setColour(juce::Slider::trackColourId, APP_COLOR_PRIMARY.withAlpha(0.75f));
     zoomSlider.setColour(juce::Slider::thumbColourId, APP_COLOR_PRIMARY);
-    progressBar.setColour(juce::ProgressBar::foregroundColourId, theme::palette().accent);
-    progressBar.setColour(juce::ProgressBar::backgroundColourId, juce::Colours::transparentBlack);
+    progressBar.setColours(theme::palette().accent, juce::Colours::transparentBlack);
 }
 
 void ToolbarComponent::colourSchemeChanged()
@@ -291,10 +289,7 @@ void ToolbarComponent::colourSchemeChanged()
     repaint();
 }
 
-ToolbarComponent::~ToolbarComponent()
-{
-    progressBar.setLookAndFeel(nullptr);
-}
+ToolbarComponent::~ToolbarComponent() = default;
 
 juce::Rectangle<int> ToolbarComponent::getLogoBounds() const
 {
@@ -1057,17 +1052,54 @@ void ToolbarComponent::setUndoRedoEnabled(bool undoEnabled, bool redoEnabled)
 void ToolbarComponent::showProgress(const juce::String &message)
 {
     juce::ignoreUnused(message);
+    ++progressShown;
     showingProgress = true;
+    progressHiding = false;
     progressLabel.setVisible(false);
+    progressBar.setValue(-1.0); // unknown until setProgress says
     progressBar.setVisible(true);
-    progressValue = -1.0; // Indeterminate
     resized();
     repaint();
 }
 
 void ToolbarComponent::hideProgress()
 {
+    // A wait with a known amount ends drawn full, for a moment, so the bar
+    // is seen to reach the end rather than vanish part way.
+    // It goes 150 ms after the full bar was drawn (a busy message thread
+    // can draw it late: hiding a fixed time after asking hid it before it
+    // was drawn), or after 1.5 s if it is never drawn (the window hidden).
+    if (showingProgress && progressBar.getValue() >= 0.0)
+    {
+        progressHiding = true;
+        progressBar.setTarget(1.0);
+        const int shown = progressShown;
+        const double asked = juce::Time::getMillisecondCounterHiRes();
+        juce::Component::SafePointer<ToolbarComponent> safeThis(this);
+        auto check = std::make_shared<std::function<void()>>();
+        *check = [safeThis, shown, asked, check]() {
+            if (safeThis == nullptr || safeThis->progressShown != shown)
+                return;
+            const double t = juce::Time::getMillisecondCounterHiRes();
+            const double full = safeThis->progressBar.fullShownAt();
+            if ((full > 0.0 && t - full >= 150.0) || t - asked >= 1500.0)
+            {
+                safeThis->hideProgressNow();
+                return;
+            }
+            juce::Timer::callAfterDelay(16, [check]() { (*check)(); });
+        };
+        juce::Timer::callAfterDelay(16, [check]() { (*check)(); });
+        return;
+    }
+    hideProgressNow();
+}
+
+void ToolbarComponent::hideProgressNow()
+{
+    ++progressShown; // a check still waiting to hide it stops
     showingProgress = false;
+    progressHiding = false;
     progressLabel.setVisible(false);
     progressBar.setVisible(false);
     resized();
@@ -1076,10 +1108,56 @@ void ToolbarComponent::hideProgress()
 
 void ToolbarComponent::setProgress(float progress)
 {
-    if (progress < 0)
-        progressValue = -1.0; // Indeterminate
-    else
-        progressValue = static_cast<double>(juce::jlimit(0.0f, 1.0f, progress));
+    progressBar.setValue(progress < 0.0f ? -1.0 : static_cast<double>(progress));
+}
+
+void ToolbarComponent::beginRenderWait()
+{
+    // Up already, with room left: the drag asks for one render after the
+    // one reporting (it is cancelled and run again, or, done, followed by
+    // the drag's own; drags meanwhile all go into that one). What is left of
+    // the bar is shared by the two, the reporting render's rest and a whole
+    // one, so each goes at the same pace (a render that was done and then
+    // ran again left the bar full the whole rerun, 2026-12-07).
+    const double aim = progressBar.getAim();
+    const bool roomLeft = (1.0 - aim) * progressBar.getWidth() >= 1.0; // a pixel or more
+    if (showingProgress && !progressHiding && aim >= 0.0 && roomLeft)
+    {
+        renderBase = aim;
+        renderFrom = renderLastTold;
+        renderScale = (1.0 - aim) / (2.0 - renderLastTold);
+        return;
+    }
+    // Down, going, or full (the render reporting has told it is done, or
+    // gone there on its glide): this render's wait, from 0.
+    showProgress({});
+    progressBar.setValue(0.0);
+    renderBase = 0.0;
+    renderFrom = 0.0;
+    renderScale = 1.0;
+    renderLastTold = 0.0;
+}
+
+void ToolbarComponent::setRenderProgress(RenderFraction fraction)
+{
+    if (!showingProgress || progressHiding)
+        return;
+    // Each render only rises: one that tells less than the last began
+    // since, and fills what is left of the bar from where it is.
+    if (fraction.value < renderLastTold)
+    {
+        renderBase = progressBar.getAim();
+        renderFrom = 0.0;
+        renderScale = 1.0 - renderBase;
+    }
+    renderLastTold = fraction.value;
+    const auto within = [this](double v) { return renderBase + (v - renderFrom) * renderScale; };
+    progressBar.setTarget(within(fraction.value), within(fraction.glideTo), fraction.glideMs);
+}
+
+void ToolbarComponent::endRenderWait()
+{
+    hideProgress();
 }
 
 void ToolbarComponent::setStatusMessage(const juce::String &message)

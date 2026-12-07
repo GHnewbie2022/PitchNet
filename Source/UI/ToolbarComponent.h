@@ -8,6 +8,8 @@
 #include "ScaleSelectionControl.h"
 #include "NoteColourControl.h"
 #include "Components/MetronomeControl.h"
+#include "Components/ProgressLine.h"
+#include "../Audio/Synthesis/RenderProgress.h"
 #include <optional>
 
 // Forward declaration - EditMode is defined in PianoRollComponent.h
@@ -169,7 +171,20 @@ public:
     // Progress bar control
     void showProgress(const juce::String &message);
     void hideProgress();
+    void hideProgressNow();
     void setProgress(float progress); // 0.0 to 1.0, or -1 for indeterminate
+    /** A render's wait: the bar from 0, or, while another render's bar is
+     *  still up, on from where it is (it never goes back while it is up),
+     *  what is left of it shared by the running render's rest and one
+     *  render after it. */
+    void beginRenderWait();
+    /** How far the render has come (RenderProgress.h), within this wait. */
+    void setRenderProgress(RenderFraction fraction);
+    /** Rendering is over: the bar is drawn full, then goes. Whether it is
+     *  over is the caller's to say (MainComponent::endRenderWaitWhenIdle). */
+    void endRenderWait();
+    float getProgress() const { return static_cast<float>(progressBar.getValue()); }
+    bool isShowingProgress() const { return showingProgress; }
 
     void setStatusMessage(const juce::String &message);
 
@@ -284,8 +299,16 @@ private:
     juce::Label zoomLabel;
 
     // Progress components
-    double progressValue = 0.0; // Must be declared before progressBar
-    juce::ProgressBar progressBar{progressValue};
+    ProgressLine progressBar;
+    // Each showProgress; a hide waiting to happen is dropped if another
+    // came since.
+    int progressShown = 0;
+    // A render's fraction v is drawn at renderBase + (v - renderFrom) * renderScale.
+    double renderBase = 0.0;  // where the bar was when this mapping began
+    double renderFrom = 0.0;  // the fraction the render had told then
+    double renderScale = 1.0; // the bar per fraction
+    double renderLastTold = 0.0; // the last fraction a render told (each render's only rise)
+    bool progressHiding = false; // drawn full, about to go
     juce::Label progressLabel;
     bool showingProgress = false;
 

@@ -198,6 +198,18 @@ public:
   void showAnalysisProgress(double progress) override;
   void hideAnalysisProgress() override;
   void finishBackendRender(bool success) override;
+  /** The render's bar goes once nothing is rendering and nothing is
+   *  waiting to: a request made during a render starts no render of its
+   *  own (EditorController::resynthesizeIncrementalAsync cancels the
+   *  running one and runs again, ending with the first request's callback),
+   *  so a bar tied to each request's own end stayed up at 100% for good
+   *  (the user, 2026-12-07: a second drag before the bar was through). A
+   *  render's end that comes after a newer one has started leaves that
+   *  one's bar up. */
+  void endRenderWaitWhenIdle();
+  void setRenderProgress(RenderFraction fraction) override {
+    toolbar.setRenderProgress(fraction);
+  }
   void setTrackPitchMacroTargets(
       std::function<std::vector<TrackPitchMacroTarget>()> callback) override {
     pianoRoll.getTrackEditTargets = callback;

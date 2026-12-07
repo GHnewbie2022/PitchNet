@@ -1,5 +1,7 @@
 #pragma once
 
+#include "RenderProgress.h"
+
 #include "../../JuceHeader.h"
 #include "../../Models/Project.h"
 #include "../SynthesisEngineType.h"
@@ -53,10 +55,30 @@ public:
   void synthesizeRegion(ProgressCallback onProgress,
                         CompleteCallback onComplete);
 
+  /// Told how far the render synthesizeRegion was asked for has come, 0 to
+  /// 1, always on the message thread: laying the warp out again, when there
+  /// is one, then rendering the edited notes, each step's share of the bar
+  /// by how long it took the last times (RenderProgress.h). Taken up by the
+  /// next synthesizeRegion. Null: not told.
+  void setFractionListener(std::function<void(RenderFraction)> listener) {
+    fractionListener = std::move(listener);
+  }
+
   void cancel();
   bool isSynthesizing() const { return isBusy.load(); }
 
 private:
+  using Fraction = std::shared_ptr<const std::function<void(RenderFraction)>>;
+  /// `fraction` to `listener`, on the message thread whichever this is.
+  static void tell(const Fraction &listener, RenderFraction fraction);
+  /// The steps of a render after a layout: none when no note has an edit
+  /// to render.
+  bool rendersAfterLayout() const;
+  /// The pass synthesizeRegion runs: a layout first if one is asked for
+  /// (on a thread of its own, warp::computeLayout), then the render.
+  void runPass(ProgressCallback onProgress, CompleteCallback onComplete);
+  void startLayout(ProgressCallback onProgress, CompleteCallback onComplete);
+
   /// Compute synthesis range: find voiced segments overlapping dirty range,
   /// expand to include complete segments + padding frames.
   std::pair<int, int> computeSynthesisRange(int dirtyStart, int dirtyEnd);
@@ -92,6 +114,15 @@ private:
   std::atomic<bool> isBusy{false};
 
   std::thread applyThread;
+
+  std::function<void(RenderFraction)> fractionListener;
+  // This render's bar (fractionListener as synthesizeRegion found it).
+  std::shared_ptr<renderprogress::Wait> wait;
+  // Whether this pass laid the warp out (a pass with nothing left to render
+  // still changed the sound).
+  bool passLaidOut = false;
+  // False once this is gone: a layout finishing after it does nothing.
+  std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>>(true);
 
   JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(IncrementalSynthesizer)
   // The edited neighbours the last pass rendered too, for the debug recording.

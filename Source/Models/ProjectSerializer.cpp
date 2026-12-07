@@ -591,6 +591,7 @@ bool ProjectSerializer::fromJson(Project& project, const juce::var& json) {
             static_cast<int>(warpVar.getProperty("stretch", 1)) < STRETCH_BY_KIND;
         audioData.warpMap = std::move(map);
         audioData.warpedOriginal.setSize(0, 0);
+        audioData.warpedOriginalConverted = false;
         audioData.warpLayoutPending = stretchedTheOldWay;
     }
 

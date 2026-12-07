@@ -14,6 +14,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
+#include <numeric>
 
 namespace warp
 {
@@ -107,22 +109,145 @@ const juce::AudioBuffer<float> &reference(const AudioData &audioData)
   return audioData.waveform;
 }
 
-void rebuildReference(AudioData &audioData)
+bool convertAgainWhereChanged(AudioData &audioData, const juce::AudioBuffer<float> &convertedFrom)
 {
-  fitToProject(audioData);
-  // What each frame is stretched as (SourceKinds.h), the same for every
-  // stretch below. The labels it reads are not saved with a project: made
-  // here if no load path has yet, or a reference built before them would be
-  // another stretch than the one built after.
-  breathsibilance::ensure(audioData);
-  const auto kinds = sourceKinds(audioData);
-  // The same layout at the recording's own rate, for playback (spec Q5 C).
-  sourceaudio::rebuildWarped(audioData, kinds);
-  const auto &original = audioData.originalWaveform;
-  if (audioData.warpMap.isIdentity() || original.getNumSamples() <= 0 ||
-      original.getNumChannels() <= 0)
+  return convertAgainWhereChanged(audioData.warpedSourceAudio, convertedFrom,
+                                  audioData.sourceSampleRate, audioData.warpedOriginal,
+                                  audioData.originalWaveform.getNumSamples(),
+                                  audioData.originalWaveform.getNumChannels());
+}
+
+bool convertAgainWhereChanged(const juce::AudioBuffer<float> &now,
+                              const juce::AudioBuffer<float> &convertedFrom, int rate,
+                              juce::AudioBuffer<float> &out, int outSamplesWanted,
+                              int outChannelsWanted)
+{
+  if (convertedFrom.getNumChannels() != now.getNumChannels() || now.getNumChannels() <= 0 ||
+      convertedFrom.getNumSamples() != now.getNumSamples() || now.getNumSamples() <= 0 ||
+      out.getNumSamples() != outSamplesWanted || out.getNumChannels() != outChannelsWanted ||
+      rate <= 0)
+    return false;
+  // Pieces start on whole periods of the two rates (48 -> 44.1 kHz: 160 in,
+  // 147 out), so a piece's output lands on the same samples as the whole
+  // conversion's.
+  const long long common = std::gcd(static_cast<long long>(rate), static_cast<long long>(SAMPLE_RATE));
+  const long long periodIn = rate / common, periodOut = SAMPLE_RATE / common;
+  if (periodIn > rate)
+    return false;
+  const int samples = now.getNumSamples();
+  // The converter's filter reaches well under this either side of a sample;
+  // a piece is converted this much past what changed, and kept to half of it.
+  const long long pad = ((8192 + periodIn - 1) / periodIn) * periodIn;
+
+  std::vector<std::pair<int, int>> changed;
+  for (int i = 0; i < samples;)
   {
-    audioData.warpedOriginal.setSize(0, 0);
+    bool differs = false;
+    for (int c = 0; c < now.getNumChannels() && !differs; ++c)
+      differs = now.getSample(c, i) != convertedFrom.getSample(c, i);
+    if (!differs)
+    {
+      ++i;
+      continue;
+    }
+    int end = i + 1;
+    // A run ends where nothing changes for twice the padding.
+    for (int quietFor = 0; end < samples && quietFor < 2 * pad; ++end)
+    {
+      bool d = false;
+      for (int c = 0; c < now.getNumChannels() && !d; ++c)
+        d = now.getSample(c, end) != convertedFrom.getSample(c, end);
+      quietFor = d ? 0 : quietFor + 1;
+    }
+    changed.push_back({i, end});
+    i = end;
+  }
+  const int outSamples = out.getNumSamples();
+  for (const auto &[a, b] : changed)
+  {
+    const long long from = std::max<long long>(0, ((a - pad) / periodIn) * periodIn);
+    const long long to = std::min<long long>(samples, ((b + pad + periodIn - 1) / periodIn) * periodIn);
+    juce::AudioBuffer<float> piece(now.getNumChannels(), static_cast<int>(to - from));
+    for (int c = 0; c < now.getNumChannels(); ++c)
+      piece.copyFrom(c, 0, now, c, static_cast<int>(from), static_cast<int>(to - from));
+    const auto converted = recordingchange::analysisCopy(piece, rate);
+    const long long outFrom = from * periodOut / periodIn;
+    // Kept: from half the padding before what changed (the piece's own start
+    // at the recording's start) to half after (its end at the end).
+    const long long keepFrom =
+        from == 0 ? 0 : ((a - pad / 2) * periodOut + periodIn - 1) / periodIn;
+    const long long keepTo = to == samples ? outSamples : ((b + pad / 2) * periodOut) / periodIn;
+    for (long long o = std::max<long long>(0, keepFrom); o < std::min<long long>(outSamples, keepTo); ++o)
+    {
+      const long long at = o - outFrom;
+      if (at < 0 || at >= converted.getNumSamples())
+        continue;
+      for (int c = 0; c < out.getNumChannels(); ++c)
+        out.setSample(c, static_cast<int>(o), converted.getSample(0, static_cast<int>(at)));
+    }
+  }
+  return true;
+}
+
+namespace
+{
+// What rebuildReference builds, from what it reads, on buffers of the
+// caller's (LayoutJob's, or the project's own).
+struct ReferenceInputs
+{
+  const WarpMap &map;
+  const std::vector<std::uint8_t> &kinds;
+  bool fromRecording;
+  const juce::AudioBuffer<float> &sourceAudio;
+  int sourceRate;
+  const std::shared_ptr<const juce::AudioBuffer<float>> &analysisSource;
+  int analysisSourceRate;
+  const juce::AudioBuffer<float> &original;
+  int sampleRate;
+  // What warpedOriginal (as passed in) was converted from, or empty.
+  const juce::AudioBuffer<float> &convertedFrom;
+  RunCaches *caches;
+};
+
+// warpedSource: the recording stretched at its own rate (empty without one).
+// warpedOriginal: the reference; as passed in, the last one (converted
+// again only where the stretch changed). converted: whether it is
+// warpedSource converted.
+void buildReference(const ReferenceInputs &in, juce::AudioBuffer<float> &warpedSource,
+                    juce::AudioBuffer<float> &warpedOriginal, bool &converted,
+                    const std::function<void(double)> &progress)
+{
+  converted = false;
+  // Its share of `progress` for each stream stretched: the recording's own
+  // channels, then the host's channel or the analysis copy's channels when
+  // the reference is not converted from them.
+  const bool atOwnRate =
+      !in.map.isIdentity() && in.sourceAudio.getNumSamples() > 0 && in.sourceRate > 0;
+  const int ownStreams = atOwnRate ? in.sourceAudio.getNumChannels() : 0;
+  const bool hostStream = in.fromRecording && in.analysisSource != nullptr &&
+                          in.analysisSourceRate > 0 &&
+                          in.analysisSource->getNumChannels() > 0;
+  const int streams = std::max(
+      1, ownStreams + (in.fromRecording && atOwnRate ? 0
+                       : hostStream                 ? 1
+                                                    : in.original.getNumChannels()));
+  int streamsDone = 0;
+  const auto part = [&](int count) {
+    const int from = streamsDone;
+    streamsDone += count;
+    return std::function<void(double)>([&progress, from, count, streams](double done) {
+      if (progress)
+        progress(std::min(1.0, (from + done * count) / streams));
+    });
+  };
+
+  // The same layout at the recording's own rate, for playback (spec Q5 C).
+  sourceaudio::stretchSource(in.sourceAudio, in.sourceRate, in.map, in.kinds, in.caches,
+                             warpedSource, part(ownStreams));
+  const auto &original = in.original;
+  if (in.map.isIdentity() || original.getNumSamples() <= 0 || original.getNumChannels() <= 0)
+  {
+    warpedOriginal.setSize(0, 0);
     return;
   }
 
@@ -135,20 +260,22 @@ void rebuildReference(AudioData &audioData)
   // recording at its own rate 20 ms outside each edit, and there the two
   // cancelled: a dip of 4 to 6 dB for 8 ms in a held voice next to an
   // edited note (煙幕 at 86.2 s stretched 1.33x, heard as a catch).
-  if (audioData.warpReferenceFromRecording &&
-      audioData.warpedSourceAudio.getNumSamples() > 0 &&
-      audioData.sourceSampleRate > 0)
+  if (in.fromRecording && warpedSource.getNumSamples() > 0 && in.sourceRate > 0)
   {
-    auto converted = recordingchange::analysisCopy(audioData.warpedSourceAudio,
-                                                   audioData.sourceSampleRate);
-    if (converted.getNumSamples() == original.getNumSamples())
+    if (convertAgainWhereChanged(warpedSource, in.convertedFrom, in.sourceRate, warpedOriginal,
+                                 original.getNumSamples(), original.getNumChannels()))
     {
-      audioData.warpedOriginal.setSize(original.getNumChannels(),
-                                       original.getNumSamples(), false, true,
-                                       false);
+      converted = true;
+      return;
+    }
+    auto again = recordingchange::analysisCopy(warpedSource, in.sourceRate);
+    if (again.getNumSamples() == original.getNumSamples())
+    {
+      warpedOriginal.setSize(original.getNumChannels(), original.getNumSamples(), false, true,
+                             false);
       for (int channel = 0; channel < original.getNumChannels(); ++channel)
-        audioData.warpedOriginal.copyFrom(channel, 0, converted, 0, 0,
-                                          converted.getNumSamples());
+        warpedOriginal.copyFrom(channel, 0, again, 0, 0, again.getNumSamples());
+      converted = true;
       return;
     }
   }
@@ -158,30 +285,28 @@ void rebuildReference(AudioData &audioData)
   // same settings, sourceaudio::rebuildWarped). Channel 0 is what the
   // analysis copy was converted from, so the reference is that channel
   // stretched here the same way and converted the same way.
-  if (audioData.warpReferenceFromRecording && audioData.analysisSource != nullptr &&
-      audioData.analysisSourceRate > 0 &&
-      audioData.analysisSource->getNumChannels() > 0 &&
-      audioData.analysisSource->getNumSamples() > 0)
+  if (hostStream && in.analysisSource->getNumSamples() > 0)
   {
-    const auto &source = *audioData.analysisSource;
-    const int rate = audioData.analysisSourceRate;
+    const auto &source = *in.analysisSource;
+    const int rate = in.analysisSourceRate;
     WarpedSourceSettings atSourceRate;
     atSourceRate.sampleRate = rate;
     atSourceRate.hopSize = static_cast<double>(HOP_SIZE) * rate / SAMPLE_RATE;
-    atSourceRate.kinds = &kinds;
+    atSourceRate.kinds = &in.kinds;
+    if (in.caches != nullptr)
+      atSourceRate.cache = &in.caches->get("host 0");
+    const auto share = part(1);
+    atSourceRate.progress = &share;
     juce::AudioBuffer<float> stretched(1, source.getNumSamples());
-    renderWarpedSource(source.getReadPointer(0), source.getNumSamples(),
-                       audioData.warpMap, stretched.getWritePointer(0),
-                       source.getNumSamples(), atSourceRate);
-    auto converted = AudioResampler::resample(stretched, rate, SAMPLE_RATE);
-    if (converted.getNumSamples() == original.getNumSamples())
+    renderWarpedSource(source.getReadPointer(0), source.getNumSamples(), in.map,
+                       stretched.getWritePointer(0), source.getNumSamples(), atSourceRate);
+    auto again = AudioResampler::resample(stretched, rate, SAMPLE_RATE);
+    if (again.getNumSamples() == original.getNumSamples())
     {
-      audioData.warpedOriginal.setSize(original.getNumChannels(),
-                                       original.getNumSamples(), false, true,
-                                       false);
+      warpedOriginal.setSize(original.getNumChannels(), original.getNumSamples(), false, true,
+                             false);
       for (int channel = 0; channel < original.getNumChannels(); ++channel)
-        audioData.warpedOriginal.copyFrom(channel, 0, converted, 0, 0,
-                                          converted.getNumSamples());
+        warpedOriginal.copyFrom(channel, 0, again, 0, 0, again.getNumSamples());
       return;
     }
   }
@@ -191,51 +316,336 @@ void rebuildReference(AudioData &audioData)
   // host's audio), or for a project saved before the one stretch
   // (AudioData::warpReferenceFromRecording): the analysis copy, stretched.
   WarpedSourceSettings settings;
-  settings.sampleRate =
-      audioData.sampleRate > 0 ? audioData.sampleRate : SAMPLE_RATE;
+  settings.sampleRate = in.sampleRate > 0 ? in.sampleRate : SAMPLE_RATE;
   settings.hopSize = HOP_SIZE;
-  settings.kinds = &kinds;
+  settings.kinds = &in.kinds;
   const int samples = original.getNumSamples();
-  audioData.warpedOriginal.setSize(original.getNumChannels(), samples, false,
-                                   true, false);
+  warpedOriginal.setSize(original.getNumChannels(), samples, false, true, false);
+  const auto share = part(original.getNumChannels());
   for (int channel = 0; channel < original.getNumChannels(); ++channel)
-    renderWarpedSource(original.getReadPointer(channel), samples,
-                       audioData.warpMap,
-                       audioData.warpedOriginal.getWritePointer(channel),
-                       samples, settings);
+  {
+    settings.cache = in.caches != nullptr
+                         ? &in.caches->get("analysis " + std::to_string(channel))
+                         : nullptr;
+    const std::function<void(double)> one = [&share, channel, &original](double done) {
+      share((channel + done) / original.getNumChannels());
+    };
+    settings.progress = &one;
+    renderWarpedSource(original.getReadPointer(channel), samples, in.map,
+                       warpedOriginal.getWritePointer(channel), samples, settings);
+  }
 }
 
-void layOut(Project &project)
+bool sameAudio(const juce::AudioBuffer<float> &a, const juce::AudioBuffer<float> &b)
+{
+  if (a.getNumChannels() != b.getNumChannels() || a.getNumSamples() != b.getNumSamples())
+    return false;
+  for (int c = 0; c < a.getNumChannels(); ++c)
+    if (std::memcmp(a.getReadPointer(c), b.getReadPointer(c),
+                    sizeof(float) * static_cast<size_t>(a.getNumSamples())) != 0)
+      return false;
+  return true;
+}
+} // namespace
+
+void rebuildReference(AudioData &audioData)
+{
+  fitToProject(audioData);
+  // What each frame is stretched as (SourceKinds.h), the same for every
+  // stretch below. The labels it reads are not saved with a project: made
+  // here if no load path has yet, or a reference built before them would be
+  // another stretch than the one built after.
+  breathsibilance::ensure(audioData);
+  audioData.stretchKinds = sourceKinds(audioData);
+  // What warpedOriginal was converted from, to convert again only what the
+  // stretch below changes.
+  juce::AudioBuffer<float> convertedFrom;
+  if (audioData.warpedOriginalConverted)
+    convertedFrom.makeCopyOf(audioData.warpedSourceAudio);
+  const ReferenceInputs in{audioData.warpMap,
+                           audioData.stretchKinds,
+                           audioData.warpReferenceFromRecording,
+                           audioData.sourceAudio,
+                           audioData.sourceSampleRate,
+                           audioData.analysisSource,
+                           audioData.analysisSourceRate,
+                           audioData.originalWaveform,
+                           audioData.sampleRate,
+                           convertedFrom,
+                           audioData.warpRunCaches.get()};
+  bool converted = false;
+  buildReference(in, audioData.warpedSourceAudio, audioData.warpedOriginal, converted, {});
+  audioData.warpedOriginalConverted = converted;
+}
+
+std::vector<std::uint8_t> relayoutMask(const juce::AudioBuffer<float> &composite,
+                                       const juce::AudioBuffer<float> &before,
+                                       const juce::AudioBuffer<float> &after,
+                                       const std::vector<float> &gain, const WarpMap &previous,
+                                       const WarpMap &now, int dirtyStartFrame, int dirtyEndFrame,
+                                       int hop)
+{
+  const int samples = composite.getNumSamples();
+  std::vector<std::uint8_t> mask(static_cast<size_t>(std::max(0, samples)), 0);
+  if (samples <= 0)
+    return mask;
+  const auto everything = [&]() {
+    std::fill(mask.begin(), mask.end(), std::uint8_t{1});
+    return mask;
+  };
+  if (before.getNumChannels() != after.getNumChannels() ||
+      before.getNumSamples() != after.getNumSamples() || after.getNumChannels() <= 0 ||
+      after.getNumSamples() < samples)
+    return everything();
+  const auto mark = [&](long long from, long long to) {
+    from = std::clamp<long long>(from, 0, samples);
+    to = std::clamp<long long>(to, 0, samples);
+    for (long long i = from; i < to; ++i)
+      mask[static_cast<size_t>(i)] = 1;
+  };
+
+  // 1. Where the reference changed (runs rendered again, hand-overs moved).
+  for (int c = 0; c < after.getNumChannels(); ++c)
+  {
+    const float *x = before.getReadPointer(c);
+    const float *y = after.getReadPointer(c);
+    for (int i = 0; i < samples; ++i)
+      if (x[i] != y[i])
+        mask[static_cast<size_t>(i)] = 1;
+  }
+
+  // 2. Where the map reads another place of the recording: notes, pitch and
+  // mel move there. Both maps are straight between their anchors, so an
+  // interval whose ends read the same place reads the same all through.
+  std::vector<double> breaks;
+  for (const auto &p : previous.points())
+    breaks.push_back(p.destination);
+  for (const auto &p : now.points())
+    breaks.push_back(p.destination);
+  breaks.push_back(static_cast<double>(samples) / hop);
+  std::sort(breaks.begin(), breaks.end());
+  const auto same = [&](double d) { return std::abs(previous.sourceAt(d) - now.sourceAt(d)) < 1.0e-9; };
+  for (size_t i = 0; i + 1 < breaks.size(); ++i)
+  {
+    const double d0 = breaks[i], d1 = breaks[i + 1];
+    if (!(d1 > d0) || (same(d0) && same(d1)))
+      continue;
+    mark(static_cast<long long>(std::floor(d0 * hop)), static_cast<long long>(std::ceil(d1 * hop)));
+  }
+
+  // 3. What the edit that asked for the layout marked (a note deleted or
+  // resized, an undo).
+  if (dirtyStartFrame >= 0 && dirtyEndFrame > dirtyStartFrame)
+    mark(static_cast<long long>(dirtyStartFrame) * hop, static_cast<long long>(dirtyEndFrame) * hop);
+
+  // 4. Each changed stretch widened until the composite there is the
+  // reference as it was (no render in it) for a run of kQuiet samples: the
+  // reference laid in from there meets the composite kept with no seam.
+  constexpr int kQuiet = 441; // 10 ms at 44.1 kHz
+  const auto plain = [&](int i) {
+    const float g = gain.empty() ? 1.0f : gain[static_cast<size_t>(i)];
+    for (int c = 0; c < composite.getNumChannels(); ++c)
+    {
+      const float *from = before.getReadPointer(std::min(c, before.getNumChannels() - 1));
+      if (std::abs(composite.getSample(c, i) - from[i] * g) > 1.0e-6f)
+        return false;
+    }
+    return true;
+  };
+  std::vector<std::uint8_t> widened = mask;
+  int widenedTo = 0; // the last stretch widened reaches here: no need to look again
+  for (int i = 0; i < samples;)
+  {
+    if (mask[static_cast<size_t>(i)] == 0)
+    {
+      ++i;
+      continue;
+    }
+    int end = i;
+    while (end < samples && mask[static_cast<size_t>(end)] != 0)
+      ++end;
+    // Left: back to kQuiet plain samples in a row.
+    int run = 0, left = i;
+    while (left > widenedTo && run < kQuiet)
+    {
+      --left;
+      run = plain(left) ? run + 1 : 0;
+    }
+    // Reached the stretch before: joined to it.
+    left = run >= kQuiet ? left + kQuiet / 2 : widenedTo;
+    // Right.
+    run = 0;
+    int right = end;
+    while (right < samples && run < kQuiet)
+    {
+      run = plain(right) ? run + 1 : 0;
+      ++right;
+    }
+    right = run >= kQuiet ? right - kQuiet / 2 : samples;
+    for (int k = std::max(0, left); k < std::min(samples, right); ++k)
+      widened[static_cast<size_t>(k)] = 1;
+    widenedTo = std::max(widenedTo, right);
+    i = std::max(end, right);
+  }
+  return widened;
+}
+
+std::unique_ptr<LayoutJob> prepareLayout(Project &project)
 {
   auto &audioData = project.getAudioData();
   // Every edit is rendered again below, so the reference may be the one
   // stretch from here on, whatever the file was saved with.
   audioData.warpReferenceFromRecording = true;
-  rebuildReference(audioData);
-  const auto &source = reference(audioData);
-  auto &composite = audioData.waveform;
-  const int samples = composite.getNumSamples();
-  if (samples > 0 && source.getNumChannels() > 0 && &source != &composite)
-  {
-    const auto gain = NoteGainCurve::build(projectgain::regions(project), 0,
-                                           samples, samples, HOP_SIZE);
-    for (int channel = 0; channel < composite.getNumChannels(); ++channel)
-    {
-      const float *from = source.getReadPointer(
-          std::min(channel, source.getNumChannels() - 1));
-      float *to = composite.getWritePointer(channel);
-      const int count = std::min(samples, source.getNumSamples());
-      for (int i = 0; i < count; ++i)
-        to[i] = from[i] * (gain.empty() ? 1.0f : gain[static_cast<size_t>(i)]);
-      std::fill(to + count, to + samples, 0.0f);
-    }
-  }
+  fitToProject(audioData);
+  // The labels the kinds are read from (rebuildReference).
+  breathsibilance::ensure(audioData);
+  auto job = std::make_unique<LayoutJob>();
+  job->map = audioData.warpMap;
+  // What the composite was laid out from: where it stays the same it is
+  // kept, renders and all (the user, 2026-12-07: "只重算變動區段").
+  job->known = audioData.compositeMapKnown && audioData.waveform.getNumSamples() > 0;
+  job->previous = audioData.compositeMap;
+  job->kinds = sourceKinds(audioData);
+  job->fromRecording = audioData.warpReferenceFromRecording;
+  job->sourceAudio.makeCopyOf(audioData.sourceAudio);
+  job->sourceRate = audioData.sourceSampleRate;
+  job->analysisSource = audioData.analysisSource;
+  job->analysisSourceRate = audioData.analysisSourceRate;
+  job->original.makeCopyOf(audioData.originalWaveform);
+  job->sampleRate = audioData.sampleRate;
+  job->previousConverted = audioData.warpedOriginalConverted;
+  if (job->previousConverted)
+    job->previousWarpedSource.makeCopyOf(audioData.warpedSourceAudio);
+  job->previousWarpedOriginal.makeCopyOf(audioData.warpedOriginal);
+  job->compositeIn.makeCopyOf(audioData.waveform);
+  job->gainRegions = projectgain::regions(project);
+  job->dirty = project.getDirtyFrameRange();
+  job->caches = audioData.warpRunCaches;
+  return job;
+}
 
-  // The composite now holds no rendered edit; every note whose pitch is
-  // edited has to be rendered again where it now plays.
+void computeLayout(LayoutJob &job, const std::function<void(double)> &progress)
+{
+  job.warpedOriginal.makeCopyOf(job.previousWarpedOriginal);
+  const ReferenceInputs in{job.map,
+                           job.kinds,
+                           job.fromRecording,
+                           job.sourceAudio,
+                           job.sourceRate,
+                           job.analysisSource,
+                           job.analysisSourceRate,
+                           job.original,
+                           job.sampleRate,
+                           job.previousWarpedSource,
+                           job.caches.get()};
+  buildReference(in, job.warpedSource, job.warpedOriginal, job.converted, progress);
+
+  // The reference as it was and as it is now (reference()).
+  const auto &before = job.previousWarpedOriginal.getNumSamples() > 0 ? job.previousWarpedOriginal
+                       : job.original.getNumSamples() > 0              ? job.original
+                                                                       : job.compositeIn;
+  const juce::AudioBuffer<float> *after = job.warpedOriginal.getNumSamples() > 0 ? &job.warpedOriginal
+                                          : job.original.getNumSamples() > 0     ? &job.original
+                                                                                 : nullptr;
+  const int samples = job.compositeIn.getNumSamples();
+  job.everything = true;
+  job.redo.clear();
+  job.compositeBuilt = false;
+  if (samples <= 0 || after == nullptr || after->getNumChannels() <= 0)
+    return;
+  const auto gain = NoteGainCurve::build(job.gainRegions, 0, samples, samples, HOP_SIZE);
+  std::vector<std::uint8_t> redo(static_cast<size_t>(samples), 1);
+  if (job.known)
+    redo = relayoutMask(job.compositeIn, before, *after, gain, job.previous, job.map,
+                        job.dirty.first, job.dirty.second, HOP_SIZE);
+  job.composite.makeCopyOf(job.compositeIn);
+  for (int channel = 0; channel < job.composite.getNumChannels(); ++channel)
+  {
+    const float *from = after->getReadPointer(std::min(channel, after->getNumChannels() - 1));
+    float *to = job.composite.getWritePointer(channel);
+    const int count = std::min(samples, after->getNumSamples());
+    for (int i = 0; i < count; ++i)
+      if (redo[static_cast<size_t>(i)] != 0)
+        to[i] = from[i] * (gain.empty() ? 1.0f : gain[static_cast<size_t>(i)]);
+    for (int i = count; i < samples; ++i)
+      if (redo[static_cast<size_t>(i)] != 0)
+        to[i] = 0.0f;
+  }
+  job.compositeBuilt = true;
+  job.everything = false;
+  for (int i = 0; i < samples;)
+  {
+    if (redo[static_cast<size_t>(i)] == 0)
+    {
+      ++i;
+      continue;
+    }
+    int end = i;
+    while (end < samples && redo[static_cast<size_t>(end)] != 0)
+      ++end;
+    job.redo.push_back({i, end});
+    i = end;
+  }
+}
+
+bool commitLayout(Project &project, LayoutJob &job)
+{
+  auto &audioData = project.getAudioData();
+  // The project still holds what the job was made from: otherwise its
+  // result belongs to audio no longer there.
+  const bool known = audioData.compositeMapKnown && audioData.waveform.getNumSamples() > 0;
+  if (known != job.known || (known && !(audioData.compositeMap == job.previous)) ||
+      !audioData.warpReferenceFromRecording || audioData.sourceSampleRate != job.sourceRate ||
+      audioData.sampleRate != job.sampleRate || audioData.analysisSource != job.analysisSource ||
+      audioData.analysisSourceRate != job.analysisSourceRate ||
+      audioData.warpedOriginalConverted != job.previousConverted ||
+      audioData.warpMap.length() != job.map.length() ||
+      !sameAudio(audioData.waveform, job.compositeIn) ||
+      !sameAudio(audioData.warpedOriginal, job.previousWarpedOriginal) ||
+      (job.previousConverted && !sameAudio(audioData.warpedSourceAudio, job.previousWarpedSource)) ||
+      !sameAudio(audioData.sourceAudio, job.sourceAudio) ||
+      !sameAudio(audioData.originalWaveform, job.original) || sourceKinds(audioData) != job.kinds)
+    return false;
+
+  // Asked for again meanwhile: another map, or another edit marked (a note
+  // deleted or resized). Read before the notes below are marked.
+  const bool askedAgain =
+      !(audioData.warpMap == job.map) || project.getDirtyFrameRange() != job.dirty;
+
+  audioData.warpedSourceAudio = std::move(job.warpedSource);
+  audioData.stretchKinds = job.kinds;
+  audioData.warpedOriginal = std::move(job.warpedOriginal);
+  audioData.warpedOriginalConverted = job.converted;
+  if (job.compositeBuilt)
+    audioData.waveform = std::move(job.composite);
+
+  // Where the composite was laid out again it holds no rendered edit; every
+  // note there whose pitch is edited has to be rendered again where it now
+  // plays. Notes elsewhere keep their render. A note's place is where the
+  // job's map puts it (where it is now, unless the map changed since).
+  const bool sameMap = audioData.warpMap == job.map;
+  const long long samples = audioData.waveform.getNumSamples();
+  const auto touches = [&](const Note &note) {
+    if (job.everything)
+      return true;
+    int start = note.getStartFrame(), end = note.getEndFrame();
+    if (!sameMap)
+    {
+      start = static_cast<int>(std::lround(job.map.destinationAt(note.getSrcStartFrame())));
+      end = static_cast<int>(std::lround(job.map.destinationAt(note.getSrcEndFrame())));
+      if (note.getSrcEndFrame() > note.getSrcStartFrame())
+        end = std::max(end, start + 1);
+    }
+    const long long from = std::max<long long>(0, static_cast<long long>(start) * HOP_SIZE);
+    const long long to = std::min<long long>(samples, static_cast<long long>(end) * HOP_SIZE);
+    for (const auto &[a, b] : job.redo)
+      if (a < to && b > from)
+        return true;
+    return false;
+  };
   for (auto &note : project.getNotes())
   {
-    if (note.isRest())
+    if (note.isRest() || !touches(note))
       continue;
     note.setRenderedEdit(false);
     if (std::abs(project.getFormantShift()) > 0.001f ||
@@ -245,9 +655,19 @@ void layOut(Project &project)
       note.markSynthDirty();
     }
   }
-  audioData.compositeMap = audioData.warpMap;
+  audioData.compositeMap = job.map;
   audioData.compositeMapKnown = true;
-  audioData.warpLayoutPending = false;
+  audioData.warpLayoutPending = askedAgain;
+  return true;
+}
+
+void layOut(Project &project)
+{
+  auto job = prepareLayout(project);
+  computeLayout(*job);
+  const bool committed = commitLayout(project, *job);
+  jassert(committed); // nothing ran in between
+  juce::ignoreUnused(committed);
 }
 
 int sourceFrameAt(const AudioData &audioData, int frame)

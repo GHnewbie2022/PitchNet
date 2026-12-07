@@ -2,12 +2,15 @@
 
 #include "NoiseStretch.h"
 #include "OverlapStretch.h"
+#include "StretchConsistency.h"
 #include "signalsmith-stretch.h"
 
 #include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <functional>
+#include <cstring>
+#include <thread>
 #include <limits>
 
 namespace warp
@@ -357,6 +360,82 @@ void layKindsOver(const float *source, int sourceSamples,
     mix(otherFirst, otherLast, span.start - half, span.end - half);
   }
 }
+// Where the recording is silent: kQuietFrames frames or more in a row each
+// below kQuietDb RMS (map frames of `hop` samples). Source samples [a, b),
+// in order. The silences are the recording's own, so a block boundary stays
+// where it is whatever is edited.
+constexpr double kQuietDb = -60.0;
+constexpr int kQuietFrames = 5;          // about 58 ms
+constexpr double kShortestBlockSeconds = 0.5;
+constexpr double kMapReachSeconds = 0.25;
+constexpr size_t kMostBlockThreads = 4; // each block's consistency rounds run on threads of their own
+
+std::vector<std::pair<double, double>> quietStretches(const float *source, int sourceSamples,
+                                                      double hop)
+{
+  std::vector<std::pair<double, double>> stretches;
+  const double limit = std::pow(10.0, kQuietDb / 10.0); // mean square
+  const int frames = static_cast<int>(sourceSamples / hop);
+  int runStart = -1;
+  for (int f = 0; f <= frames; ++f)
+  {
+    bool quiet = false;
+    if (f < frames)
+    {
+      const int a = static_cast<int>(std::llround(f * hop));
+      const int b = std::min(sourceSamples, static_cast<int>(std::llround((f + 1) * hop)));
+      double energy = 0.0;
+      for (int i = a; i < b; ++i)
+        energy += static_cast<double>(source[i]) * source[i];
+      quiet = b > a && energy / (b - a) < limit;
+    }
+    if (quiet && runStart < 0)
+      runStart = f;
+    if (!quiet && runStart >= 0)
+    {
+      if (f - runStart >= kQuietFrames)
+        stretches.push_back({runStart * hop, f * hop});
+      runStart = -1;
+    }
+  }
+  return stretches;
+}
+
+// What a cached run must match: the hash of the recording.
+std::uint64_t hashOf(const float *source, int sourceSamples)
+{
+  std::uint64_t h = 1469598103934665603ull ^ static_cast<std::uint64_t>(sourceSamples);
+  for (int i = 0; i < sourceSamples; ++i)
+  {
+    std::uint32_t bits;
+    std::memcpy(&bits, source + i, sizeof bits);
+    h = (h ^ bits) * 1099511628211ull;
+  }
+  return h;
+}
+
+std::vector<double> fingerprint(const WarpedSourceSettings &s)
+{
+  return {s.sampleRate,      s.hopSize,          s.padSeconds,
+          s.handOverSeconds, s.fadeSeconds,      static_cast<double>(s.seed),
+          s.kindFadeSeconds, s.kindReachSeconds, static_cast<double>(s.consistencyRounds)};
+}
+
+// The map's points whose segments reach into timeline samples [from, to).
+std::vector<Anchor> anchorsAround(const std::vector<Anchor> &points, double hop, int from, int to)
+{
+  std::vector<Anchor> around;
+  for (size_t i = 0; i + 1 < points.size(); ++i)
+  {
+    const double a = points[i].destination * hop, b = points[i + 1].destination * hop;
+    if (b < from || a > to)
+      continue;
+    if (around.empty() || around.back() != points[i])
+      around.push_back(points[i]);
+    around.push_back(points[i + 1]);
+  }
+  return around;
+}
 } // namespace
 
 std::vector<StretchedRun> renderWarpedSource(const float *source,
@@ -427,10 +506,53 @@ std::vector<StretchedRun> renderWarpedSource(const float *source,
 
   const int reach = std::max(pad, static_cast<int>(settings.handOverSeconds *
                                                    settings.sampleRate));
-  std::vector<float> rendered;
+  // The runs of the last render, where nothing they are made from changed.
+  std::unique_lock<std::mutex> cacheLock;
+  std::vector<RunCache::Entry> kept;
+  // A block reads the map a little past its ends: signalsmith feeds itself
+  // its output latency plus a chunk ahead (under 0.1 s at 35 ms windows),
+  // the consistency rounds half a frame (under 50 ms), the breath and the
+  // fry their window and reach (35 and 40 ms). Its anchors are compared
+  // kMapReachSeconds further on each side, more than all of these.
+  const int around = static_cast<int>(kMapReachSeconds * settings.sampleRate);
+  if (settings.cache != nullptr)
+  {
+    auto &cache = *settings.cache;
+    cacheLock = std::unique_lock<std::mutex>(cache.lock);
+    const auto hash = hashOf(source, sourceSamples);
+    const auto shape = fingerprint(settings);
+    const bool hasKinds = settings.kinds != nullptr && !settings.kinds->empty();
+    if (cache.source != hash || cache.settings != shape || cache.hasKinds != hasKinds ||
+        (hasKinds && cache.kinds != *settings.kinds))
+      cache.entries.clear();
+    cache.source = hash;
+    cache.settings = shape;
+    cache.hasKinds = hasKinds;
+    cache.kinds = hasKinds ? *settings.kinds : std::vector<std::uint8_t>();
+    cache.reused = 0;
+    cache.rendered = 0;
+  }
+  const auto quiet = quietStretches(source, sourceSamples, hop);
+  // Every run's blocks are looked up first, and the ones to render are then
+  // rendered together, side by side: how much is left is known from the
+  // start (settings.progress), and the threads stay busy across runs.
+  struct Cut
+  {
+    int from = 0, to = 0; // timeline samples of the silence
+  };
+  struct Plan
+  {
+    int first = 0, last = 0;
+    std::vector<Cut> cuts;
+    std::vector<RunCache::Entry> keys;
+    std::vector<std::vector<float>> blocks;
+  };
+  std::vector<Plan> plans(cores.size());
+  std::vector<std::pair<size_t, size_t>> missing; // (run, block)
   for (size_t c = 0; c < cores.size(); ++c)
   {
     const auto &core = cores[c];
+    auto &plan = plans[c];
     // Up to `reach` into the unstretched audio, but at most halfway to the
     // neighbouring run, so two runs never hand over in the same place.
     int first = std::max(0, core.startSample - reach);
@@ -439,17 +561,186 @@ std::vector<StretchedRun> renderWarpedSource(const float *source,
       first = std::max(first, (cores[c - 1].endSample + core.startSample) / 2);
     if (c + 1 < cores.size())
       last = std::min(last, (core.endSample + cores[c + 1].startSample) / 2);
-    rendered.assign(static_cast<size_t>(last - first), 0.0f);
-    stretchRange(source, sourceSamples, inputAt, first, last, rendered.data(),
-                 settings);
-    if (settings.kinds != nullptr && !settings.kinds->empty())
+    plan.first = first;
+    plan.last = last;
+    // The run in blocks that meet in the recording's silences (quietStretches):
+    // each block is stretched on its own, so an edit changes only the block
+    // it is in - signalsmith carries its state on to the next silence, and
+    // no further - and a block nothing changed in is taken from the cache.
+    // Neighbouring blocks both render the silence between them and cross
+    // over through it.
+    auto &cuts = plan.cuts;
     {
-      auto spans = kindSpans(map, hop, *settings.kinds, segments, core.startSample,
-                             core.endSample);
-      extendBreathPastTheAnchors(
-          spans, map, hop, *settings.kinds, core.startSample, core.endSample, first, last,
-          static_cast<int>(settings.sampleRate * kVoiceWindowSeconds));
-      layKindsOver(source, sourceSamples, inputAt, spans, first, last, rendered, settings);
+      const int shortest = static_cast<int>(kShortestBlockSeconds * settings.sampleRate);
+      int blockStart = first;
+      for (const auto &[a, b] : quiet)
+      {
+        const int from = static_cast<int>(std::llround(map.destinationAt(a / hop) * hop));
+        const int to = static_cast<int>(std::llround(map.destinationAt(b / hop) * hop));
+        if (to <= from || from - blockStart < shortest || last - to < shortest)
+          continue;
+        cuts.push_back({from, to});
+        blockStart = to;
+      }
+    }
+    // Each block: from the cache where nothing it is made from changed;
+    // the others rendered below.
+    const size_t blockCount = cuts.size() + 1;
+    plan.keys.resize(blockCount);
+    plan.blocks.resize(blockCount);
+    for (size_t k = 0; k < blockCount; ++k)
+    {
+      auto &key = plan.keys[k];
+      key.first = k == 0 ? first : cuts[k - 1].from;
+      key.last = k == cuts.size() ? last : cuts[k].to;
+      key.coreStart = std::max(core.startSample, key.first);
+      key.coreEnd = std::min(core.endSample, key.last);
+      key.anchors = anchorsAround(points, hop, key.first - around, key.last + around);
+      key.mapEmpty = map.anchors().empty();
+      key.length = map.length();
+      const RunCache::Entry *found = nullptr;
+      if (settings.cache != nullptr)
+        for (const auto &entry : settings.cache->entries)
+          if (entry.first == key.first && entry.last == key.last &&
+              entry.coreStart == key.coreStart && entry.coreEnd == key.coreEnd &&
+              entry.mapEmpty == key.mapEmpty && entry.length == key.length &&
+              entry.anchors == key.anchors)
+          {
+            found = &entry;
+            break;
+          }
+      if (found != nullptr)
+      {
+        plan.blocks[k] = found->rendered;
+        ++settings.cache->reused;
+      }
+      else
+        missing.push_back({c, k});
+    }
+  }
+  {
+    // How far: each block by its length, and within a block its rounds
+    // (StretchConsistency.h, most of a block's time: 77 - 128 ms of 83 - 161
+    // on the simulated project, 2026-12-07) between the stretch before them
+    // (the first kBefore of it) and the breath and fry after them (the last
+    // kAfter). Told when it has moved on by a hundredth, and at the end.
+    constexpr double kBefore = 0.05, kAfter = 0.05;
+    double total = 0.0, lastTold = 0.0;
+    size_t finished = 0; // blocks done: all of them is 1, whatever the sum rounds to
+    for (const auto &[c, k] : missing)
+      total += plans[c].keys[k].last - plans[c].keys[k].first;
+    std::vector<double> partial(missing.size(), 0.0); // each block's share done, 0 to 1
+    double partialSum = 0.0;
+    std::mutex progressLock;
+    const auto tell = [&](size_t i, double share) {
+      if (settings.progress == nullptr || !*settings.progress)
+        return;
+      const std::lock_guard<std::mutex> hold(progressLock);
+      const double length = plans[missing[i].first].keys[missing[i].second].last -
+                            plans[missing[i].first].keys[missing[i].second].first;
+      partialSum += (share - partial[i]) * length;
+      partial[i] = share;
+      finished += share >= 1.0 ? 1 : 0;
+      const double now = finished == missing.size() ? 1.0 : std::min(1.0, partialSum / total);
+      if (now - lastTold < 0.01 && !(now >= 1.0 && lastTold < 1.0))
+        return;
+      lastTold = now;
+      (*settings.progress)(now);
+    };
+    const auto renderBlock = [&](size_t i) {
+      const auto [c, k] = missing[i];
+      const auto &key = plans[c].keys[k];
+      const int blockFirst = key.first, blockLast = key.last;
+      const int coreFrom = key.coreStart, coreTo = key.coreEnd;
+      auto &block = plans[c].blocks[k];
+      block.assign(static_cast<size_t>(blockLast - blockFirst), 0.0f);
+      stretchRange(source, sourceSamples, inputAt, blockFirst, blockLast, block.data(), settings);
+      tell(i, kBefore);
+      // The voice's level lost where its pitch moves (StretchConsistency.h),
+      // before the breath and the fry are laid over it.
+      stretchconsistency::restore(block.data(), blockFirst, blockLast - blockFirst, source,
+                                  sourceSamples, inputAt, settings.sampleRate,
+                                  settings.consistencyRounds, [&tell, i](double rounds) {
+                                    tell(i, kBefore + (1.0 - kBefore - kAfter) * rounds);
+                                  });
+      if (settings.kinds != nullptr && !settings.kinds->empty() && coreTo > coreFrom)
+      {
+        auto spans = kindSpans(map, hop, *settings.kinds, segments, coreFrom, coreTo);
+        extendBreathPastTheAnchors(spans, map, hop, *settings.kinds, coreFrom, coreTo, blockFirst,
+                                   blockLast,
+                                   static_cast<int>(settings.sampleRate * kVoiceWindowSeconds));
+        layKindsOver(source, sourceSamples, inputAt, spans, blockFirst, blockLast, block,
+                     settings);
+      }
+      tell(i, 1.0);
+    };
+    if (missing.empty())
+    {
+      if (settings.progress != nullptr && *settings.progress)
+        (*settings.progress)(1.0); // nothing to render: done
+    }
+    else if (settings.progress != nullptr && *settings.progress)
+      (*settings.progress)(0.0);
+    std::atomic<size_t> next{0};
+    const auto work = [&]() {
+      for (size_t i = next++; i < missing.size(); i = next++)
+        renderBlock(i);
+    };
+    const size_t workers = std::min<size_t>(missing.size(), kMostBlockThreads);
+    std::vector<std::thread> threads;
+    for (size_t t = 1; t < workers; ++t)
+      threads.emplace_back(work);
+    work();
+    for (auto &thread : threads)
+      thread.join();
+    if (settings.cache != nullptr)
+      settings.cache->rendered += static_cast<int>(missing.size());
+  }
+  std::vector<float> rendered;
+  for (size_t c = 0; c < cores.size(); ++c)
+  {
+    const auto &core = cores[c];
+    auto &plan = plans[c];
+    const int first = plan.first, last = plan.last;
+    const auto &cuts = plan.cuts;
+    auto &keys = plan.keys;
+    auto &blocks = plan.blocks;
+    if (settings.cache != nullptr)
+      for (size_t k = 0; k < keys.size(); ++k)
+      {
+        keys[k].rendered = blocks[k];
+        kept.push_back(std::move(keys[k])); // its first and last stay for the joins below
+      }
+    rendered.assign(static_cast<size_t>(last - first), 0.0f);
+    for (size_t k = 0; k <= cuts.size(); ++k)
+    {
+      const int blockFirst = k == 0 ? first : cuts[k - 1].from;
+      const int blockLast = k == cuts.size() ? last : cuts[k].to;
+      const auto &block = blocks[k];
+      for (int n = blockFirst; n < blockLast; ++n)
+      {
+        // Through the silence before it, this block comes in as the last
+        // one goes.
+        double weight = 1.0;
+        if (k > 0 && n < cuts[k - 1].to)
+          weight = (n - cuts[k - 1].from + 0.5) / (cuts[k - 1].to - cuts[k - 1].from);
+        if (k < cuts.size() && n >= cuts[k].from)
+          weight = 1.0 - (n - cuts[k].from + 0.5) / (cuts[k].to - cuts[k].from);
+        rendered[static_cast<size_t>(n - first)] +=
+            static_cast<float>(weight * block[static_cast<size_t>(n - blockFirst)]);
+      }
+    }
+    // Two blocks stretch the silence each from its own start, so they are
+    // not the same there: added, they keep their level only as far as they
+    // are alike (levelGain).
+    for (size_t k = 0; k < cuts.size(); ++k)
+    {
+      const int from = cuts[k].from, length = cuts[k].to - cuts[k].from;
+      const double like = likeness(blocks[k].data(), keys[k].first, blocks[k + 1].data(),
+                                   keys[k + 1].first, from, length);
+      for (int n = from; n < cuts[k].to; ++n)
+        rendered[static_cast<size_t>(n - first)] = static_cast<float>(
+            levelGain((n - from + 0.5) / length, like) * rendered[static_cast<size_t>(n - first)]);
     }
 
     // Where the run takes over from the copy, and hands back to it.
@@ -500,6 +791,8 @@ std::vector<StretchedRun> renderWarpedSource(const float *source,
     }
     runs.push_back({first, last});
   }
+  if (settings.cache != nullptr)
+    settings.cache->entries = std::move(kept);
   return runs;
 }
 } // namespace warp

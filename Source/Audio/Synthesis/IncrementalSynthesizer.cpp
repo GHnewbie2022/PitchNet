@@ -366,7 +366,97 @@ selectConnectedEditedNotes(const Project &project, bool hasDirtyNoteAnchors,
 
 IncrementalSynthesizer::IncrementalSynthesizer() = default;
 
-IncrementalSynthesizer::~IncrementalSynthesizer() { cancel(); }
+IncrementalSynthesizer::~IncrementalSynthesizer() {
+  alive->store(false);
+  cancel();
+}
+
+bool IncrementalSynthesizer::rendersAfterLayout() const {
+  if (project == nullptr)
+    return false;
+  for (const auto &note : project->getNotes())
+    if (!note.isRest() && (note.isDirty() || note.hasRenderedEdit()))
+      return true;
+  return project->hasF0DirtyRange();
+}
+
+void IncrementalSynthesizer::tell(const Fraction &listener, RenderFraction fraction) {
+  if (listener == nullptr || !*listener)
+    return;
+  auto *messages = juce::MessageManager::getInstanceWithoutCreating();
+  if (messages != nullptr && messages->isThisTheMessageThread())
+    (*listener)(fraction);
+  else if (messages != nullptr)
+    juce::MessageManager::callAsync([listener, fraction]() { (*listener)(fraction); });
+}
+
+void IncrementalSynthesizer::startLayout(ProgressCallback onProgress,
+                                         CompleteCallback onComplete) {
+  if (cancelFlag)
+    cancelFlag->store(true);
+  cancelFlag = std::make_shared<std::atomic<bool>>(false);
+  const uint64_t currentJobId = ++jobId;
+  isBusy = true;
+  // What the layout reads, copied here; the stretching runs on a thread of
+  // its own, so the editor goes on meanwhile (WarpLayer.h, LayoutJob).
+  std::shared_ptr<warp::LayoutJob> job = warp::prepareLayout(*project);
+  const double startMs = juce::Time::getMillisecondCounterHiRes();
+  auto capturedCancelFlag = cancelFlag;
+  auto *capturedProject = project;
+  auto bar = wait;
+  auto stillAlive = alive;
+  using renderprogress::Step;
+  const bool renders = rendersAfterLayout();
+  if (renders)
+    bar->begin(Step::Stretch, {Step::Layout, Step::Render, Step::Finish});
+  else
+    bar->begin(Step::Stretch, {Step::Layout});
+  std::thread([this, job, currentJobId, capturedCancelFlag, capturedProject, bar, renders,
+               stillAlive, startMs, onProgress, onComplete]() {
+    const auto rest = [bar, renders]() {
+      // The stretch is done (or there was none): the rest of the layout,
+      // which tells nothing on its way.
+      if (!bar->inStep(Step::Stretch))
+        return;
+      bar->end();
+      if (renders)
+        bar->begin(Step::Layout, {Step::Render, Step::Finish});
+      else
+        bar->begin(Step::Layout, {});
+    };
+    warp::computeLayout(*job, [bar, rest](double done) {
+      if (done >= 1.0)
+        rest();
+      else
+        bar->at(done);
+    });
+    rest();
+    juce::MessageManager::callAsync([this, job, currentJobId, capturedCancelFlag,
+                                     capturedProject, stillAlive, startMs, onProgress,
+                                     onComplete, bar]() {
+      if (!stillAlive->load() || currentJobId != jobId.load() || project != capturedProject)
+        return;
+      // Written back unless the project changed under it (an undo, the
+      // recording replaced); then it is still to do, and the next pass
+      // does it, its unchanged blocks taken from the cache.
+      const bool committed = warp::commitLayout(*capturedProject, *job);
+      if (committed)
+        passLaidOut = true;
+      bar->end();
+      LOG(juce::String("synthesizeRegion: warp layout ") +
+          (committed ? "rebuilt" : "discarded (the project changed meanwhile)") + " after " +
+          juce::String((juce::Time::getMillisecondCounterHiRes() - startMs) / 1000.0, 2) + "s");
+      isBusy = false;
+      if (capturedCancelFlag->load()) {
+        // A newer edit asked for its own render: it runs next.
+        if (onComplete)
+          onComplete(false);
+        return;
+      }
+      runPass(onProgress, onComplete);
+    });
+  }).detach();
+}
 
 void IncrementalSynthesizer::cancel() {
   if (cancelFlag)
@@ -600,6 +690,16 @@ std::vector<float> IncrementalSynthesizer::buildPitchRatioCurve(
 
 void IncrementalSynthesizer::synthesizeRegion(ProgressCallback onProgress,
                                               CompleteCallback onComplete) {
+  passLaidOut = false;
+  const Fraction listener =
+      fractionListener ? std::make_shared<const std::function<void(RenderFraction)>>(fractionListener)
+                       : nullptr;
+  wait = std::make_shared<renderprogress::Wait>(
+      [listener](RenderFraction f) { tell(listener, f); });
+  runPass(std::move(onProgress), std::move(onComplete));
+}
+
+void IncrementalSynthesizer::runPass(ProgressCallback onProgress, CompleteCallback onComplete) {
   // PSOLA transforms the original waveform, so it needs neither the model nor
   // a loaded one, and it does not want the mel.
   const bool usePsola = synthesisEngine == SynthesisEngineType::Psola;
@@ -633,12 +733,12 @@ void IncrementalSynthesizer::synthesizeRegion(ProgressCallback onProgress,
   // A warp edit lays the composite out again first (WarpLayer.h): the
   // recording moved and stretched, every gain applied, and every note whose
   // pitch is edited queued to be rendered where it now plays.
-  bool laidOut = false;
   if (audioData.warpLayoutPending) {
-    warp::layOut(*project);
-    laidOut = true;
-    LOG("synthesizeRegion: warp layout rebuilt");
-  } else if (!audioData.warpMap.isIdentity() &&
+    startLayout(std::move(onProgress), std::move(onComplete));
+    return;
+  }
+  const bool laidOut = passLaidOut;
+  if (!audioData.warpMap.isIdentity() &&
              audioData.warpedOriginal.getNumSamples() == 0) {
     // A loaded project: its composite is laid out already, but the
     // reference it blends onto is derived and not saved.
@@ -646,6 +746,11 @@ void IncrementalSynthesizer::synthesizeRegion(ProgressCallback onProgress,
   }
 
   if (!project->hasDirtyNotes() && !project->hasF0DirtyRange()) {
+    if (laidOut)
+    {
+      wait->finish();
+      LOG("synthesizeRegion: bar " + juce::String(wait->timeline()));
+    }
     if (onComplete)
       onComplete(laidOut);
     return;
@@ -673,11 +778,16 @@ void IncrementalSynthesizer::synthesizeRegion(ProgressCallback onProgress,
       for (auto &other : notes) {
         if (other.isRest() || other.isDirty() || &other == &changed)
           continue;
+        // Next to it first: whether a note plays the recording reads its
+        // whole curve, and asked of every note of the song for every changed
+        // one it held the message thread 94 ms after a stretch (630 notes,
+        // 10 changed; 2026-12-07, the bar standing still at 70%).
+        if (other.getStartFrame() >= changed.getEndFrame() + kBoundaryReach ||
+            other.getEndFrame() <= changed.getStartFrame() - kBoundaryReach)
+          continue;
         if (neutralForRender(other, project->getAudioData()) && !other.hasRenderedEdit())
           continue; // plays the recording (refitted to it)
-        if (other.getStartFrame() < changed.getEndFrame() + kBoundaryReach &&
-            other.getEndFrame() > changed.getStartFrame() - kBoundaryReach)
-          neighbours.push_back(&other);
+        neighbours.push_back(&other);
       }
     }
     for (auto *note : neighbours) {
@@ -723,6 +833,10 @@ void IncrementalSynthesizer::synthesizeRegion(ProgressCallback onProgress,
       onComplete(false);
     return;
   }
+  // From here to the audio coming back: the bar moves on by how long this
+  // many frames took last time (the model is one call, and says nothing).
+  auto bar = wait;
+  bar->begin(renderprogress::Step::Render, {renderprogress::Step::Finish}, endFrame - startFrame);
 
   // Breath/sibilance labels are not saved with a project. Every load path
   // rebuilds them; this catches any path that did not, before the blend
@@ -1249,8 +1363,11 @@ void IncrementalSynthesizer::synthesizeRegion(ProgressCallback onProgress,
 
   // Everything past the render is engine-agnostic: both paths hand back the
   // same span of samples and share this callback verbatim.
+  // The render's share of the bar: after the layout's, if this pass laid
+  // the warp out. Told where the render starts, when the audio comes back
+  // (the vocoder or PSOLA, most of the time), and when it is written.
   auto onRendered =
-      [this, capturedCancelFlag, capturedProject, capturedStartFrame,
+      [this, bar, capturedCancelFlag, capturedProject, capturedStartFrame,
        capturedEndFrame, hopSize, currentJobId, onComplete, elapsedText,
        formantShifts, formantF0, formantSampleRate, hasGlobalFormant, usePsola,
        toneRecordedHz = std::move(toneRecordedHz), hasDirtyNoteAnchors, f0DirtyStart, f0DirtyEnd,
@@ -1271,6 +1388,8 @@ void IncrementalSynthesizer::synthesizeRegion(ProgressCallback onProgress,
           std::vector<float> synthesizedAudio) {
         if (currentJobId != jobId.load())
           return;
+        bar->end();
+        bar->begin(renderprogress::Step::Finish, {});
         if (capturedCancelFlag->load()) {
           LOG("synthesizeRegion: cancelled after " + elapsedText() +
               " (superseded by a newer edit)");
@@ -1288,7 +1407,7 @@ void IncrementalSynthesizer::synthesizeRegion(ProgressCallback onProgress,
           return;
         }
 
-        std::thread([this, capturedCancelFlag, capturedProject,
+        std::thread([this, bar, capturedCancelFlag, capturedProject,
                      capturedStartFrame, capturedEndFrame, hopSize,
                      currentJobId, onComplete, elapsedText, hasDirtyNoteAnchors,
                      f0DirtyStart, f0DirtyEnd, capturedNoteCount, journalDetail,
@@ -2415,7 +2534,10 @@ void IncrementalSynthesizer::synthesizeRegion(ProgressCallback onProgress,
           LOG("synthesizeRegion: committed after " + elapsedText());
           isBusy = false;
           juce::MessageManager::callAsync(
-              [capturedProject, onComplete]() {
+              [capturedProject, onComplete, bar]() {
+                bar->end();
+                bar->finish();
+                LOG("synthesizeRegion: bar " + juce::String(bar->timeline()));
                 capturedProject->clearAllDirty();
                 if (onComplete) onComplete(true);
               });

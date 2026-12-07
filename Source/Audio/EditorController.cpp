@@ -863,6 +863,7 @@ void EditorController::resynthesizeIncrementalAsync(
   synth->setProject(&project);
   synth->setVocoder(vocoder.get());
   synth->setSynthesisEngine(synthesisEngineType);
+  synth->setFractionListener(onRenderFraction);
   pendingRerun.store(false);
 
   if (onProgress)

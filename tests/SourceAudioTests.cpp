@@ -13,8 +13,11 @@
 #include "../Source/Utils/Constants.h"
 
 #include <cmath>
+#include <cstring>
 #include <cstdio>
+#include <functional>
 #include <memory>
+#include <thread>
 #include <vector>
 
 namespace
@@ -434,6 +437,447 @@ void thePluginsReferenceIsTheHostsStretch()
 }
 } // namespace
 
+
+// A warp edit lays out again only where something changed (warp::layOut,
+// relayoutMask): a rendered note far from the moved anchor keeps its render
+// and is not rendered again; the note the edit moved is. The same for an
+// edit that marks frames without moving the map (a note deleted).
+void aWarpEditLaysOutOnlyWhatItChanged()
+{
+  Project project;
+  project.getAudioData() = makeRecording(8.0);
+  auto &audio = project.getAudioData();
+  const int frames = audio.originalWaveform.getNumSamples() / HOP_SIZE;
+  audio.f0.assign(static_cast<size_t>(frames), 0.0f); // the edit marks are held to its length
+  warp::WarpMap map(static_cast<double>(frames));
+  map.addAnchorAtDestination(40.0);
+  const int nearAnchor = map.addAnchorAtDestination(80.0);
+  map.addAnchorAtDestination(120.0);
+  map.addAnchorAtDestination(400.0);
+  const int farAnchor = map.addAnchorAtDestination(440.0);
+  map.addAnchorAtDestination(480.0);
+  map.moveAnchor(nearAnchor, 90.0);
+  map.moveAnchor(farAnchor, 450.0);
+  audio.warpMap = map;
+
+  const auto note = [&](int from, int to) {
+    Note n(from, to, 69.0f);
+    n.setSrcStartFrame(from);
+    n.setSrcEndFrame(to);
+    n.setPitchOffset(2.0f); // edited
+    project.addNote(n);
+  };
+  note(60, 75);   // inside the near stretch
+  note(250, 270); // between the two, far from both
+  note(410, 430); // inside the far stretch
+  warp::syncNotes(project);
+  warp::layOut(project);
+  for (const auto &n : project.getNotes())
+    CHECK(n.isDirty()); // the first layout: everything
+
+  // Rendered (a mark laid on each note), as the synthesiser would; the
+  // render reaches 30 frames past the note (a curve edit's margin, the
+  // splices), so it can cross where the map changed.
+  std::vector<std::uint8_t> marked;
+  const auto lay = [&]() {
+    marked.assign(static_cast<size_t>(audio.waveform.getNumSamples()), 0);
+    for (auto &n : project.getNotes())
+    {
+      const int from = std::max(0, (n.getStartFrame() - 30) * HOP_SIZE);
+      const int to = std::min(audio.waveform.getNumSamples(), (n.getEndFrame() + 30) * HOP_SIZE);
+      for (int i = from; i < to; ++i)
+        if (marked[static_cast<size_t>(i)] == 0)
+        {
+          // Now and then a rendered sample is the recording's, by chance.
+          const bool chance = i % 200 == 0;
+          if (!chance)
+            audio.waveform.setSample(0, i, audio.waveform.getSample(0, i) + 0.25f);
+          marked[static_cast<size_t>(i)] = chance ? 2 : 1;
+        }
+      n.setRenderedEdit(true);
+    }
+    project.clearAllDirty();
+  };
+  lay();
+  juce::AudioBuffer<float> rendered;
+  rendered.makeCopyOf(audio.waveform);
+
+  // The near anchor moves.
+  map.moveAnchor(nearAnchor, 95.0);
+  audio.warpMap = map;
+  warp::syncNotes(project);
+  warp::layOut(project);
+  const auto &notes = project.getNotes();
+  const auto find = [&](int srcStart) -> const Note & {
+    for (const auto &n : notes)
+      if (n.getSrcStartFrame() == srcStart)
+        return n;
+    return notes.front();
+  };
+  CHECK(find(60).isDirty() && !find(60).hasRenderedEdit());
+  CHECK(!find(250).isDirty() && find(250).hasRenderedEdit());
+  CHECK(!find(410).isDirty() && find(410).hasRenderedEdit());
+  const auto &reference = warp::reference(audio);
+  int kept = 0, laid = 0;
+  for (int i = 0; i < audio.waveform.getNumSamples(); ++i)
+  {
+    const float now = audio.waveform.getSample(0, i);
+    if (now == rendered.getSample(0, i))
+      ++kept;
+    else
+    {
+      ++laid;
+      CHECK(now == reference.getSample(0, i)); // laid out again: the reference
+    }
+  }
+  std::printf("a warp edit: %d samples laid out again, %d kept\n", laid, kept);
+  // No render cut in two: each stretch of rendered audio is either kept
+  // whole or laid out again whole.
+  for (int i = 0; i < audio.waveform.getNumSamples();)
+  {
+    if (marked[static_cast<size_t>(i)] == 0)
+    {
+      ++i;
+      continue;
+    }
+    int keptSamples = 0, markSamples = 0, end = i;
+    for (; end < audio.waveform.getNumSamples() && marked[static_cast<size_t>(end)] != 0; ++end)
+    {
+      if (marked[static_cast<size_t>(end)] == 2)
+        continue; // the same either way
+      ++markSamples;
+      keptSamples += audio.waveform.getSample(0, end) == rendered.getSample(0, end) ? 1 : 0;
+    }
+    CHECK(keptSamples == 0 || keptSamples == markSamples);
+    i = end;
+  }
+  // The far notes' renders are where they were.
+  for (const int srcStart : {250, 410})
+    for (int i = find(srcStart).getStartFrame() * HOP_SIZE; i < find(srcStart).getEndFrame() * HOP_SIZE; ++i)
+      CHECK(audio.waveform.getSample(0, i) == rendered.getSample(0, i));
+  // Nothing well past the next anchors changed.
+  for (int i = 200 * HOP_SIZE; i < audio.waveform.getNumSamples(); ++i)
+    CHECK(audio.waveform.getSample(0, i) == rendered.getSample(0, i));
+
+  // Frames marked by an edit that leaves the map as it is (a note deleted
+  // there): laid out again, the note there with them.
+  lay();
+  project.markNoteEditDirtyRange(250, 270);
+  audio.warpLayoutPending = true;
+  warp::layOut(project);
+  CHECK(find(250).isDirty() && !find(250).hasRenderedEdit());
+  CHECK(!find(60).isDirty() && !find(410).isDirty());
+}
+
+
+// After a warp edit the reference is converted to the analysis rate again
+// only where the stretch changed (warp::convertAgainWhereChanged): the same,
+// to the converter's own precision, as converting all of it.
+void theReferenceIsConvertedAgainOnlyWhereTheStretchChanged()
+{
+  AudioData audio = makeRecording(12.0);
+  const int frames = audio.originalWaveform.getNumSamples() / HOP_SIZE;
+  warp::WarpMap map(static_cast<double>(frames));
+  map.addAnchorAtDestination(100.0);
+  const int nearAnchor = map.addAnchorAtDestination(150.0);
+  map.addAnchorAtDestination(200.0);
+  map.addAnchorAtDestination(700.0);
+  const int farAnchor = map.addAnchorAtDestination(760.0);
+  map.addAnchorAtDestination(820.0);
+  map.moveAnchor(nearAnchor, 160.0);
+  map.moveAnchor(farAnchor, 770.0);
+  audio.warpMap = map;
+  warp::rebuildReference(audio);
+  CHECK(audio.warpedOriginalConverted);
+  juce::AudioBuffer<float> before;
+  before.makeCopyOf(audio.warpedOriginal);
+
+  map.moveAnchor(farAnchor, 775.0);
+  audio.warpMap = map;
+  warp::rebuildReference(audio);
+  CHECK(audio.warpedOriginalConverted);
+  const auto whole = recordingchange::analysisCopy(audio.warpedSourceAudio, audio.sourceSampleRate);
+  CHECK(whole.getNumSamples() == audio.warpedOriginal.getNumSamples());
+  double worst = 0.0;
+  int touched = 0;
+  for (int i = 0; i < whole.getNumSamples(); ++i)
+  {
+    worst = std::max(worst, static_cast<double>(std::abs(audio.warpedOriginal.getSample(0, i) -
+                                                         whole.getSample(0, i))));
+    touched += audio.warpedOriginal.getSample(0, i) != before.getSample(0, i) ? 1 : 0;
+  }
+  std::printf("converted again where changed: %d of %d samples, %.1f dB off converting all\n",
+              touched, whole.getNumSamples(), 20.0 * std::log10(worst + 1.0e-30));
+  CHECK(worst < 1.0e-5);
+  CHECK(touched > 0 && touched < whole.getNumSamples() / 3);
+  // The near stretch, untouched by the edit, is as it was, sample for sample.
+  for (int i = 90 * HOP_SIZE; i < 210 * HOP_SIZE; ++i)
+    CHECK(audio.warpedOriginal.getSample(0, i) == before.getSample(0, i));
+
+  // Anything else that writes the stretch: converted all again.
+  sourceaudio::rebuildWarped(audio, audio.stretchKinds);
+  CHECK(!audio.warpedOriginalConverted);
+}
+
+// A project stretched at two places, laid out once and rendered (a mark
+// laid on each edited note and 30 frames around it), as
+// aWarpEditLaysOutOnlyWhatItChanged starts.
+struct Stretched
+{
+  Project project;
+  warp::WarpMap map;
+  int nearAnchor = 0, middleAnchor = 0, farAnchor = 0;
+};
+
+std::unique_ptr<Stretched> stretchedAndRendered()
+{
+  auto s = std::make_unique<Stretched>();
+  auto &project = s->project;
+  project.getAudioData() = makeRecording(8.0);
+  auto &audio = project.getAudioData();
+  const int frames = audio.originalWaveform.getNumSamples() / HOP_SIZE;
+  audio.f0.assign(static_cast<size_t>(frames), 0.0f);
+  s->map = warp::WarpMap(static_cast<double>(frames));
+  s->map.addAnchorAtDestination(40.0);
+  s->nearAnchor = s->map.addAnchorAtDestination(80.0);
+  s->middleAnchor = s->map.addAnchorAtDestination(120.0);
+  s->map.addAnchorAtDestination(400.0);
+  s->farAnchor = s->map.addAnchorAtDestination(440.0);
+  s->map.addAnchorAtDestination(480.0);
+  s->map.moveAnchor(s->nearAnchor, 90.0);
+  s->map.moveAnchor(s->farAnchor, 450.0);
+  audio.warpMap = s->map;
+  // 130 - 140: edited, its render the recording's own (no mark), just past
+  // the near stretch.
+  for (const auto &[from, to] : {std::pair<int, int>{60, 75}, {130, 140}, {250, 270}, {410, 430}})
+  {
+    Note n(from, to, 69.0f);
+    n.setSrcStartFrame(from);
+    n.setSrcEndFrame(to);
+    n.setPitchOffset(2.0f);
+    project.addNote(n);
+  }
+  warp::syncNotes(project);
+  warp::layOut(project);
+  for (auto &n : project.getNotes())
+  {
+    n.setRenderedEdit(true);
+    if (n.getSrcStartFrame() == 130)
+      continue;
+    const int from = std::max(0, (n.getStartFrame() - 30) * HOP_SIZE);
+    const int to = std::min(audio.waveform.getNumSamples(), (n.getEndFrame() + 30) * HOP_SIZE);
+    for (int i = from; i < to; ++i)
+      audio.waveform.setSample(0, i, audio.waveform.getSample(0, i) + 0.25f);
+  }
+  project.clearAllDirty();
+  return s;
+}
+
+bool sameAudio(const juce::AudioBuffer<float> &a, const juce::AudioBuffer<float> &b)
+{
+  if (a.getNumChannels() != b.getNumChannels() || a.getNumSamples() != b.getNumSamples())
+    return false;
+  for (int c = 0; c < a.getNumChannels(); ++c)
+    for (int i = 0; i < a.getNumSamples(); ++i)
+      if (a.getSample(c, i) != b.getSample(c, i))
+        return false;
+  return true;
+}
+
+// The layout runs off the message thread while the editor goes on
+// (WarpLayer.h, LayoutJob; the user, 2026-12-07): made from copies, written
+// back only onto the project it was made from, and whatever was asked for
+// meanwhile still to do.
+void aLayoutRunsWhileTheEditorGoesOn()
+{
+  // 1. Another anchor moved while it ran: the result is the layout for the
+  // map it was asked for, bit for bit, and the newer map is still to do.
+  {
+    auto s = stretchedAndRendered();
+    auto &project = s->project;
+    auto &audio = project.getAudioData();
+    Project alone = project; // the same edit, nothing in between
+    s->map.moveAnchor(s->nearAnchor, 95.0);
+    warp::apply(alone, s->map);
+    warp::layOut(alone);
+    warp::apply(project, s->map);
+    auto job = warp::prepareLayout(project);
+    std::thread worker([&job]() { warp::computeLayout(*job); });
+    // Meanwhile: the far anchor moves, and the middle one, which takes the
+    // note at 130 out of what this layout lays out again - where it was for
+    // the layout, not where it is now.
+    auto later = s->map;
+    later.moveAnchor(s->farAnchor, 455.0);
+    later.moveAnchor(s->middleAnchor, 200.0);
+    warp::apply(project, later);
+    worker.join();
+    CHECK(warp::commitLayout(project, *job));
+    CHECK(sameAudio(audio.waveform, alone.getAudioData().waveform));
+    CHECK(sameAudio(audio.warpedOriginal, alone.getAudioData().warpedOriginal));
+    CHECK(sameAudio(audio.warpedSourceAudio, alone.getAudioData().warpedSourceAudio));
+    CHECK(audio.compositeMap == s->map);
+    CHECK(audio.warpLayoutPending);
+    // The notes the layout touched where the job's map puts them, though
+    // they have moved on since (the far ones).
+    for (size_t i = 0; i < project.getNotes().size(); ++i)
+    {
+      if (project.getNotes()[i].getSrcStartFrame() == 130)
+        std::printf("note at 130 while laying out: now at %d, laid out %s\n",
+                    project.getNotes()[i].getStartFrame(),
+                    alone.getNotes()[i].isDirty() ? "with it" : "without it");
+      CHECK(project.getNotes()[i].isDirty() == alone.getNotes()[i].isDirty());
+      CHECK(project.getNotes()[i].hasRenderedEdit() == alone.getNotes()[i].hasRenderedEdit());
+    }
+    // The newer one after it: as the two laid out one after the other.
+    warp::layOut(project);
+    warp::apply(alone, later);
+    warp::layOut(alone);
+    CHECK(sameAudio(audio.waveform, alone.getAudioData().waveform));
+    CHECK(!audio.warpLayoutPending);
+    for (size_t i = 0; i < project.getNotes().size(); ++i)
+      CHECK(project.getNotes()[i].isDirty() == alone.getNotes()[i].isDirty());
+  }
+
+  // 2. The project changed under it: nothing written, still to do.
+  const std::vector<std::pair<const char *, std::function<void(Stretched &)>>> changes{
+      {"a render committed",
+       [](Stretched &s) {
+         auto &w = s.project.getAudioData().waveform;
+         w.setSample(0, 1000, w.getSample(0, 1000) + 0.1f);
+       }},
+      {"an undo put back another reference",
+       [](Stretched &s) {
+         auto &r = s.project.getAudioData().warpedOriginal;
+         r.setSample(0, 1000, r.getSample(0, 1000) + 0.1f);
+       }},
+      {"the recording changed",
+       [](Stretched &s) {
+         auto &r = s.project.getAudioData().sourceAudio;
+         r.setSample(1, 1000, r.getSample(1, 1000) + 0.1f);
+       }},
+      {"the composite laid out for another map",
+       [](Stretched &s) {
+         auto other = s.map;
+         other.moveAnchor(s.farAnchor, 460.0);
+         s.project.getAudioData().compositeMap = other;
+       }},
+  };
+  for (const auto &[what, change] : changes)
+  {
+    auto s = stretchedAndRendered();
+    auto &audio = s->project.getAudioData();
+    s->map.moveAnchor(s->nearAnchor, 95.0);
+    warp::apply(s->project, s->map);
+    auto job = warp::prepareLayout(s->project);
+    warp::computeLayout(*job);
+    change(*s);
+    juce::AudioBuffer<float> composite, reference;
+    composite.makeCopyOf(audio.waveform);
+    reference.makeCopyOf(audio.warpedOriginal);
+    const auto laidFor = audio.compositeMap;
+    const bool written = warp::commitLayout(s->project, *job);
+    std::printf("%s while laying out: %s\n", what, written ? "written" : "not written");
+    CHECK(!written);
+    CHECK(sameAudio(audio.waveform, composite));
+    CHECK(sameAudio(audio.warpedOriginal, reference));
+    CHECK(audio.compositeMap == laidFor);
+    CHECK(audio.warpLayoutPending);
+  }
+
+  // 3. An edit marked meanwhile (a note deleted): written, and still to do.
+  {
+    auto s = stretchedAndRendered();
+    s->map.moveAnchor(s->nearAnchor, 95.0);
+    warp::apply(s->project, s->map);
+    auto job = warp::prepareLayout(s->project);
+    warp::computeLayout(*job);
+    s->project.markNoteEditDirtyRange(250, 270);
+    CHECK(warp::commitLayout(s->project, *job));
+    CHECK(s->project.getAudioData().warpLayoutPending);
+  }
+}
+
+// How far the layout has come goes from 0 to 1, never back.
+void aLayoutTellsHowFarItHasCome()
+{
+  auto s = stretchedAndRendered();
+  s->map.moveAnchor(s->nearAnchor, 95.0);
+  warp::apply(s->project, s->map);
+  auto job = warp::prepareLayout(s->project);
+  std::vector<double> told;
+  warp::computeLayout(*job, [&told](double done) { told.push_back(done); });
+  std::printf("layout progress told %d times\n", static_cast<int>(told.size()));
+  CHECK(told.size() >= 3);
+  CHECK(!told.empty() && told.front() == 0.0 && told.back() == 1.0);
+  bool between = false;
+  for (size_t i = 0; i < told.size(); ++i)
+  {
+    if (i > 0)
+      CHECK(told[i] >= told[i - 1]);
+    between = between || (told[i] > 0.0 && told[i] < 1.0);
+  }
+  CHECK(between);
+  // Nothing left to stretch (every block from the cache): still ends at 1.
+  CHECK(warp::commitLayout(s->project, *job));
+  s->project.getAudioData().warpLayoutPending = true;
+  auto again = warp::prepareLayout(s->project);
+  told.clear();
+  warp::computeLayout(*again, [&told](double done) { told.push_back(done); });
+  CHECK(!told.empty() && told.back() == 1.0);
+}
+
+// Playback is built again after every render (EditorController ->
+// AudioEngine::loadProjectAudio): the ranges converted before and not
+// changed since are taken as they were, and the playback is, bit for bit,
+// one built from nothing. In the simulated project, 2026-12-07, every build
+// converted 194 s of edits again, 165 ms after each drag.
+void unchangedRangesAreNotConvertedAgain()
+{
+  auto audio = makeRecording(3.0);
+  const auto tone = [&audio](double from, double to, double hz) {
+    for (int i = static_cast<int>(from * SAMPLE_RATE); i < static_cast<int>(to * SAMPLE_RATE); ++i)
+      audio.waveform.setSample(0, i, static_cast<float>(0.25 * std::sin(2 * kPi * hz * i / SAMPLE_RATE)));
+  };
+  const auto same = [](const sourceaudio::Playback &a, const sourceaudio::Playback &b) {
+    if (a.sampleRate != b.sampleRate || a.audio.getNumChannels() != b.audio.getNumChannels() ||
+        a.audio.getNumSamples() != b.audio.getNumSamples())
+      return false;
+    for (int c = 0; c < a.audio.getNumChannels(); ++c)
+      if (std::memcmp(a.audio.getReadPointer(c), b.audio.getReadPointer(c),
+                      sizeof(float) * static_cast<size_t>(a.audio.getNumSamples())) != 0)
+        return false;
+    return true;
+  };
+  const auto fromNothing = [](const AudioData &data) {
+    AudioData cold = data;
+    cold.playbackPieces = std::make_shared<sourceaudio::ConvertedPieces>();
+    return sourceaudio::build(cold);
+  };
+  auto &pieces = *audio.playbackPieces;
+  tone(0.5, 0.8, 880.0);
+  tone(1.8, 2.1, 660.0);
+  sourceaudio::build(audio);
+  CHECK(pieces.lastConverted() == 2 && pieces.lastReused() == 0);
+
+  tone(1.9, 2.0, 990.0); // the second range only
+  const auto edited = sourceaudio::build(audio);
+  std::printf("  one range changed: %d converted, %d taken again\n", pieces.lastConverted(), pieces.lastReused());
+  CHECK(pieces.lastConverted() == 1 && pieces.lastReused() == 1);
+  CHECK(same(edited, fromNothing(audio)));
+
+  const auto again = sourceaudio::build(audio); // nothing changed
+  CHECK(pieces.lastConverted() == 0 && pieces.lastReused() == 2);
+  CHECK(same(again, edited));
+
+  // A copy with another recording rate shares the ranges kept: none fits.
+  AudioData other = audio;
+  other.sourceAudio = AudioResampler::resample(audio.sourceAudio, kSourceRate, 96000);
+  other.sourceSampleRate = 96000;
+  const auto at96 = sourceaudio::build(other);
+  CHECK(pieces.lastConverted() == 2);
+  CHECK(same(at96, fromNothing(other)));
+}
+
 int main()
 {
   uneditedAudioIsTheRecordingItself();
@@ -444,6 +888,11 @@ int main()
   theReferenceIsThePlaybackStretch();
   olderStretchedProjectsKeepTheirReference();
   thePluginsReferenceIsTheHostsStretch();
+  aWarpEditLaysOutOnlyWhatItChanged();
+  theReferenceIsConvertedAgainOnlyWhereTheStretchChanged();
+  aLayoutRunsWhileTheEditorGoesOn();
+  aLayoutTellsHowFarItHasCome();
+  unchangedRangesAreNotConvertedAgain();
   std::printf("SourceAudioTests passed\n");
   return 0;
 }

@@ -272,23 +272,18 @@ void MainComponent::openLoadedProject(const juce::File &file,
                 if (totalFrames > 0) {
                   project->setF0DirtyRange(0, totalFrames);
 
-                  safeThis->toolbar.showProgress(TR("progress.synthesizing"));
-                  safeThis->toolbar.setProgress(-1.0f);
+                  safeThis->toolbar.beginRenderWait();
                   safeThis->setToolGroupEnabled(false);
 
                   safeThis->editorController->resynthesizeIncrementalAsync(
                       *project,
-                      [safeThis](const juce::String &message) {
-                        if (safeThis == nullptr)
-                          return;
-                        safeThis->toolbar.showProgress(message);
-                      },
+                      nullptr, // the bar shows how far (onRenderFraction)
                       [safeThis](bool success) {
                         if (safeThis == nullptr)
                           return;
 
                         safeThis->setToolGroupEnabled(true);
-                        safeThis->toolbar.hideProgress();
+                        safeThis->endRenderWaitWhenIdle();
                         safeThis->isLoadingAudio = false;
                         safeThis->repaint();
 
@@ -599,20 +594,16 @@ void MainComponent::openLinkedProject(const juce::File &file,
                                StyledMessageBox::InfoIcon);
         return;
       }
-      safeThis->toolbar.showProgress(TR("progress.synthesizing"));
-      safeThis->toolbar.setProgress(-1.0f);
+      safeThis->toolbar.beginRenderWait();
       safeThis->setToolGroupEnabled(false);
       safeThis->editorController->resynthesizeIncrementalAsync(
           *project,
-          [safeThis](const juce::String &message) {
-            if (safeThis != nullptr)
-              safeThis->toolbar.showProgress(message);
-          },
+          nullptr, // the bar shows how far (onRenderFraction)
           [safeThis, report, title](bool success) {
             if (safeThis == nullptr)
               return;
             safeThis->setToolGroupEnabled(true);
-            safeThis->toolbar.hideProgress();
+            safeThis->endRenderWaitWhenIdle();
             safeThis->isLoadingAudio = false;
             safeThis->repaint();
             safeThis->activatePending();

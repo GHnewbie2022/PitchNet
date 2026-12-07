@@ -24,6 +24,7 @@ set(PITCHNET_TEST_SOURCES
     HostSyncTempoTests.cpp
     KeyFinderTests.cpp
     KindStretchTests.cpp
+    StretchConsistencyTests.cpp
     MidiReferenceTests.cpp
     MixdownTests.cpp
     OutputLimiterTests.cpp
@@ -269,3 +270,9 @@ add_executable(QuantizePitchDialogTests QuantizePitchDialogTests.cpp)
 target_link_libraries(QuantizePitchDialogTests PRIVATE pitchnet_ui)
 target_compile_features(QuantizePitchDialogTests PRIVATE cxx_std_17)
 add_test(NAME QuantizePitchDialogTests COMMAND QuantizePitchDialogTests)
+
+# The render's bar: its shares, its pace, and when it goes (needs the UI).
+add_executable(RenderProgressTests RenderProgressTests.cpp)
+target_link_libraries(RenderProgressTests PRIVATE pitchnet_ui)
+target_compile_features(RenderProgressTests PRIVATE cxx_std_17)
+add_test(NAME RenderProgressTests COMMAND RenderProgressTests)

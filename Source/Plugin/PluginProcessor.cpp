@@ -160,6 +160,7 @@ void mergeRenderedState(Project &target, const Project &rendered) {
   if (targetAudio.warpMap == renderedAudio.warpMap) {
     targetAudio.warpLayoutPending = renderedAudio.warpLayoutPending;
     targetAudio.warpedOriginal.makeCopyOf(renderedAudio.warpedOriginal);
+    targetAudio.warpedOriginalConverted = false;
   }
   targetAudio.playbackRegionRanges = renderedAudio.playbackRegionRanges;
 
@@ -1572,6 +1573,7 @@ void PitchNetAudioProcessor::requestCapturedAudioAnalysis(
             if (!dst.warpMap.isValid())
               dst.warpMap.clear();
             dst.warpedOriginal.setSize(0, 0);
+            dst.warpedOriginalConverted = false;
             dst.warpLayoutPending = !dst.warpMap.isIdentity();
           }
 
@@ -1786,6 +1788,12 @@ void PitchNetAudioProcessor::requestPluginProjectRender(
   // (RenderMarks.h).
   const auto renderMarks = rendermarks::of(projectToRender);
 
+  // The editor's bar fills as far as this render has come (on the message
+  // thread already).
+  controller->onRenderFraction = [safeMain](RenderFraction fraction) {
+    if (auto *view = dynamic_cast<IMainView *>(safeMain.getComponent()))
+      view->setRenderProgress(fraction);
+  };
   controller->resynthesizeIncrementalAsync(
       *backendProject,
       [safeMain](const juce::String &message) {

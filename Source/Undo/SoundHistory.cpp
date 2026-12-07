@@ -488,6 +488,7 @@ bool apply(Project& project, Ledger& ledger, const Answer& answer, bool requireS
     ledger.referenceLayout = target;
     catchUp(composite, ledger.reference);
     catchUp(audio.warpedOriginal, ledger.referenceWarped);
+    audio.warpedOriginalConverted = false;
     catchUp(audio.warpedSourceAudio, ledger.referenceWarpedSource);
     audio.compositeMap = target.compositeMap;
     audio.compositeMapKnown = target.compositeMapKnown;

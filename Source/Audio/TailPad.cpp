@@ -139,6 +139,7 @@ bool setTimelineFrames(Project& project, int frames)
     padBuffer(audioData.originalWaveform, analysisSamples);
     padBuffer(audioData.waveform, analysisSamples);
     padBuffer(audioData.warpedOriginal, analysisSamples);
+    audioData.warpedOriginalConverted = false;
     if (audioData.sourceSampleRate > 0 && audioData.recordedSourceSamples > 0)
     {
         const auto sourceSamples = sourceSamplesFor(audioData.recordedSourceSamples,

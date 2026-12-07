@@ -4,6 +4,8 @@
 #include "../JuceHeader.h"
 #include "../Audio/IO/MidiReference.h"
 #include "../Audio/WarpMap.h"
+#include "../Audio/Synthesis/WarpedSource.h"
+#include "../Audio/ConvertedPieces.h"
 #include "Note.h"
 #include "NoteRef.h"
 #include "DrawnCurve.h"
@@ -77,6 +79,11 @@ struct AudioData
     // every edit is blended onto. Derived; empty while warpMap is the identity,
     // in which case originalWaveform itself is the reference.
     juce::AudioBuffer<float> warpedOriginal;
+    // warpedOriginal is warpedSourceAudio as it is now, converted to the
+    // analysis rate (WarpLayer.cpp, rebuildReference): the next rebuild then
+    // converts only what changed. Cleared by anything else that writes
+    // either of them.
+    bool warpedOriginalConverted = false;
     // The recording at its own rate and channel count (spec Q5). Everything
     // above is the 44.1 kHz mono analysis copy the vocoder and models need;
     // playback and export are built from these instead, so audio nobody
@@ -87,6 +94,16 @@ struct AudioData
     // sourceAudio laid out by warpMap at its own rate; empty while the map is
     // the identity. Rebuilt together with warpedOriginal.
     juce::AudioBuffer<float> warpedSourceAudio;
+    // The stretched runs of the last renders of warpedSourceAudio and
+    // warpedOriginal, so a warp edit renders again only the runs it changed
+    // (WarpedSource.h, RunCache). Shared by copies: what is in it is checked
+    // against everything a run is made from before it is used.
+    std::shared_ptr<warp::RunCaches> warpRunCaches = std::make_shared<warp::RunCaches>();
+    // The edited ranges playback was last built with, at the recording's
+    // rate (sourceaudio::build), so the next build converts again only the
+    // ranges that changed. Shared by copies, checked as warpRunCaches is.
+    std::shared_ptr<sourceaudio::ConvertedPieces> playbackPieces =
+        std::make_shared<sourceaudio::ConvertedPieces>();
     // What each frame was stretched as in warpedSourceAudio (SourceKinds.h).
     // Derived, not saved. The plug-in's copy of the host's audio holds no
     // analysis: it is given the project's, and keeps it here to tell when

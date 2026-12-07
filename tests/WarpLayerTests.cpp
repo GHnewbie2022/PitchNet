@@ -280,6 +280,186 @@ void handOverIsAlignedWithTheCopy()
 }
 } // namespace
 
+
+// A warp edit renders again only the runs it changed (RunCache); what it
+// takes from the last render is, bit for bit, what rendering it again gives.
+void unchangedRunsAreTakenFromTheLastRender()
+{
+  const auto source = tones({300.0, 500.0, 700.0, 900.0, 1100.0, 1300.0, 1500.0, 1700.0}, 44100);
+  const int samples = static_cast<int>(source.size());
+  const double second = kRate / kHop;
+  warp::WarpMap map(static_cast<double>(samples) / kHop);
+  // Two runs far apart: 1 .. 2 s stretched, 5 .. 6 s stretched.
+  map.addAnchorAtSource(1.0 * second);
+  const int a = map.addAnchorAtSource(2.0 * second);
+  map.addAnchorAtSource(3.0 * second);
+  map.addAnchorAtSource(5.0 * second);
+  const int b = map.addAnchorAtSource(6.0 * second);
+  map.addAnchorAtSource(7.0 * second);
+  map.moveAnchor(a, 2.3 * second);
+  map.moveAnchor(b, 6.2 * second);
+
+  warp::RunCache cache;
+  const auto render = [&](const warp::WarpMap &m, const std::vector<float> &from, bool cached)
+  {
+    warp::WarpedSourceSettings settings;
+    settings.consistencyRounds = 4; // the test is about which runs are rendered
+    settings.cache = cached ? &cache : nullptr;
+    std::vector<float> out(static_cast<size_t>(samples));
+    warp::renderWarpedSource(from.data(), samples, m, out.data(), samples, settings);
+    return out;
+  };
+
+  auto out = render(map, source, true);
+  CHECK(cache.rendered == 2 && cache.reused == 0);
+  CHECK(out == render(map, source, false));
+
+  // The second run's anchor moves: the first run is taken as it was.
+  map.moveAnchor(b, 6.4 * second);
+  out = render(map, source, true);
+  std::printf("after one edit: %d run(s) taken again, %d rendered\n", cache.reused, cache.rendered);
+  CHECK(cache.rendered == 1 && cache.reused == 1);
+  CHECK(out == render(map, source, false));
+
+  // Nothing changed: nothing rendered.
+  out = render(map, source, true);
+  CHECK(cache.rendered == 0 && cache.reused == 2);
+  CHECK(out == render(map, source, false));
+
+  // An anchor added inside the first run (the mapping itself the same):
+  // its anchors differ, so it is rendered again.
+  map.addAnchorAtDestination(1.5 * second);
+  out = render(map, source, true);
+  CHECK(cache.rendered == 1 && cache.reused == 1);
+  CHECK(out == render(map, source, false));
+
+  // The recording changed (one sample): every run rendered again.
+  auto changed = source;
+  changed[static_cast<size_t>(samples / 2)] += 0.001f;
+  out = render(map, changed, true);
+  CHECK(cache.rendered == 2 && cache.reused == 0);
+  CHECK(out == render(map, changed, false));
+
+  // Other kinds: every run rendered again.
+  std::vector<std::uint8_t> kinds(static_cast<size_t>(samples / kHop + 1), 0);
+  kinds[static_cast<size_t>(1.5 * second)] = 1;
+  {
+    warp::WarpedSourceSettings settings;
+    settings.consistencyRounds = 4;
+    settings.cache = &cache;
+    settings.kinds = &kinds;
+    std::vector<float> withKinds(static_cast<size_t>(samples));
+    warp::renderWarpedSource(changed.data(), samples, map, withKinds.data(), samples, settings);
+    CHECK(cache.rendered == 2 && cache.reused == 0);
+    warp::renderWarpedSource(changed.data(), samples, map, withKinds.data(), samples, settings);
+    CHECK(cache.rendered == 0 && cache.reused == 2);
+    kinds[static_cast<size_t>(5.5 * second)] = 2; // one frame now fry
+    warp::renderWarpedSource(changed.data(), samples, map, withKinds.data(), samples, settings);
+    CHECK(cache.rendered == 2 && cache.reused == 0);
+  }
+}
+
+
+// A stretched run is rendered in blocks that meet in the recording's
+// silences (WarpedSource.cpp, quietStretches): moving an anchor renders
+// again only the block it is in, and past the next silence the audio is,
+// sample for sample, what it was. The silence the blocks cross over in
+// keeps its level.
+void anEditRendersOnlyTheBlockItIsIn()
+{
+  // Eight 0.8 s tones, each followed by 0.2 s of quiet noise (-70 dBFS RMS).
+  std::vector<float> source;
+  std::uint32_t state = 99u;
+  const auto noise = [&]() {
+    state = state * 1664525u + 1013904223u;
+    return (static_cast<float>(state >> 8) / 8388608.0f - 1.0f) * 0.000548f; // uniform: RMS -70 dBFS
+  };
+  double phase = 0.0;
+  for (int t = 0; t < 8; ++t)
+  {
+    const double f = 300.0 + 100.0 * t;
+    for (int i = 0; i < static_cast<int>(0.8 * kRate); ++i)
+    {
+      source.push_back(static_cast<float>(0.4 * std::sin(phase)));
+      phase += 2.0 * kPi * f / kRate;
+    }
+    for (int i = 0; i < static_cast<int>(0.2 * kRate); ++i)
+      source.push_back(noise());
+  }
+  const int samples = static_cast<int>(source.size());
+  const double second = kRate / kHop;
+  // Every second stretched or squeezed: one run over the whole recording.
+  warp::WarpMap map(static_cast<double>(samples) / kHop);
+  std::vector<int> anchors;
+  for (int k = 1; k < 8; ++k)
+    anchors.push_back(map.addAnchorAtSource((k + 0.4) * second));
+  for (size_t k = 0; k < anchors.size(); ++k)
+    map.moveAnchor(anchors[k], map.anchors()[static_cast<size_t>(anchors[k])].destination +
+                                   (k % 2 == 0 ? 0.08 : -0.08) * second);
+
+  warp::RunCache cache;
+  warp::WarpedSourceSettings settings;
+  settings.consistencyRounds = 4;
+  settings.cache = &cache;
+  std::vector<float> before(static_cast<size_t>(samples)), after(before.size());
+  warp::renderWarpedSource(source.data(), samples, map, before.data(), samples, settings);
+  const int blocks = cache.rendered;
+  std::printf("blocks: %d\n", blocks);
+  CHECK(blocks >= 6);
+
+  // The anchor in the middle of the fourth tone moves.
+  map.moveAnchor(anchors[3], map.anchors()[static_cast<size_t>(anchors[3])].destination + 0.05 * second);
+  warp::renderWarpedSource(source.data(), samples, map, after.data(), samples, settings);
+  std::printf("after one edit: %d block(s) rendered, %d taken again\n", cache.rendered, cache.reused);
+  // The anchor's two segments reach from the third tone's middle to the
+  // fifth's: the blocks of those three tones, and no others.
+  CHECK(cache.rendered <= 3 && cache.reused >= blocks - 3);
+  std::vector<float> uncached(before.size());
+  settings.cache = nullptr;
+  warp::renderWarpedSource(source.data(), samples, map, uncached.data(), samples, settings);
+  CHECK(after == uncached);
+  // Before the silence ahead of the third tone's end, and past the one after
+  // the fifth tone, nothing changed.
+  int firstChange = -1, lastChange = -1;
+  for (int i = 0; i < samples; ++i)
+    if (after[static_cast<size_t>(i)] != before[static_cast<size_t>(i)])
+    {
+      if (firstChange < 0)
+        firstChange = i;
+      lastChange = i;
+    }
+  std::printf("changed %.2f - %.2f s\n", firstChange / kRate, lastChange / kRate);
+  CHECK(firstChange > static_cast<int>(1.7 * kRate) && lastChange < static_cast<int>(6.2 * kRate));
+
+  // Two anchors just past where a block ends (the silence after the second
+  // tone ends at 2.0 s), 6 and 23 ms past it: the block before reads the
+  // map that far ahead, so the segment between them is part of what it is
+  // made from.
+  settings.cache = &cache;
+  const int justPast = map.addAnchorAtSource(2.0 * second + 0.5);
+  const int further = map.addAnchorAtSource(2.0 * second + 2.0);
+  CHECK(justPast >= 0 && further >= 0);
+  warp::renderWarpedSource(source.data(), samples, map, after.data(), samples, settings);
+  map.moveAnchor(further, map.anchors()[static_cast<size_t>(further)].destination + 0.5);
+  warp::renderWarpedSource(source.data(), samples, map, after.data(), samples, settings);
+  settings.cache = nullptr;
+  warp::renderWarpedSource(source.data(), samples, map, uncached.data(), samples, settings);
+  CHECK(after == uncached);
+
+  // The silences keep their level where the blocks cross over in them.
+  for (int t = 1; t < 7; ++t)
+  {
+    const double at = map.destinationAt((t + 0.9) * second) * kHop; // middle of the silence
+    double e = 0.0;
+    const int from = static_cast<int>(at) - 2000, to = static_cast<int>(at) + 2000;
+    for (int i = from; i < to; ++i)
+      e += static_cast<double>(after[static_cast<size_t>(i)]) * after[static_cast<size_t>(i)];
+    const double db = 10.0 * std::log10(e / (to - from) + 1.0e-30);
+    std::printf("silence %d: %.1f dBFS\n", t, db);
+    CHECK(db > -73.0 && db < -67.0);
+  }
+}
+
 int main()
 {
   identityMapsEveryPositionToItself();
@@ -290,6 +470,8 @@ int main()
   identityRenderIsTheRecording();
   stretchedSegmentsPlayTheRightRecordingAtTheRightTime();
   handOverIsAlignedWithTheCopy();
+  unchangedRunsAreTakenFromTheLastRender();
+  anEditRendersOnlyTheBlockItIsIn();
   std::printf("WarpLayerTests passed\n");
   return 0;
 }

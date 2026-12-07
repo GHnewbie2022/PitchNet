@@ -3,6 +3,11 @@
 #include "../WarpMap.h"
 
 #include <cstdint>
+#include <functional>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <string>
 #include <vector>
 
 /**
@@ -39,7 +44,13 @@
  *
  * Neighbouring stretched segments are processed as one continuous run whose
  * rate changes at the anchors, so an anchor between two stretched segments
- * is not a seam. A run hands over to the copied recording inside unstretched
+ * is not a seam. A run is rendered in blocks cut at its silences (60 dB
+ * under its loudest, at least 5 frames long; blocks at least 0.5 s): each
+ * block starts signalsmith afresh, so an edit changes only the block it is
+ * in, instead of everything up to the next silence its state happens to
+ * settle in (the user, 2026-12-07, waited 6.34 s for one drag). Blocks meet
+ * by a crossfade across the silence, raised by how unlike the two sides
+ * are, as the crossfades above. A run hands over to the copied recording inside unstretched
  * audio next to it, where the stretch plays at rate 1, with a 10 ms
  * crossfade. Both sides carry the same audio there, but the stretch keeps its
  * own phase: it starts aligned with the recording and can end up to half a
@@ -52,6 +63,58 @@
  */
 namespace warp
 {
+/**
+ * The stretched blocks of the last render (a run cut at its silences, as
+ * above), kept so the next render of the same recording renders again only
+ * the blocks whose inputs changed (the user, 2026-12-07: "只重算變動區段").
+ * A block is taken from here only when everything it is rendered from is
+ * the same: the same place on the timeline, the same core, the map the same
+ * anchor for anchor from kMapReachSeconds (0.25 s) before it to as far
+ * after it, the same recording (a hash of every sample), the same kinds and
+ * the same settings. Rendering is deterministic (a fixed seed), so a block
+ * taken from here is, bit for bit, the block rendered again; the
+ * hand-overs to the copied recording are found again every time. One cache
+ * per stream rendered (a channel, a rate): renderWarpedSource keeps in it
+ * the blocks of its last call only.
+ */
+struct RunCache
+{
+  struct Entry
+  {
+    int first = 0, last = 0, coreStart = 0, coreEnd = 0;
+    std::vector<Anchor> anchors; // the map's points around the block
+    bool mapEmpty = false;
+    double length = 0.0;
+    std::vector<float> rendered; // [first, last), before the joins and hand-overs
+  };
+  std::mutex lock;
+  std::uint64_t source = 0;          // hash of the recording and its length
+  std::vector<double> settings;      // the settings that shape a block
+  std::vector<std::uint8_t> kinds;
+  bool hasKinds = false;
+  std::vector<Entry> entries;
+  // The last call: blocks taken from here, and rendered.
+  int reused = 0;
+  int rendered = 0;
+};
+
+/** The run caches of one recording, by stream name. */
+struct RunCaches
+{
+  RunCache &get(const std::string &name)
+  {
+    std::lock_guard<std::mutex> guard(lock);
+    auto &cache = byName[name];
+    if (cache == nullptr)
+      cache = std::make_unique<RunCache>();
+    return *cache;
+  }
+
+private:
+  std::mutex lock;
+  std::map<std::string, std::unique_ptr<RunCache>> byName;
+};
+
 struct WarpedSourceSettings
 {
   double sampleRate = 44100.0;
@@ -73,6 +136,19 @@ struct WarpedSourceSettings
   double kindFadeSeconds = 0.020;
   // How far past the end of fry its hand-over to the voice may go.
   double kindReachSeconds = 0.040;
+  // Rounds that bring the stretched voice's frames back to the stretch's own
+  // magnitude (StretchConsistency.h); 0: signalsmith as it renders.
+  int consistencyRounds = 32;
+  // Blocks of the last render to take again where nothing they are rendered
+  // from changed (RunCache); null: every block rendered.
+  RunCache *cache = nullptr;
+  // Told how much of what this call renders is done, 0 to 1, by length of
+  // the blocks rendered (the cached ones are not counted) and, within a
+  // block, its consistency rounds: 0 before the first (1 when every block
+  // is cached), then each time it has moved on by a hundredth, and 1 at the
+  // end. Called one at a time, from whichever thread rendered. Null: not
+  // told.
+  const std::function<void(double)> *progress = nullptr;
 };
 
 enum class SourceKind : std::uint8_t
