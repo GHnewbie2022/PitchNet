@@ -47,6 +47,7 @@ public:
      */
     void setStandaloneControls(bool on);
     juce::Slider& tempoControl() { return timelineTempoSlider; }
+    juce::Slider& barOneControl() { return timelineBarOneSlider; }
     juce::Slider& referenceControl() { return referenceSlider; }
     juce::Slider& brightnessControl() { return brightnessSlider; }
     juce::Button& colourSchemeControl() { return colourSchemeButton; } // tests
@@ -100,6 +101,10 @@ public:
     std::function<void(TimelineDisplayMode)> onTimelineDisplayModeChanged;
     std::function<void(int, int)> onTimelineBeatSignatureChanged;
     std::function<void(double)> onTimelineTempoChanged;
+    // The first bar's place (seconds; the standalone): typed or dragged.
+    std::function<void(double)> onTimelineBarOneChanged;
+    // Shown again after it was set elsewhere (the command).
+    void showTimelineBarOne(double seconds);
     std::function<void(TimelineGridDivision)> onTimelineGridDivisionChanged;
     std::function<void(int)> onUiScaleChanged;
     /** A colour scheme picked from the 介面 card (the window saves it and puts it in force). */
@@ -221,6 +226,9 @@ private:
     CompactSelectionButton timelineBeatButton { "4/4" };
     juce::Label timelineTempoLabel;
     SliderBox timelineTempoSlider { "Tempo" };
+    juce::Label timelineBarOneLabel;
+    FineSecondsBox timelineBarOneSlider { "Bar 1" };
+    double timelineBarOneSeconds = 0.0;
     juce::Label timelineGridLabel;
     CompactSelectionButton timelineGridButton { "1/4" };
     juce::Label brightnessLabel;

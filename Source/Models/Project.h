@@ -8,6 +8,7 @@
 #include "NoteRef.h"
 #include "DrawnCurve.h"
 #include "RecordingFingerprint.h"
+#include "../Undo/SoundHistory.h"
 #include <cstdint>
 #include <functional>
 #include <vector>
@@ -108,6 +109,11 @@ struct AudioData
     bool warpReferenceFromRecording = true;
     // The warp map changed and the composite has not been laid out again yet.
     bool warpLayoutPending = false;
+    // The composite was given back by the sound history without a render
+    // (Undo/SoundHistory.h): the next render request publishes it as if it
+    // had rendered (the plug-in hands it to the host, the standalone to its
+    // audio engine).
+    bool compositePasted = false;
     // The map the composite (waveform) is laid out for. It trails warpMap
     // while an anchor is dragged and until the next layOut, so the piano
     // roll can draw the composite where the new map will put it. Known once
@@ -324,6 +330,9 @@ struct LegacyMix
     bool hasBacking() const { return backingFile != juce::File{}; }
 };
 
+// How far the first bar may be from the recording's start, either way.
+inline constexpr double kTimelineBarOneLimitSeconds = 3600.0;
+
 struct MacroParameters
 {
     ScaleMode scaleMode = ScaleMode::Chromatic;
@@ -335,6 +344,10 @@ struct MacroParameters
     int timelineBeatNumerator = 4;
     int timelineBeatDenominator = 4;
     double timelineTempoBpm = 120.0;
+    // Where the first bar begins, in the recording's seconds (the
+    // standalone; spec editing-ui.md, "第 1 小節位置"). The grid, the ruler
+    // and the metronome count bars from here; nothing in the audio moves.
+    double timelineBarOneSeconds = 0.0;
     // The grid, the ruler's mode, the snapping and Snap (J) are not here:
     // they are the user's for every project (EditPreferences).
 };
@@ -371,6 +384,10 @@ public:
     juce::String getAudioSha256() const { return audioSha256; }
     juce::String getName() const { return name; }
     void setName(const juce::String &n) { name = n; }
+
+    // The sound of each history step (Undo/SoundHistory.h); not copied.
+    soundhistory::Ledger &getSoundLedger() { return soundLedger.get(); }
+    const soundhistory::Ledger *findSoundLedger() const { return soundLedger.find(); }
 
     // Audio data
     AudioData &getAudioData() { return audioData; }
@@ -546,6 +563,8 @@ public:
     void setTimelineBeatSignature(int numerator, int denominator);
     double getTimelineTempoBpm() const { return macroParameters->timelineTempoBpm; }
     void setTimelineTempoBpm(double bpm);
+    double getTimelineBarOneSeconds() const { return macroParameters->timelineBarOneSeconds; }
+    void setTimelineBarOneSeconds(double seconds);
     TimelineGridDivision getTimelineGridDivision() const { return EditPreferences::current().grid; }
     void setTimelineGridDivision(TimelineGridDivision division) { EditPreferences::setGrid(division); }
     bool getTimelineSnap() const { return EditPreferences::current().timelineSnap; }
@@ -610,4 +629,5 @@ private:
     recording::Fingerprint recordingFingerprint;
     std::vector<recording::Piece> linkedEditPieces;
     bool linkedRecording = false;
+    soundhistory::Slot soundLedger;
 };

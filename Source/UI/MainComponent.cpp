@@ -2,6 +2,7 @@
 #include "../Audio/AuditionShape.h"
 #include "../Audio/TailPad.h"
 #include "MainComponent.h"
+#include "../Models/BarOne.h"
 #include "PianoRoll/VisualWaveformEnvelope.h"
 #include "PianoRoll/States/SelectHandler.h"
 #include "PianoRoll/LayerStrip.h"
@@ -26,6 +27,7 @@
 #include "Main/SharedControls.h"
 #include "Main/WindowTitle.h"
 #include "../Utils/PlatformUtils.h"
+#include "../Utils/Requantize.h"
 #include "../Utils/SHA256Utils.h"
 #include "../Utils/UI/WindowSizing.h"
 #include "../Utils/UI/UiScale.h"
@@ -658,6 +660,14 @@ MainComponent::MainComponent(bool enableAudioDevice)
   {
     ownedEditorController = std::make_unique<EditorController>(true);
     editorController = ownedEditorController.get();
+    // An undo pressed while a render ran gets its sound once that render
+    // has ended (SoundHistory.h).
+    juce::Component::SafePointer<MainComponent> safeSelf(this);
+    ownedEditorController->beforeIncrementalRender = [safeSelf](Project &project)
+    {
+      if (safeSelf != nullptr)
+        safeSelf->applyDeferredSound(project);
+    };
 
   }
   if (!isPluginMode())
@@ -934,6 +944,18 @@ MainComponent::MainComponent(bool enableAudioDevice)
   if (isPluginMode())
     toolbar.setPluginMode(true);
   toolbar.setTransportEnabled(isPluginMode());
+  // The metronome: the standalone's (the plug-in leaves it to the host's).
+  if (!isPluginMode())
+  {
+    pianoRoll.setBarOneFromProject(true);
+    parameterPanel.onTimelineBarOneChanged = [this](double seconds) { setBarOneSeconds(seconds); };
+    toolbar.setMetronomeShown(true);
+    toolbar.onToggleMetronome = [this](bool on) { setMetronomeOn(on); };
+    toolbar.onMetronomeVolumeRequested = [this](juce::Rectangle<int> area)
+    {
+      showMetronomeVolume(area);
+    };
+  }
 
   // Set undo manager for piano roll
   pianoRoll.setUndoManager(undoManager);
@@ -1335,6 +1357,13 @@ MainComponent::MainComponent(bool enableAudioDevice)
   };
   pianoRoll.onHistoryActionApplied = [this](bool requiresResynthesis)
   { afterHistoryChange(requiresResynthesis); };
+  pianoRoll.onEditGestureStart = [this]()
+  {
+    // The sound the first edit starts from, if none was taken yet (a
+    // project that has not rendered since it opened).
+    if (auto *project = getProject(); project != nullptr && !project->getSoundLedger().hasReference())
+      trySettleSound();
+  };
   pianoRoll.onPitchEditFinished = [this]()
   {
     resynthesizeIncremental();
@@ -1437,11 +1466,13 @@ MainComponent::MainComponent(bool enableAudioDevice)
   {
     pianoRoll.setTimelineBeatSignature(numerator, denominator);
     notifyProjectDataChanged();
+    syncMetronome();
   };
   parameterPanel.onTimelineTempoChanged = [this](double bpm)
   {
     pianoRoll.setTimelineTempoBpm(bpm);
     notifyProjectDataChanged();
+    syncMetronome();
   };
   parameterPanel.onTimelineGridDivisionChanged =
       [this](TimelineGridDivision division)
@@ -1704,7 +1735,10 @@ void MainComponent::bindUndoManager(PitchUndoManager *manager)
 void MainComponent::useUndoManager(PitchUndoManager *manager)
 {
   if (undoManager && undoManager != manager)
+  {
     undoManager->onHistoryChanged = nullptr;
+    undoManager->onSoundStepAdded = nullptr;
+  }
 
   undoManager = manager;
   pianoRoll.setUndoManager(undoManager);
@@ -1720,7 +1754,15 @@ void MainComponent::useUndoManager(PitchUndoManager *manager)
       if (safeThis != nullptr)
         safeThis->refreshUndoButtons();
     };
+    undoManager->onSoundStepAdded = [safeThis](UndoableAction &action)
+    {
+      if (safeThis != nullptr)
+        safeThis->soundStepAdded(action);
+    };
     wireDebugJournal(undoManager);
+    // The sound the history's first step starts from.
+    if (auto *project = getProject(); project != nullptr && !project->getSoundLedger().hasReference())
+      trySettleSound();
   }
   refreshUndoButtons();
 }
@@ -1766,7 +1808,9 @@ void MainComponent::historyStep(bool back)
   LOG(juce::String("history: ") + (back ? "undo " + step.history->getUndoName()
                                         : "redo " + step.history->getRedoName()) +
       (step.leadId.isEmpty() ? " (song)" : ""));
-  afterHistoryChange(back ? step.history->undo() : step.history->redo());
+  bool requiresResynthesis = back ? step.history->undo() : step.history->redo();
+  requiresResynthesis = soundAfterStep(*step.history, !back) || requiresResynthesis;
+  afterHistoryChange(requiresResynthesis);
   refreshUndoButtons();
 }
 
@@ -1895,6 +1939,8 @@ bool MainComponent::isInferenceBusy() const
 MainComponent::~MainComponent()
 {
   playheadFrames.reset();
+  dropLeadVeil();
+  pianoRollView.removeMouseListener(&leadVeilBreaker);
   // Finish the network worker before JUCE tears down its networking state.
   stoppingUpdateCheck.store(true);
   if (updateRequest != nullptr)
@@ -2047,6 +2093,38 @@ void MainComponent::veilTheSizeChange()
   addAndMakeVisible(*sizeVeil);
   sizeVeil->setBounds(getLocalBounds());
   sizeVeil->start();
+  dropStartScreenMotion(); // (the veil holds its frame; the layout changes under it)
+}
+
+void MainComponent::veilTheLeadSwitch()
+{
+  dropLeadVeil();
+  if (pianoRollView.getWidth() <= 0 || pianoRollView.getHeight() <= 0 || !pianoRollView.isShowing())
+    return;
+  // (Test switch: none, to measure the switch without it.)
+  static const bool off = juce::SystemStats::getEnvironmentVariable("PITCHNET_NO_LEAD_VEIL", {}) == "1";
+  if (off)
+    return;
+  const double began = juce::Time::getMillisecondCounterHiRes();
+  leadVeil = std::make_unique<FadeVeil>(pianoRollView, kLeadSwitchMs, kLeadSwitchCurve);
+  LOG("leads: switch picture " + juce::String(juce::Time::getMillisecondCounterHiRes() - began, 1) + " ms");
+  leadVeil->onDone = [this] { dropLeadVeil(); };
+  pianoRollView.addAndMakeVisible(*leadVeil);
+  leadVeil->setBounds(pianoRollView.getLocalBounds());
+  leadVeil->start();
+  if (!leadVeilBreaker.broken)
+  {
+    leadVeilBreaker.broken = [this] { dropLeadVeil(); };
+    pianoRollView.addMouseListener(&leadVeilBreaker, true);
+  }
+}
+
+void MainComponent::dropLeadVeil()
+{
+  if (leadVeil == nullptr)
+    return;
+  pianoRollView.removeChildComponent(leadVeil.get());
+  leadVeil.reset();
 }
 
 void MainComponent::clearRecentFiles()
@@ -2157,6 +2235,8 @@ void MainComponent::resized()
 {
   if (sizeVeil != nullptr) // over the whole window, whatever its size in points now
     sizeVeil->setBounds(getLocalBounds());
+  dropStartScreenMotion(); // its pictures are of the old layout
+  dropLeadVeil();
   if (auto *project = getProject(); project && getWidth() > 0 && getHeight() > 0)
   {
     project->uiWidth = getWidth();
@@ -3128,8 +3208,9 @@ void MainComponent::exportFile()
                 break;
               }
 
-              success = writer->writeFromAudioSampleBuffer(
-                  exportBuffer, 0, exportBuffer.getNumSamples());
+              // Rounded to the file's own steps, with TPDF dither at 16
+              // bits (Utils/Requantize.h).
+              success = requantize::write(*writer, exportBuffer, settings.bitsPerSample);
               writer->flush();
               writer.reset();
               if (!success) {
@@ -3433,7 +3514,108 @@ void MainComponent::play()
   isPlaying = true;
   toolbar.setPlaying(true);
   pianoRoll.setPlaybackActive(true);
+  syncMetronome();
   audioEngine->play();
+}
+
+void MainComponent::setMetronomeOn(bool on)
+{
+  if (isPluginMode())
+    return;
+  metronomeOn = on;
+  toolbar.setMetronomeOn(on);
+  syncMetronome();
+  if (commandManager != nullptr)
+    commandManager->commandStatusChanged();
+}
+
+void MainComponent::syncMetronome()
+{
+  if (isPluginMode())
+    return;
+  auto *engine = editorController ? editorController->getAudioEngine() : nullptr;
+  if (engine == nullptr)
+    return;
+  engine->setMetronomeGainDb(settingsManager->getMetronomeVolumeDb());
+  if (auto *project = getProject())
+    engine->setMetronomeTiming(project->getTimelineTempoBpm(),
+                               project->getTimelineBeatNumerator(),
+                               project->getTimelineBeatDenominator(),
+                               project->getTimelineBarOneSeconds());
+  engine->setMetronomeEnabled(metronomeOn);
+}
+
+void MainComponent::setBarOneSeconds(double seconds)
+{
+  auto *project = getProject();
+  if (isPluginMode() || project == nullptr)
+    return;
+  pianoRoll.setTimelineBarOneSeconds(seconds);
+  parameterPanel.showTimelineBarOne(project->getTimelineBarOneSeconds());
+  notifyProjectDataChanged();
+  syncMetronome();
+}
+
+void MainComponent::askBarAtPlayhead()
+{
+  auto *project = getProject();
+  if (isPluginMode() || project == nullptr)
+    return;
+  double at = pianoRoll.getPlayheadTime();
+  if (isPlaying)
+    if (auto *engine = editorController ? editorController->getAudioEngine() : nullptr)
+      at = engine->getPosition();
+  const double bar = barone::barSeconds(project->getTimelineTempoBpm(),
+                                        project->getTimelineBeatNumerator(),
+                                        project->getTimelineBeatDenominator());
+  juce::Component::SafePointer<MainComponent> safeThis(this);
+  const auto set = [safeThis, at, bar](const juce::String &text) {
+    const int number = text.trim().getIntValue();
+    if (safeThis == nullptr || text.trim().isEmpty())
+      return;
+    safeThis->setBarOneSeconds(barone::barOneFor(at, number, bar));
+  };
+  // UI tests only: PITCHNET_BAR_AT_PLAYHEAD gives the answer (the window's
+  // text box cannot be typed into in the background).
+  if (const char *answer = std::getenv("PITCHNET_BAR_AT_PLAYHEAD")) {
+    set(juce::String::fromUTF8(answer));
+    return;
+  }
+  const int nearest = barone::nearestBar(at, project->getTimelineBarOneSeconds(), bar);
+  auto *window = new juce::AlertWindow(TR("dialog.bar_at_playhead_title"),
+                                       TR("dialog.bar_at_playhead_prompt"),
+                                       juce::MessageBoxIconType::NoIcon, this);
+  window->addTextEditor("bar", juce::String(std::max(1, nearest)));
+  window->addButton(TR("dialog.ok"), 1, juce::KeyPress(juce::KeyPress::returnKey));
+  window->addButton(TR("dialog.cancel"), 0, juce::KeyPress(juce::KeyPress::escapeKey));
+  window->enterModalState(true, juce::ModalCallbackFunction::create([window, set](int result) {
+                            if (result == 1)
+                              set(window->getTextEditorContents("bar"));
+                          }),
+                          true);
+}
+
+void MainComponent::showMetronomeVolume(juce::Rectangle<int> screenArea)
+{
+  juce::Component::SafePointer<MainComponent> safeThis(this);
+  auto panel = std::make_unique<MetronomeVolumePanel>(
+      settingsManager->getMetronomeVolumeDb(),
+      [safeThis](float dB)
+      {
+        if (safeThis == nullptr)
+          return;
+        safeThis->settingsManager->setMetronomeVolumeDb(dB);
+        if (auto *engine = safeThis->editorController
+                               ? safeThis->editorController->getAudioEngine()
+                               : nullptr)
+          engine->setMetronomeGainDb(dB);
+      });
+  panel->onClosed = [safeThis]
+  {
+    if (safeThis != nullptr)
+      safeThis->settingsManager->saveConfig();
+  };
+  juce::CallOutBox::launchAsynchronously(std::move(panel), screenArea, nullptr);
 }
 
 void MainComponent::pause()
@@ -4050,6 +4232,8 @@ void MainComponent::resynthesizeIncremental()
   if (isPluginMode() && onRequestBackendRender)
   {
     onRequestBackendRender(*project);
+    // The backend took its own copy, which hands the pasted sound on.
+    project->getAudioData().compositePasted = false;
     return;
   }
 
@@ -4072,6 +4256,7 @@ void MainComponent::resynthesizeIncremental()
 
         if (!success)
         {
+          safeThis->trySettleSound();
           safeThis->activatePending();
           return;
         }
@@ -4080,6 +4265,7 @@ void MainComponent::resynthesizeIncremental()
         safeThis->pianoRoll.repaint();
         if (safeThis->isPluginMode())
           safeThis->notifyProjectDataChanged();
+        safeThis->trySettleSound();
         // Another lead asked for while this rendered: now.
         safeThis->activatePending();
       },
@@ -4150,7 +4336,8 @@ void MainComponent::undo()
   if (undoManager && undoManager->canUndo())
   {
     LOG("history: undo " + undoManager->getUndoName());
-    afterHistoryChange(undoManager->undo());
+    const bool requiresResynthesis = undoManager->undo();
+    afterHistoryChange(soundAfterStep(*undoManager, false) || requiresResynthesis);
   }
 }
 
@@ -4167,7 +4354,8 @@ void MainComponent::redo()
   if (undoManager && undoManager->canRedo())
   {
     LOG("history: redo " + undoManager->getRedoName());
-    afterHistoryChange(undoManager->redo());
+    const bool requiresResynthesis = undoManager->redo();
+    afterHistoryChange(soundAfterStep(*undoManager, true) || requiresResynthesis);
   }
 }
 
@@ -4186,6 +4374,10 @@ void MainComponent::afterHistoryChange(bool requiresResynthesis)
     // Don't mark all notes as dirty - the action marked the notes it changed
     // and set any F0 dirty range. This avoids synthesizing the entire project.
     resynthesizeIncremental();
+  }
+  else
+  {
+    trySettleSound(); // a step with no render: its sound is already there
   }
 
   // Update command states (undo/redo availability changed)
@@ -4254,6 +4446,16 @@ void MainComponent::segmentIntoNotes(Project &targetProject)
 void MainComponent::showAnalysisProgress(double progress)
 {
   pianoRollView.dismissPitchCenterPopup();
+  // The wizard reading its recordings: on its own page, not in this box.
+  if (wizardDrivesProgress())
+  {
+    wizardShowProgress(progress);
+    if (analysisProgressPopup.isVisible())
+      analysisProgressPopup.setVisible(false);
+    if (analysisBackdrop.isVisible())
+      analysisBackdrop.setVisible(false);
+    return;
+  }
   analysisProgressPopup.setProgress(progress);
   if (!analysisBackdrop.isVisible())
     analysisBackdrop.setVisible(true);
@@ -4282,11 +4484,116 @@ void MainComponent::finishBackendRender(bool success)
   setToolGroupEnabled(true);
   toolbar.hideProgress();
 
-  if (!success)
-    return;
+  if (success)
+  {
+    pianoRoll.invalidateWaveformCache();
+    pianoRoll.repaint();
+  }
+  trySettleSound();
+}
 
-  pianoRoll.invalidateWaveformCache();
-  pianoRoll.repaint();
+bool MainComponent::canvasRenderIdle() const
+{
+  // Only these write the canvas's composite from another thread: the
+  // standalone's renders, and a note drag rendering as it goes. The
+  // plug-in renders a copy and merges it here on the message thread.
+  if (dragRenderInFlight || noteDragAuditionActive)
+    return false;
+  return isPluginMode() || editorController == nullptr || !editorController->isRenderBusy();
+}
+
+void MainComponent::soundStepAdded(UndoableAction &action)
+{
+  auto *project = getProject();
+  if (project == nullptr)
+    return;
+  auto &ledger = project->getSoundLedger();
+  const bool safe = !action.ownsProjectContext();
+  soundhistory::recordAdd(ledger, action, safe);
+  if (!action.requiresAudioResynthesis())
+    trySettleSound(); // a volume edit: already in the composite
+}
+
+bool MainComponent::soundAfterStep(PitchUndoManager &history, bool redo)
+{
+  auto *project = getProject();
+  auto *action = redo ? history.undoAt(0) : history.redoAt(0);
+  if (project == nullptr || action == nullptr)
+    return false;
+  auto &ledger = project->getSoundLedger();
+  const bool safe = &history == undoManager && !action->ownsProjectContext() &&
+                    !noteDragAuditionActive &&
+                    !dragRenderInFlight;
+  auto answer = soundhistory::answerFor(ledger, redo, *action, history, safe);
+  if (!answer)
+    return false;
+
+  const auto kind = redo ? soundhistory::Transition::Kind::redo
+                         : soundhistory::Transition::Kind::undo;
+  if (!canvasRenderIdle())
+  {
+    // The render running writes the composite: the sound waits for it to
+    // end (applyDeferredSound, as the next render starts). Recorded as not
+    // pasteable meanwhile, in case another step comes first.
+    ledger.open.push_back({kind, action->soundId, false});
+    ledger.deferred = std::move(*answer);
+    LOG("sound history: " + juce::String(redo ? "redo" : "undo") +
+        " waits for the render running");
+    return true;
+  }
+  if (!soundhistory::apply(*project, ledger, *answer, !answer->chain.empty()))
+  {
+    // Something changed the composite outside the history since it last
+    // settled: rendered, and that render is no step's sound.
+    ledger.open.push_back({kind, action->soundId, false});
+    LOG("sound history: " + juce::String(redo ? "redo" : "undo") +
+        " rendered (the sound did not fit)");
+    return false;
+  }
+  if (answer->rerender.empty())
+    project->getAudioData().compositePasted = true;
+  LOG("sound history: " + juce::String(redo ? "redo" : "undo") + " pasted" +
+      (answer->rerender.empty()
+           ? juce::String()
+           : ", rendering " + juce::String(static_cast<int>(answer->rerender.size())) +
+                 " step(s) under it") +
+      " (" + juce::String(static_cast<double>(soundhistory::bytesHeld(ledger, history)) /
+                              (1024.0 * 1024.0), 1) + " MB held)");
+  return true;
+}
+
+void MainComponent::applyDeferredSound(Project &project)
+{
+  if (isPluginMode() || &project != getProject())
+    return;
+  auto &ledger = project.getSoundLedger();
+  if (!ledger.deferred)
+    return;
+  const auto answer = std::move(*ledger.deferred);
+  ledger.deferred.reset();
+  if (!soundhistory::apply(project, ledger, answer, false))
+  {
+    LOG("sound history: the waiting step is rendered (the sound did not fit)");
+    return; // its undo's dirty marks stay: rendered as before
+  }
+  if (answer.rerender.empty())
+    project.getAudioData().compositePasted = true;
+  LOG("sound history: the waiting step pasted");
+}
+
+void MainComponent::trySettleSound()
+{
+  auto *project = getProject();
+  if (project == nullptr || undoManager == nullptr)
+    return;
+  auto &ledger = project->getSoundLedger();
+  const auto &audio = project->getAudioData();
+  if (ledger.deferred || project->hasDirtyNotes() || project->hasF0DirtyRange() ||
+      audio.warpLayoutPending || audio.compositePasted || !canvasRenderIdle() ||
+      pendingIncrementalResynth.load() ||
+      (isPluginMode() && onIsBackendRenderBusy && onIsBackendRenderBusy()))
+    return;
+  soundhistory::settle(*project, ledger, undoManager);
 }
 
 void MainComponent::showSettings()
@@ -5068,6 +5375,8 @@ void MainComponent::getAllCommands(juce::Array<juce::CommandID> &commands)
       CommandIDs::toggleSnap,
       CommandIDs::soloEditedTrack,
       CommandIDs::muteEditedTrack,
+      CommandIDs::toggleMetronome,
+      CommandIDs::barAtPlayhead,
 
       // View commands
       CommandIDs::showSettings,
@@ -5222,6 +5531,18 @@ void MainComponent::getCommandInfo(juce::CommandID commandID,
     result.setTicked(edited != nullptr && (solo ? edited->solo : edited->muted));
     break;
   }
+  case CommandIDs::toggleMetronome:
+    // C, as in Cubase (the user, 2026-12-04). The plug-in has none.
+    result.setInfo(TR("command.metronome"), TR("command.metronome.desp"), TR("menu.edit"), 0);
+    if (!isPluginMode())
+      result.addDefaultKeypress('c', juce::ModifierKeys::noModifiers);
+    result.setActive(!isPluginMode());
+    result.setTicked(metronomeOn);
+    break;
+  case CommandIDs::barAtPlayhead:
+    result.setInfo(TR("command.bar_at_playhead"), TR("command.bar_at_playhead.desp"), TR("menu.edit"), 0);
+    result.setActive(!isPluginMode() && project != nullptr);
+    break;
 
   // View commands
   case CommandIDs::showSettings:
@@ -5499,6 +5820,12 @@ bool MainComponent::perform(const ApplicationCommandTarget::InvocationInfo &info
   case CommandIDs::muteEditedTrack:
     toggleEditedTrack(info.commandID == CommandIDs::soloEditedTrack);
     return true;
+  case CommandIDs::toggleMetronome:
+    setMetronomeOn(!metronomeOn);
+    return true;
+  case CommandIDs::barAtPlayhead:
+    askBarAtPlayhead();
+    return true;
   case CommandIDs::selectAll:
     if (auto *project = getProject())
     {
@@ -5602,7 +5929,7 @@ bool MainComponent::perform(const ApplicationCommandTarget::InvocationInfo &info
     return true;
 
   case CommandIDs::zoomToSelection:
-    pianoRoll.zoomToNotes();
+    pianoRoll.glideToNotes();
     return true;
 
   case CommandIDs::zoomToFullLength:
@@ -5610,9 +5937,9 @@ bool MainComponent::perform(const ApplicationCommandTarget::InvocationInfo &info
     // The user, 2026-11-27: Shift+F seemed to do nothing. Said, to tell a
     // key that never came from a zoom that came to nothing.
     const double before = pianoRoll.getPixelsPerSecond();
-    pianoRoll.zoomToFullLength();
+    pianoRoll.glideToFullLength();
     LOG("command: zoom to full length, " + juce::String(before, 2) + " -> " +
-        juce::String(pianoRoll.getPixelsPerSecond(), 2) + " px/s, timeline " +
+        juce::String(pianoRoll.viewGoingToPixelsPerSecond(), 2) + " px/s, timeline " +
         juce::String(pianoRoll.getTimelineLength(), 2) + " s, view " +
         juce::String(pianoRoll.getVisibleContentWidth()) + " px");
   }

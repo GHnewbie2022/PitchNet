@@ -290,6 +290,9 @@ void SettingsManager::loadConfig()
           colourScheme = configObj->getProperty("colourScheme").toString();
         if (configObj->hasProperty("noteColouring"))
           noteColouring = juce::jlimit(0, 2, static_cast<int>(configObj->getProperty("noteColouring")));
+        if (configObj->hasProperty("metronomeVolumeDb"))
+          metronomeVolumeDb = juce::jlimit(-40.0f, 0.0f,
+              static_cast<float>(static_cast<double>(configObj->getProperty("metronomeVolumeDb"))));
         if (configObj->hasProperty("tidyTrackNames"))
           tidyTrackNames = static_cast<bool>(configObj->getProperty("tidyTrackNames"));
         if (configObj->hasProperty("trackListWidth"))
@@ -394,6 +397,7 @@ void SettingsManager::saveConfig()
   config->setProperty("noteColouring", noteColouring);
   config->setProperty("welcomeBackdrop", welcomeBackdrop);
   config->setProperty("tidyTrackNames", tidyTrackNames);
+  config->setProperty("metronomeVolumeDb", metronomeVolumeDb);
   config->setProperty("trackListWidth", trackListWidth);
   config->setProperty("editPreferences", editPreferences.toJson());
 

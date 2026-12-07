@@ -65,8 +65,15 @@ float medianOf(std::array<float, kMedian>& values)
 }
 } // namespace
 
-Chroma analyse(const juce::AudioBuffer<float>& audio, double sampleRate)
+Chroma analyse(const juce::AudioBuffer<float>& audio, double sampleRate,
+               const std::function<void(double)>& progress)
 {
+    // Three passes over the frames, a third of the way each.
+    const auto tell = [&progress](int pass, int frame, int frames)
+    {
+        if (progress && (frame % 256 == 0 || frame == frames - 1))
+            progress((pass + static_cast<double>(frame + 1) / frames) / 3.0);
+    };
     Chroma chroma;
     chroma.frameSeconds = static_cast<double>(kHop) / kRate;
     const auto samples = monoAt12k(audio, sampleRate);
@@ -98,6 +105,7 @@ Chroma analyse(const juce::AudioBuffer<float>& audio, double sampleRate)
     std::vector<double> whole(static_cast<size_t>(bins), 0.0);
     for (int frame = 0; frame < frames; ++frame)
     {
+        tell(0, frame, frames);
         magnitudes(frame);
         for (int b = 0; b < bins; ++b)
             whole[static_cast<size_t>(b)] += work[static_cast<size_t>(b)];
@@ -169,6 +177,7 @@ Chroma analyse(const juce::AudioBuffer<float>& audio, double sampleRate)
     std::vector<float> spectrum(static_cast<size_t>(frames) * kLogBins, 0.0f);
     for (int frame = 0; frame < frames; ++frame)
     {
+        tell(1, frame, frames);
         magnitudes(frame);
         float* out = spectrum.data() + static_cast<size_t>(frame) * kLogBins;
         for (int i = 0; i < kLogBins; ++i)
@@ -190,6 +199,8 @@ Chroma analyse(const juce::AudioBuffer<float>& audio, double sampleRate)
     chroma.frames.assign(static_cast<size_t>(frames), {});
     std::array<float, kMedian> values{};
     for (int frame = 0; frame < frames; ++frame)
+    {
+        tell(2, frame, frames);
         for (int note = kLowNote; note <= kHighNote; ++note)
         {
             const int bin = (note - kLowNote) * kBinsPerSemitone + 1; // the semitone's middle bin
@@ -204,6 +215,7 @@ Chroma analyse(const juce::AudioBuffer<float>& audio, double sampleRate)
             chroma.frames[static_cast<size_t>(frame)][static_cast<size_t>(note % 12)] +=
                 static_cast<float>(at(frame, bin) * mask);
         }
+    }
     return chroma;
 }
 

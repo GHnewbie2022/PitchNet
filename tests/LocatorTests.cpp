@@ -934,6 +934,122 @@ void typedOnTheToolbar()
 // 7. Zoom to full length (Shift+F) on a 4-minute song (the user,
 // 2026-11-27): the plug-in's view stops at 20 px/s; the standalone's
 // (CoordinateMapper::setMinPixelsPerSecond) has the whole of it in view.
+
+// Shift+S and Shift+F (motion.md section 3, ViewGlide): the view glides
+// there over 250 ms on the shared curve, its size in even steps of scale,
+// where it is going with its size; the end exact; the user's own hand stops
+// it where it is; Reduce Motion or no window: there at once.
+void theViewGliding(PianoRollComponent &roll)
+{
+  // The arithmetic first: a slide (same size) goes straight; a zoom's
+  // size goes by its logarithm and its start with it.
+  {
+    const ViewGlide::Span a{0.0, 10.0}, b{4.0, 10.0}, c{6.0, 1.0};
+    const auto slid = ViewGlide::between(a, b, 0.5);
+    CHECK(std::abs(slid.start - 2.0) < 1.0e-9 && std::abs(slid.size - 10.0) < 1.0e-9);
+    const auto zoomed = ViewGlide::between(a, c, 0.5);
+    CHECK(std::abs(zoomed.size - std::sqrt(10.0)) < 1.0e-9);
+    // The point that stays put: start = P - (P - a.start) * size / a.size.
+    const double fixed = (c.start * a.size - a.start * c.size) / (a.size - c.size);
+    CHECK(std::abs(zoomed.start - (fixed - (fixed - a.start) * zoomed.size / a.size)) < 1.0e-9);
+  }
+
+  Project project;
+  fill(project);
+  PitchUndoManager history;
+  show(roll, project, history);
+  for (auto &note : project.getNotes())
+    note.setSelected(false);
+  project.getNotes()[2].setSelected(true);
+  const auto startPps = roll.getPixelsPerSecond();
+  const auto startX = roll.getScrollX();
+  const auto startY = roll.getScrollY();
+  const auto startSemi = roll.getPixelsPerSemitone();
+  const auto from = roll.currentView();
+  // Where it goes: as the jump puts it.
+  roll.zoomToNotes();
+  const auto endPps = roll.getPixelsPerSecond();
+  const auto endX = roll.getScrollX();
+  const auto endY = roll.getScrollY();
+  const auto endSemi = roll.getPixelsPerSemitone();
+  const auto to = roll.currentView();
+  CHECK(std::abs(endPps - startPps) > 1.0f);
+  const auto back = [&] {
+    roll.setPixelsPerSecond(startPps);
+    roll.setScrollX(startX);
+    roll.setPixelsPerSemitone(startSemi);
+    roll.setScrollY(startY);
+  };
+  back();
+  CHECK(roll.getPixelsPerSecond() == startPps && roll.getScrollX() == startX);
+
+  // Unseen: there at once.
+  CHECK(roll.glideToNotes() && !roll.viewGliding());
+  CHECK(roll.getPixelsPerSecond() == endPps && roll.getScrollX() == endX);
+  back();
+
+  roll.setViewGlideWhenHidden(true);
+  CHECK(roll.glideToNotes() && roll.viewGliding());
+  CHECK(roll.getPixelsPerSecond() == startPps && roll.getScrollX() == startX); // from where it was
+  roll.advanceViewGlide(ViewGlide::kMs * 0.25f);
+  const double e = motion::ease(0.25f);
+  const auto now = roll.currentView();
+  const double size = from.time.size * std::pow(to.time.size / from.time.size, e);
+  CHECK(std::abs(now.time.size - size) / size < 1.0e-3);
+  const double along = (now.time.size - from.time.size) / (to.time.size - from.time.size);
+  CHECK(std::abs(now.time.start - (from.time.start + (to.time.start - from.time.start) * along)) < 1.0e-3);
+  const double rows = from.rows.size * std::pow(to.rows.size / from.rows.size, e);
+  CHECK(std::abs(now.rows.size - rows) / rows < 1.0e-3);
+  roll.advanceViewGlide(ViewGlide::kMs * 0.75f - 1.0f);
+  CHECK(roll.viewGliding() && roll.getPixelsPerSecond() != endPps);
+  roll.advanceViewGlide(1.0f);
+  CHECK(!roll.viewGliding());
+  CHECK(roll.getPixelsPerSecond() == endPps && roll.getScrollX() == endX && roll.getScrollY() == endY &&
+        roll.getPixelsPerSemitone() == endSemi); // the end exactly
+  back();
+
+  // The user's hand (a click, the wheel, a key's zoom): it stays where it is.
+  roll.glideToNotes();
+  roll.advanceViewGlide(40.0f);
+  const auto heldPps = roll.getPixelsPerSecond();
+  const auto heldX = roll.getScrollX();
+  roll.mouseDown(mouse(roll, {600.0f, 395.0f}, juce::ModifierKeys::rightButtonModifier));
+  roll.mouseUp(mouse(roll, {600.0f, 395.0f}, juce::ModifierKeys::rightButtonModifier));
+  CHECK(!roll.viewGliding());
+  roll.advanceViewGlide(300.0f);
+  CHECK(roll.getPixelsPerSecond() == heldPps && roll.getScrollX() == heldX);
+  std::printf("  selected after the click: %d\n", (int) project.getNotes()[2].isSelected());
+  for (auto &note : project.getNotes())
+    note.setSelected(false);
+  project.getNotes()[2].setSelected(true); // (the click is the canvas's own: it may select)
+  back();
+  roll.glideToNotes();
+  roll.advanceViewGlide(40.0f);
+  roll.zoomVerticallyBy(1.25f);
+  CHECK(!roll.viewGliding());
+  back();
+
+  // Shift+F: the whole length, horizontally only.
+  roll.glideToFullLength();
+  CHECK(roll.viewGliding());
+  roll.advanceViewGlide(ViewGlide::kMs);
+  CHECK(!roll.viewGliding() && roll.getScrollY() == startY && roll.getPixelsPerSemitone() == startSemi);
+  CHECK(roll.getPixelsPerSecond() < startPps);
+  back();
+
+  // Reduce Motion: there at once (and no window: no fade to show).
+  motion::stillWanted() = [] { return true; };
+  roll.glideToNotes();
+  CHECK(!roll.viewGliding() && roll.getPixelsPerSecond() == endPps && roll.getScrollX() == endX);
+  CHECK(roll.zoomFade() == nullptr);
+  motion::stillWanted() = [] { return false; };
+  roll.setViewGlideWhenHidden(false);
+  for (auto &note : project.getNotes())
+    note.setSelected(false);
+  roll.setProject(nullptr);
+  std::printf("  the view gliding: ok\n");
+}
+
 void zoomToTheWholeSong(PianoRollComponent &roll)
 {
   Project project;
@@ -982,6 +1098,7 @@ int main()
     theRulerFollowsTheGrid(roll);
     notShown(roll);
     theAccompanimentLane(roll);
+    theViewGliding(roll);
     zoomToTheWholeSong(roll);
   }
   {

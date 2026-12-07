@@ -4,6 +4,8 @@
 #include "../Source/UI/Components/UiScaleChoice.h"
 #include "../Source/UI/Components/Motion.h"
 #include "../Source/UI/Components/FadeVeil.h"
+#include "../Source/UI/Components/CardMorph.h"
+#include "../Source/UI/Components/CardDrop.h"
 #include "../Source/UI/Main/SettingsManager.h"
 #include "../Source/UI/Main/PluginUiScale.h"
 #include "../Source/UI/ParameterPanel.h"
@@ -388,6 +390,9 @@ void theFieldsAndTheWheel()
     // As the plug-in has them.
     for (auto* field : {&panel.tempoControl(), &panel.referenceControl(), &brightness})
         CHECK(wheelOver(*field));
+    // The first bar's place takes no wheel anywhere (the user, 2026-12-06: a
+    // step of it is a share of a range of hours - bar 1 flew off).
+    CHECK(!wheelOver(panel.barOneControl()));
     brightness.setValue(150.0, juce::dontSendNotification);
     press(brightness, juce::ModifierKeys::altModifier);
     CHECK(brightness.getValue() == 100.0);
@@ -403,8 +408,10 @@ void theFieldsAndTheWheel()
     brightness.setValue(150.0, juce::dontSendNotification);
     press(brightness, 0);
     CHECK(brightness.getValue() != 100.0);
+    CHECK(!wheelOver(panel.barOneControl()));
     panel.setStandaloneControls(false);
     CHECK(wheelOver(panel.tempoControl()));
+    CHECK(!wheelOver(panel.barOneControl()));
 }
 
 void theSetting()
@@ -602,6 +609,7 @@ void theToolbarFoldsWhenNarrow()
         toolbar.setLocatorsShown(true);
         toolbar.setNoteColourShown(true);
         toolbar.setLeftPanelAvailable(true);
+        toolbar.setMetronomeShown(true); // the standalone's
         Project project;
         toolbar.setProject(&project);
         toolbar.setKeyStretch(1, 1, ScaleMode::PhrygianDominant); // "C# Phrygian Dominant"
@@ -634,7 +642,8 @@ void theToolbarFoldsWhenNarrow()
             CHECK(toolbar.areButtonsFolded());
         }
         int quantized = 0, undone = 0, redone = 0;
-        std::vector<bool> auditions;
+        std::vector<bool> auditions, metronome;
+        toolbar.onToggleMetronome = [&metronome](bool on) { metronome.push_back(on); };
         toolbar.onCorrectPitchCenter = [&quantized] { ++quantized; };
         toolbar.onToggleAudition = [&auditions](bool on) { auditions.push_back(on); };
         toolbar.onUndo = [&undone] { ++undone; };
@@ -645,6 +654,15 @@ void theToolbarFoldsWhenNarrow()
         for (juce::PopupMenu::MenuItemIterator it(menu); it.next();)
             if (!it.getItem().isSeparator)
                 items.push_back(&it.getItem());
+        // (The metronome's first, when it is folded too: the last stage.)
+        CHECK(toolbar.isMetronomeFolded() == toolbar.areButtonsFolded());
+        if (toolbar.isMetronomeFolded())
+        {
+            CHECK(items.size() == 5 && !items[0]->isTicked);
+            items[0]->action();
+            CHECK(metronome == std::vector<bool>{true} && toolbar.isMetronomeOn());
+            items.erase(items.begin());
+        }
         CHECK(items.size() == 4);
         CHECK(items[0]->isEnabled && !items[1]->isTicked && items[2]->isEnabled && !items[3]->isEnabled);
         items[0]->action();
@@ -697,6 +715,214 @@ void theVeilOverTheChange()
         under.removeChildComponent(&veil);
     }
     motion::stillWanted() = [] { return false; };
+    // Another lead put on the canvas (the user, 2026-12-07, trying: 200 ms on
+    // the shared curve, 400 ms evenly, 300 ms between, now 150 ms linear):
+    // each curve a quarter of the way through.
+    {
+        const auto left = [&](FadeVeil::Curve curve, float ms, double at) {
+            FadeVeil veil(under, ms, curve);
+            veil.advance(at);
+            return veil.opacity();
+        };
+        using C = FadeVeil::Curve;
+        const float shared = left(C::shared, 300.0f, 75.0), even = left(C::even, 300.0f, 75.0);
+        const float between = left(C::between, 300.0f, 75.0), linear = left(C::linear, 150.0f, 37.5);
+        std::printf("  a quarter of the way: shared %.3f, even %.3f, between %.3f, linear %.3f left\n", shared,
+                    even, between, linear);
+        CHECK(std::abs(shared - (1.0f - motion::ease(0.25f))) < 1e-4f); // most gone already
+        CHECK(std::abs(even - 0.84375f) < 1e-4f);                       // 1 - smoothstep(0.25)
+        CHECK(std::abs(between - (shared + even) * 0.5f) < 1e-4f);
+        CHECK(std::abs(linear - 0.75f) < 1e-4f);
+        CHECK(std::abs(left(C::linear, 150.0f, 112.5) - 0.25f) < 1e-4f);
+        FadeVeil veil(under, 150.0f, C::linear);
+        veil.advance(149.0);
+        CHECK(!veil.done() && veil.opacity() > 0.0f);
+        veil.advance(1.0);
+        CHECK(veil.done() && veil.opacity() == 0.0f);
+    }
+    motion::stillWanted() = [] { return false; };
+}
+
+// 2026-12-06: the welcome screen's "guided" card opens into the wizard and,
+// cancelled, closes into it (CardMorph.h; motion.md section 3). The ends are
+// the screens as they are; what was on the card it leaves is gone by 30 %
+// of the time, what is on the card it goes to comes after 50 %; turned
+// round half way it goes back from where it is; it takes no clicks.
+void theCardOpening()
+{
+    const auto plain = [](juce::Colour c) {
+        juce::Image image(juce::Image::ARGB, 100, 100, true);
+        juce::Graphics(image).fillAll(c);
+        return image;
+    };
+    const auto frame = [](CardMorph& morph) {
+        juce::Image image(juce::Image::ARGB, 100, 100, true);
+        juce::Graphics g(image);
+        morph.paintEntireComponent(g, false);
+        return image;
+    };
+    const auto same = [](const juce::Image& x, const juce::Image& y) {
+        for (int py = 0; py < 100; ++py)
+            for (int px = 0; px < 100; ++px)
+                if (x.getPixelAt(px, py) != y.getPixelAt(px, py))
+                    return false;
+        return true;
+    };
+    CardMorph::Ends ends;
+    ends.clean = plain(juce::Colours::black);
+    ends.small = plain(juce::Colours::red);
+    ends.large = plain(juce::Colours::blue);
+    ends.smallCard = {10.0f, 10.0f, 20.0f, 20.0f};
+    ends.largeCard = {20.0f, 20.0f, 60.0f, 60.0f};
+    ends.surface = juce::Colours::grey;
+    ends.shadow = juce::Colours::black.withAlpha(0.5f);
+    juce::Component owner;
+    owner.setSize(100, 100);
+    CardMorph morph(ends, 0.0f);
+    owner.addAndMakeVisible(morph);
+    morph.setBounds(owner.getLocalBounds());
+    bool self = true, children = true;
+    morph.getInterceptsMouseClicks(self, children);
+    CHECK(!self && !children);
+    int done = 0;
+    morph.onDone = [&done] { ++done; };
+
+    const float ms = CardMorph::kOpenMs;
+    morph.runTo(1.0f, ms);
+    CHECK(same(frame(morph), ends.small)); // the first frame: the screen as it was
+    morph.advance(ms * 0.3f + 0.5f);
+    CHECK(morph.smallShown() == 0.0f && morph.largeShown() == 0.0f);
+    CHECK(morph.position() > 0.3f && morph.position() < 1.0f);
+    morph.advance(ms * 0.19f);
+    CHECK(morph.largeShown() == 0.0f); // nothing of the wizard before half way
+    morph.advance(ms * 0.1f);
+    CHECK(morph.largeShown() > 0.0f && morph.largeShown() < 1.0f);
+    morph.advance(ms);
+    CHECK(morph.done() && morph.position() == 1.0f && morph.largeShown() == 1.0f);
+    CHECK(same(frame(morph), ends.large)); // the last: the wizard as it is
+    CHECK(morph.cardNow() == ends.largeCard);
+    juce::MessageManager::getInstance()->runDispatchLoopUntil(20);
+    CHECK(done == 1);
+
+    // Closing, turned round at 40 %: back from where it is, never a jump.
+    morph.runTo(0.0f, ms);
+    morph.advance(ms * 0.4f);
+    const float turnedAt = morph.position();
+    const float smallAt = morph.smallShown(), largeAt = morph.largeShown();
+    CHECK(turnedAt > 0.0f && turnedAt < 1.0f && largeAt == 0.0f);
+    morph.runTo(1.0f, ms);
+    morph.advance(0.0f);
+    CHECK(std::abs(morph.position() - turnedAt) < 1e-6f && morph.smallShown() == smallAt);
+    morph.advance(16.0f);
+    CHECK(morph.position() > turnedAt);
+    // Done, and turned round again before the end is told: not told.
+    morph.advance(ms);
+    CHECK(morph.done());
+    morph.runTo(0.0f, ms);
+    juce::MessageManager::getInstance()->runDispatchLoopUntil(20);
+    CHECK(done == 1 && !morph.done());
+    for (int i = 0; i < 60; ++i)
+        morph.advance(16.0f);
+    CHECK(morph.done() && morph.position() == 0.0f && morph.smallShown() == 1.0f && morph.largeShown() == 0.0f);
+    CHECK(same(frame(morph), ends.small));
+    CHECK(morph.cardNow() == ends.smallCard);
+    juce::MessageManager::getInstance()->runDispatchLoopUntil(20);
+    CHECK(done == 2);
+    owner.removeChildComponent(&morph);
+    std::printf("  card opening: ok\n");
+}
+
+// 2026-12-07: "free mode" - the welcome screen's card goes down and out,
+// the dim lifting off the editor (CardDrop.h; motion.md section 3). The
+// first frame is the screen as it was; the card is gone by 35 % of the
+// time, the dim at the end; it takes no clicks. Reduce Motion: no fall,
+// 150 ms.
+void theCardGoingDown()
+{
+    juce::Image screen(juce::Image::ARGB, 100, 100, true);
+    juce::Graphics(screen).fillAll(juce::Colours::red);
+    juce::Component owner;
+    owner.setSize(100, 100);
+    for (const bool still : {false, true})
+    {
+        CardDrop::Picture what;
+        what.screen = screen;
+        what.card = {20.0f, 20.0f, 60.0f, 40.0f};
+        what.fall = 40.0f;
+        what.dim = juce::Colours::black.withAlpha(0.5f);
+        what.shadow = juce::Colours::black.withAlpha(0.5f);
+        const float ms = still ? CardDrop::kStillMs : CardDrop::kMs;
+        CardDrop drop(what, ms, still);
+        owner.addAndMakeVisible(drop);
+        drop.setBounds(owner.getLocalBounds());
+        bool self = true, children = true;
+        drop.getInterceptsMouseClicks(self, children);
+        CHECK(!self && !children);
+        int done = 0;
+        drop.onDone = [&done] { ++done; };
+        juce::Image first(juce::Image::ARGB, 100, 100, true);
+        {
+            juce::Graphics g(first);
+            drop.paintEntireComponent(g, false);
+        }
+        CHECK(first.getPixelAt(50, 50) == screen.getPixelAt(50, 50) && first.getPixelAt(5, 5) == screen.getPixelAt(5, 5));
+        CHECK(drop.cardShown() == 1.0f && drop.dimShown() == 1.0f && drop.fallen() == 0.0f);
+        drop.advance(ms * 0.2f);
+        if (still)
+            CHECK(drop.fallen() == 0.0f && drop.cardShown() > 0.0f);
+        else
+            CHECK(drop.fallen() > 0.0f && drop.fallen() < what.fall && drop.cardShown() > 0.0f && drop.cardShown() < 1.0f);
+        drop.advance(ms * (0.35f - 0.2f) + 0.5f); // gone by 35 % (motion.md section 2 item 2)
+        if (!still)
+            CHECK(drop.cardShown() == 0.0f);
+        CHECK(drop.dimShown() > 0.0f && !drop.done());
+        drop.advance(ms);
+        CHECK(drop.done() && drop.dimShown() == 0.0f && drop.cardShown() == 0.0f);
+        CHECK(drop.fallen() == (still ? 0.0f : what.fall));
+        juce::MessageManager::getInstance()->runDispatchLoopUntil(20);
+        CHECK(done == 1);
+        drop.advance(16.0f);
+        juce::MessageManager::getInstance()->runDispatchLoopUntil(20);
+        CHECK(done == 1);
+        owner.removeChildComponent(&drop);
+    }
+    std::printf("  card going down: ok\n");
+}
+
+// 2026-12-07: the wizard's pages turn (CardMorph with a slide; motion.md
+// section 3): the page left moves away as it fades (gone, and 64 points
+// over, by 30 %), the next one comes from the right - the one before from
+// the left - from half way, in place at the end.
+void theWizardPageTurning()
+{
+    for (const float slide : {64.0f, -64.0f})
+    {
+        CardMorph::Ends ends;
+        juce::Image picture(juce::Image::ARGB, 100, 100, true);
+        ends.clean = ends.small = ends.large = picture;
+        ends.smallCard = {10.0f, 10.0f, 80.0f, 60.0f};
+        ends.largeCard = {10.0f, 5.0f, 80.0f, 80.0f};
+        ends.smallShadow = true;
+        ends.slide = slide;
+        CardMorph turn(ends, 0.0f);
+        const float ms = CardMorph::kPageMs;
+        turn.runTo(1.0f, ms);
+        turn.advance(0.0f);
+        CHECK(turn.smallOffset() == 0.0f && turn.largeOffset() == slide);
+        turn.advance(ms * 0.15f);
+        CHECK(turn.smallOffset() * slide < 0.0f && std::abs(turn.smallOffset()) < std::abs(slide));
+        turn.advance(ms * 0.15f + 0.5f);
+        CHECK(turn.smallOffset() == -slide && turn.smallShown() == 0.0f); // gone, moved away
+        turn.advance(ms * 0.19f);
+        CHECK(turn.largeOffset() == slide && turn.largeShown() == 0.0f); // not yet
+        turn.advance(ms * 0.2f);
+        CHECK(turn.largeOffset() * slide > 0.0f && std::abs(turn.largeOffset()) < std::abs(slide));
+        CHECK(turn.largeShown() > 0.0f);
+        turn.advance(ms);
+        CHECK(turn.done() && turn.largeOffset() == 0.0f && turn.largeShown() == 1.0f);
+        CHECK(turn.cardNow() == ends.largeCard);
+    }
+    std::printf("  wizard page turning: ok\n");
 }
 
 int main()
@@ -710,6 +936,9 @@ int main()
     whatAScreenHolds();
     thePicker();
     theVeilOverTheChange();
+    theCardOpening();
+    theCardGoingDown();
+    theWizardPageTurning();
     inThePanel();
     thePluginsOwnSize();
     theFieldsAndTheWheel();

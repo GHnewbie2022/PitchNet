@@ -185,6 +185,35 @@ void theChoiceIsSaved()
     CHECK(reopened.getNotes()[2].getSynthEngine() == Note::SynthEngine::Auto);
   }
 }
+// Notes back to back take the recording's highs all the way across the
+// join; the fade is only where the recording's highs end. Ranges out of
+// order and overlapping are the same.
+void joinsNotesBackToBack()
+{
+  constexpr int hop = 512, ramp = 440; // even: full weight from ramp / 2 inside
+  // Frames 10-20 and 20-30 touch; 40-50 stands alone; 45-48 lies inside it.
+  const auto w = highband::share({{20, 30}, {10, 20}, {45, 48}, {40, 50}}, 5, 60 * hop, hop, ramp);
+  const auto at = [&](int frame, int offset) { return w[static_cast<size_t>((frame - 5) * hop + offset)]; };
+  std::printf("  join %.3f, start %.3f, end %.3f, between %.3f, alone %.3f..%.3f\n", at(20, 0),
+              at(10, 0), at(30, 0), at(35, 0), at(40, 0), at(50, 0));
+  float lowest = 1.0f;
+  for (int i = (10 - 5) * hop + ramp / 2; i < (30 - 5) * hop - ramp / 2; ++i)
+    lowest = std::min(lowest, w[static_cast<size_t>(i)]);
+  CHECK(lowest == 1.0f);
+  CHECK(std::abs(at(10, 0) - 0.5f) < 0.01f && std::abs(at(30, 0) - 0.5f) < 0.01f);
+  CHECK(at(10, -ramp / 2 - 1) == 0.0f && at(30, ramp / 2 + 1) == 0.0f);
+  CHECK(at(35, 0) == 0.0f);
+  CHECK(std::abs(at(40, 0) - 0.5f) < 0.01f && std::abs(at(50, 0) - 0.5f) < 0.01f);
+  CHECK(at(45, 0) == 1.0f && at(48, 0) == 1.0f);
+  // outside(): the complement, 1 away from the ranges and 0 inside them.
+  const auto out = highband::outside({{20, 30}, {10, 20}}, 5, 60 * hop, hop, ramp);
+  CHECK(out[0] == 1.0f && out[static_cast<size_t>((20 - 5) * hop)] == 0.0f);
+  CHECK(std::abs(out[static_cast<size_t>((30 - 5) * hop)] - 0.5f) < 0.01f);
+  CHECK(out[static_cast<size_t>((35 - 5) * hop)] == 1.0f);
+  // Frames before the span (startFrame 5) are cut off, not shifted.
+  const auto early = highband::share({{0, 8}}, 5, 20 * hop, hop, ramp);
+  CHECK(early[0] == 1.0f && std::abs(early[3 * hop] - 0.5f) < 0.01f);
+}
 } // namespace
 
 int main()
@@ -193,6 +222,7 @@ int main()
   takesTheRecordingAboveTheCrossover();
   pressesHarmonicsDownToTheNoise();
   theChoiceIsSaved();
+  joinsNotesBackToBack();
   std::printf("HighBandRestoreTests passed\n");
   return 0;
 }

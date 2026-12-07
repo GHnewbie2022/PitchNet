@@ -31,6 +31,8 @@ namespace CommandIDs
         toggleSnap          = 0x2014, // Snap on or off: the loop range and warp anchors to the grid (J)
         soloEditedTrack     = 0x2015, // the standalone: the track being edited, soloed or not (S)
         muteEditedTrack     = 0x2016, // the standalone: the track being edited, muted or not (M)
+        toggleMetronome     = 0x2017, // the standalone: the click while playing, on or off (C)
+        barAtPlayhead       = 0x2018, // the standalone: bar N starts at the playhead (the grid moves)
         
         // View Menu Commands (0x2020-0x202F)
         showDeltaPitch      = 0x2020,

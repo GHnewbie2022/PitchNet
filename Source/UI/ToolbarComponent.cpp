@@ -8,6 +8,7 @@
 #include "Components/WarpToolIcon.h"
 #include "Components/SnapIcon.h"
 #include "Components/MoreIcon.h"
+#include "Components/MetronomeControl.h"
 #include "Components/PitchPopupMenu.h"
 
 namespace
@@ -34,6 +35,7 @@ ToolbarComponent::ToolbarComponent()
     playButton.setImage(loadImage(BinaryData::play_png, BinaryData::play_pngSize));
     stopButton.setImage(loadImage(BinaryData::stop_png, BinaryData::stop_pngSize));
     loopButton.setImage(loadImage(BinaryData::cycle_png, BinaryData::cycle_pngSize));
+    metronomeButton.setImage(metronomeIcon::makeToolbarSprite());
     quantizeButton.setImage(loadImage(BinaryData::quantize_png, BinaryData::quantize_pngSize));
     auditionButton.setImage(loadImage(BinaryData::audition_png, BinaryData::audition_pngSize));
     undoButton.setImage(loadImage(BinaryData::undo_png, BinaryData::undo_pngSize));
@@ -57,6 +59,12 @@ ToolbarComponent::ToolbarComponent()
     addAndMakeVisible(playButton);
     addAndMakeVisible(stopButton);
     addAndMakeVisible(loopButton);
+    addChildComponent(metronomeButton); // the standalone's (setMetronomeShown)
+    metronomeButton.onVolumeRequested = [this]
+    {
+        if (onMetronomeVolumeRequested)
+            onMetronomeVolumeRequested(metronomeButton.getScreenBounds());
+    };
     addAndMakeVisible(selectModeButton);
     addAndMakeVisible(splitModeButton);
     addAndMakeVisible(pitchShaperModeButton);
@@ -83,6 +91,7 @@ ToolbarComponent::ToolbarComponent()
     playButton.addListener(this);
     stopButton.addListener(this);
     loopButton.addListener(this);
+    metronomeButton.addListener(this);
     selectModeButton.addListener(this);
     splitModeButton.addListener(this);
     pitchShaperModeButton.addListener(this);
@@ -306,10 +315,13 @@ int ToolbarComponent::logoWidth() const
 
 // Where the left side ends: the logo, the left panel's button, the
 // transport (as resized() lays them out).
-int ToolbarComponent::leftSideRight() const
+int ToolbarComponent::leftSideRight() const { return leftSideRight(metronomeFolded); }
+
+int ToolbarComponent::leftSideRight(bool withoutMetronome) const
 {
     constexpr int transportSlotSize = 30, transportPad = 9, transportSlotStride = 28;
-    const int numTransport = recordButton.isVisible() ? 5 : 4;
+    const int numTransport = 4 + (recordButton.isVisible() ? 1 : 0) +
+                             (metronomeShown && !withoutMetronome ? 1 : 0);
     const int transportW = transportSlotSize + (numTransport - 1) * transportSlotStride + transportPad * 2 + 6;
     const int leftGroupW = leftPanelAvailable ? (transportSlotSize + transportPad * 2 + 6 - 15) + 6 : 0;
     return 17 + logoWidth() + 19 + leftGroupW + transportW;
@@ -321,8 +333,9 @@ int ToolbarComponent::minimumWidth() const
     // between the sides. What is right of the tools keeps its distance from
     // the toolbar's right edge whatever the width.
     constexpr int toolsWidth = kEditToolGroupWidth;
+    // (The metronome's button is in the "more" menu then.)
     const int markLeftEnd = 17 + (logoImage.isValid() ? (kLogoMarkPixels + 1) / 2 : 0)
-                            + (leftSideRight() - 17 - logoWidth());
+                            + (leftSideRight(true) - 17 - logoWidth());
     // The last stage: no note colour, the key narrowed, the buttons folded.
     const int keyFromRight = getWidth() - layOutRightSide(true, true).key.getX();
     return markLeftEnd + kToolsGap + toolsWidth + kToolsGap + keyFromRight;
@@ -380,6 +393,22 @@ juce::PopupMenu ToolbarComponent::moreMenu()
     // button does.
     juce::PopupMenu menu;
     menu.setLookAndFeel(&pitchPopupMenu::getLookAndFeel());
+    // The metronome's, folded with them (the user, 2026-12-05: the window's
+    // minimum stays 640).
+    if (metronomeShown && metronomeFolded)
+    {
+        juce::PopupMenu::Item metronome(TR("command.metronome"));
+        metronome.setTicked(metronomeButton.getToggleState());
+        metronome.setAction([this]
+        {
+            const bool on = !metronomeButton.getToggleState();
+            metronomeButton.setToggleState(on, juce::dontSendNotification);
+            if (onToggleMetronome)
+                onToggleMetronome(on);
+        });
+        menu.addItem(metronome);
+        menu.addSeparator();
+    }
     juce::PopupMenu::Item quantize(TR("tooltip.quantize_macro"));
     quantize.setEnabled(quantizeButton.isEnabled());
     quantize.setAction([this] { if (onCorrectPitchCenter) onCorrectPitchCenter(); });
@@ -522,6 +551,7 @@ void ToolbarComponent::resized()
     for (int stage = 0; stage < 5; ++stage)
     {
         applyRightSide(stage >= 4, stage >= 3);
+        metronomeFolded = stage >= 4;
         placeNoteColour(stage >= 1, stage >= 3);
         compactLogo = stage >= 2;
         const int leftEnd = leftSideRight() + kToolsGap;
@@ -583,7 +613,8 @@ void ToolbarComponent::resized()
     const int transportSlotSize = 30;
     const int transportPad = 9;
     const int transportSlotStride = 28;
-    const int numTransport = recordButton.isVisible() ? 5 : 4;
+    const bool metronomeOnBar = metronomeShown && !metronomeFolded;
+    const int numTransport = 4 + (recordButton.isVisible() ? 1 : 0) + (metronomeOnBar ? 1 : 0);
     const int capsuleW = transportSlotSize
                          + (numTransport - 1) * transportSlotStride
                          + transportPad * 2 + 6;
@@ -636,6 +667,12 @@ void ToolbarComponent::resized()
     slotX += transportSlotStride;
     setButtonInSlot(loopButton, slotX);
     slotX += transportSlotStride;
+    metronomeButton.setVisible(metronomeOnBar);
+    if (metronomeOnBar)
+    {
+        setButtonInSlot(metronomeButton, slotX);
+        slotX += transportSlotStride;
+    }
     setButtonInSlot(followButton, slotX);
     followButton.setBounds(followButton.getBounds().translated(5, 0));
 
@@ -727,6 +764,7 @@ void ToolbarComponent::refreshLocalisedText()
     playButton.setTooltip(TR("toolbar.play"));
     stopButton.setTooltip(TR("toolbar.stop"));
     loopButton.setTooltip(TR("toolbar.loop"));
+    metronomeButton.setTooltip(TR("tooltip.metronome"));
     parametersButton.setTooltip(TR("panel.parameters"));
     leftPanelButton.setTooltip(TR("panel.tracks"));
     refreshTrackViewTooltip();
@@ -771,6 +809,11 @@ void ToolbarComponent::buttonClicked(juce::Button *button)
             onLoopButtonState(loopEnabled);
         if (onToggleLoop)
             onToggleLoop(loopEnabled);
+    }
+    else if (button == &metronomeButton)
+    {
+        if (onToggleMetronome)
+            onToggleMetronome(metronomeButton.getToggleState());
     }
     else if (button == &selectModeButton)
     {
@@ -1201,3 +1244,19 @@ void ToolbarComponent::setSourceFile(const juce::File& file)
     sourceLabel.setTooltip(file.getFullPathName());
     resized();
 }
+
+void ToolbarComponent::setMetronomeShown(bool shown)
+{
+    if (metronomeShown == shown)
+        return;
+    metronomeShown = shown;
+    resized();
+    repaint();
+}
+
+void ToolbarComponent::setMetronomeOn(bool on)
+{
+    metronomeButton.setToggleState(on, juce::dontSendNotification);
+}
+
+bool ToolbarComponent::isMetronomeOn() const { return metronomeButton.getToggleState(); }

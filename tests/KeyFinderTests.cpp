@@ -115,6 +115,22 @@ void theAccompanimentsScaleIsRead()
                 100.0 * chroma.tuneSemitones, 100.0 * shares[0], 100.0 * shares[5], 100.0 * shares[7]);
 }
 
+// 2026-12-07: how far it is, told as it goes (the wizard's bar): never
+// back, to the end, and the result the same as without it.
+void itTellsHowFarItIs()
+{
+    std::vector<double> told;
+    const auto audio = progression(48, 2);
+    const auto chroma = keyfinder::analyse(audio, kRate, [&told](double f) { told.push_back(f); });
+    CHECK(told.size() >= 3);
+    for (size_t i = 1; i < told.size(); ++i)
+        CHECK(told[i] >= told[i - 1]);
+    CHECK(told.front() > 0.0 && std::abs(told.back() - 1.0) < 1e-9);
+    const auto plain = keyfinder::analyse(audio, kRate);
+    CHECK(plain.frames == chroma.frames);
+    std::printf("progress: told %zu times, up to %.2f\n", told.size(), told.back());
+}
+
 void aRecordingTunedOffIsReadOnItsOwnGrid()
 {
     const auto chroma = keyfinder::analyse(progression(48, 2, 0.34), kRate);
@@ -368,6 +384,7 @@ int main()
 {
     juce::ScopedJuceInitialiser_GUI juce;
     theAccompanimentsScaleIsRead();
+    itTellsHowFarItIs();
     aRecordingTunedOffIsReadOnItsOwnGrid();
     drumsDoNotChangeTheScale();
     theSingersOffsetIsTakenOut();

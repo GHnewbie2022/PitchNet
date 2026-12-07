@@ -48,7 +48,7 @@ void MainComponent::showWelcome() {
   if (welcomeOverlay == nullptr) {
     welcomeOverlay = std::make_unique<WelcomeOverlay>();
     addChildComponent(*welcomeOverlay);
-    welcomeOverlay->onFreeMode = [this] { hideWelcome(); };
+    welcomeOverlay->onFreeMode = [this] { leaveWelcomeFree(); };
     welcomeOverlay->onWizard = [this] { showWizard(true); };
     welcomeOverlay->onOpenFile = [this] { openFile(); }; // the screen goes when a file is chosen
     welcomeOverlay->onOpenRecent = [this](const juce::File &file) { openRecentFile(file); };
@@ -62,6 +62,8 @@ void MainComponent::showWelcome() {
       settingsManager->saveConfig();
     };
   }
+  if (startScreenDrop != nullptr) // (back before the last one had gone)
+    dropStartScreenMotion();
   if (settingsManager != nullptr)
     welcomeOverlay->setBackdrop(settingsManager->getWelcomeBackdrop());
   welcomeOverlay->setRecentFiles(recentFiles, settingsManager ? settingsManager->getRecentOpened()
@@ -107,6 +109,7 @@ void MainComponent::hideWelcome() {
 }
 
 void MainComponent::dismissStartScreens() {
+  dropStartScreenMotion();
   hideWelcome();
   if (wizardIsShowing() || afterAudioLoaded != nullptr)
     closeWizard(false);
@@ -118,12 +121,26 @@ void MainComponent::dismissStartScreens() {
 void MainComponent::showWizard(bool fromWelcome) {
   if (isPluginMode() || isLoadingAudio.load() || wizardIsShowing())
     return;
+  // From the welcome screen's card: the card opens into the wizard
+  // (motion.md section 3). Reduce Motion: the screens cross-fade instead.
+  const bool fromCard = fromWelcome && welcomeOverlay != nullptr && welcomeOverlay->isVisible() &&
+                        getWidth() > 0 && getHeight() > 0;
+  const bool still = motion::stillWanted()();
+  juce::Image smallPicture, cleanPicture;
+  if (fromCard && still)
+    veilTheSizeChange();
+  else if (fromCard && wizardMorph == nullptr)
+    smallPicture = startScreenPicture(false);
   hideWelcome();
+  if (smallPicture.isValid())
+    cleanPicture = startScreenPicture(true);
   const auto *project = getProject();
   const bool existing = project != nullptr && hasAnalyzedProject();
   wizardModel = existing ? wizard::Model::forSession(session) : wizard::Model::fresh();
   wizardModel.tidyTrackNames = settingsManager == nullptr || settingsManager->getTidyTrackNames();
   wizardFromWelcome = fromWelcome;
+  wizardVoiceSteps = 0;
+  wizardStepAt = 0;
 
   if (wizardOverlay == nullptr) {
     wizardOverlay = std::make_unique<WizardOverlay>(wizardModel);
@@ -222,24 +239,190 @@ void MainComponent::showWizard(bool fromWelcome) {
   const auto *linked = session.instrumental();
   if (wizardModel.nothingToAsk() && linked != nullptr && linked->file == wizardModel.backing &&
       sessionMixer.status(linked->id) == SessionMixer::Status::ready) {
+    dropStartScreenMotion();
     wizardAnalyse();
     return;
   }
   showWizardPage(wizard::Page::files);
+  if (fromCard && !still) {
+    if (wizardMorph != nullptr) // closing into the card: turned round
+      wizardMorph->runTo(1.0f, CardMorph::kOpenMs);
+    else
+      morphWizard(true, smallPicture, startScreenPicture(false), cleanPicture, CardMorph::kOpenMs);
+  } else {
+    dropStartScreenMotion();
+  }
+}
+
+juce::Image MainComponent::startScreenPicture(bool clean) {
+  // (Without the card in motion, if there is one.)
+  juce::Array<juce::Component *> hidden;
+  for (juce::Component *motion : {static_cast<juce::Component *>(wizardMorph.get()),
+                                  static_cast<juce::Component *>(wizardSlide.get())})
+    if (motion != nullptr && motion->isVisible()) {
+      motion->setVisible(false);
+      hidden.add(motion);
+    }
+  auto picture = createComponentSnapshot(getLocalBounds(), true,
+                                         juce::Component::getApproximateScaleFactorForComponent(this));
+  for (auto *motion : hidden)
+    motion->setVisible(true);
+  if (clean) {
+    // The dim both screens lay over the window (wizardui::paintCard).
+    juce::Graphics g(picture);
+    g.fillAll(APP_COLOR_OVERLAY_DIM);
+  }
+  return picture;
+}
+
+void MainComponent::morphWizard(bool open, juce::Image small, juce::Image large, juce::Image clean, float ms) {
+  dropStartScreenMotion();
+  if (welcomeOverlay == nullptr || wizardOverlay == nullptr || !small.isValid() || !large.isValid() ||
+      !clean.isValid())
+    return;
+  // Both overlays are laid out (one of them hidden): where each card is
+  // drawn, in this component's points.
+  const float smallScale = welcomeOverlay->getTransform().mat00;
+  const float largeScale = wizardOverlay->getTransform().mat00;
+  CardMorph::Ends ends;
+  ends.clean = std::move(clean);
+  ends.small = std::move(small);
+  ends.large = std::move(large);
+  ends.smallCard = getLocalArea(welcomeOverlay.get(),
+                                wizardui::drawnBounds(welcomeOverlay->wizardCard()).reduced(1.0f));
+  ends.largeCard = getLocalArea(wizardOverlay.get(), wizardOverlay->cardBounds().toFloat());
+  ends.smallCorner = wizardui::kCorner * smallScale;
+  ends.largeCorner = wizardui::kCorner * largeScale;
+  ends.surface = wizardui::kCard();
+  ends.shadow = APP_COLOR_OVERLAY_SHADOW;
+  ends.shadowRadius = 24.0f * largeScale;
+  ends.shadowOffset = 8.0f * largeScale;
+  wizardMorph = std::make_unique<CardMorph>(std::move(ends), open ? 0.0f : 1.0f);
+  wizardMorph->onDone = [this] {
+    if (wizardMorph != nullptr) {
+      removeChildComponent(wizardMorph.get());
+      wizardMorph.reset();
+    }
+  };
+  addAndMakeVisible(*wizardMorph);
+  wizardMorph->setBounds(getLocalBounds());
+  wizardMorph->runTo(open ? 1.0f : 0.0f, ms);
+}
+
+void MainComponent::dropStartScreenMotion() {
+  if (wizardSlide != nullptr) {
+    removeChildComponent(wizardSlide.get());
+    wizardSlide.reset();
+  }
+  if (wizardMorph != nullptr) {
+    removeChildComponent(wizardMorph.get());
+    wizardMorph.reset();
+  }
+  if (startScreenDrop != nullptr) {
+    removeChildComponent(startScreenDrop.get());
+    startScreenDrop.reset();
+  }
+}
+
+void MainComponent::leaveWelcomeFree() {
+  if (welcomeOverlay == nullptr || !welcomeOverlay->isVisible())
+    return;
+  dropStartScreenMotion();
+  dropCardOff(*welcomeOverlay, welcomeOverlay->cardBounds());
+  hideWelcome();
+}
+
+void MainComponent::dropCardOff(juce::Component &overlay, juce::Rectangle<int> cardBounds) {
+  if (getWidth() <= 0 || getHeight() <= 0)
+    return;
+  const float scale = overlay.getTransform().mat00;
+  CardDrop::Picture what;
+  what.screen = startScreenPicture(false);
+  what.card = getLocalArea(&overlay, cardBounds.toFloat());
+  what.corner = wizardui::kCorner * scale;
+  what.fall = 40.0f * scale;
+  what.dim = APP_COLOR_OVERLAY_DIM;
+  what.shadow = APP_COLOR_OVERLAY_SHADOW;
+  what.shadowRadius = 24.0f * scale;
+  what.shadowOffset = 8.0f * scale;
+  const bool still = motion::stillWanted()();
+  // Esc (the same way out): shorter than a click (motion.md section 2 item 5).
+  const float ms = still ? CardDrop::kStillMs
+                         : juce::KeyPress::isKeyCurrentlyDown(juce::KeyPress::escapeKey) ? CardDrop::kKeyMs
+                                                                                         : CardDrop::kMs;
+  startScreenDrop = std::make_unique<CardDrop>(std::move(what), ms, still);
+  startScreenDrop->onDone = [this] {
+    if (startScreenDrop != nullptr) {
+      removeChildComponent(startScreenDrop.get());
+      startScreenDrop.reset();
+    }
+  };
+  addAndMakeVisible(*startScreenDrop);
+  startScreenDrop->setBounds(getLocalBounds());
+  startScreenDrop->start();
 }
 
 void MainComponent::showWizardPage(wizard::Page page, const juce::String &message) {
   if (wizardOverlay == nullptr)
     return;
+  // Another page of a wizard on the screen: turned, the next one coming
+  // from the right, the one before from the left (motion.md section 3).
+  // Reduce Motion: the pages cross-fade.
+  const wizard::Page before = wizardModel.page;
+  const bool turned = wizardIsShowing() && page != before && getWidth() > 0 && getHeight() > 0;
+  const bool still = motion::stillWanted()();
+  juce::Image oldPicture, cleanPicture;
+  juce::Rectangle<float> oldCard;
+  if (turned) {
+    dropStartScreenMotion(); // (a picture of the page before is of no use now)
+    if (still) {
+      veilTheSizeChange();
+    } else {
+      oldPicture = startScreenPicture(false);
+      oldCard = getLocalArea(wizardOverlay.get(), wizardOverlay->cardBounds().toFloat());
+      wizardOverlay->setVisible(false);
+      cleanPicture = startScreenPicture(true);
+    }
+  }
   wizardModel.page = page;
-  if (page != wizard::Page::files)
+  if (page != wizard::Page::files) {
     wizardPreview.reset(); // what was heard on the files page stops
+    if (!turned)
+      dropStartScreenMotion(); // (its picture is of the files page)
+  }
   wizardOverlay->setMessage(message);
   layOutStartScreen(*wizardOverlay, kWizardCardSize);
   wizardOverlay->setVisible(true);
   wizardOverlay->toFront(true);
   wizardOverlay->refresh();
   wizardOverlay->grabKeyboardFocus();
+  if (!oldPicture.isValid())
+    return;
+  const float scale = wizardOverlay->getTransform().mat00;
+  CardMorph::Ends ends;
+  ends.small = std::move(oldPicture);
+  ends.clean = std::move(cleanPicture);
+  ends.large = startScreenPicture(false);
+  ends.smallCard = oldCard;
+  ends.largeCard = getLocalArea(wizardOverlay.get(), wizardOverlay->cardBounds().toFloat());
+  ends.smallCorner = ends.largeCorner = wizardui::kCorner * scale;
+  ends.surface = wizardui::kCard();
+  ends.shadow = APP_COLOR_OVERLAY_SHADOW;
+  ends.shadowRadius = 24.0f * scale;
+  ends.shadowOffset = 8.0f * scale;
+  ends.smallShadow = true;
+  const bool forward = static_cast<int>(page) > static_cast<int>(before);
+  ends.slide = (forward ? 1.0f : -1.0f) * CardMorph::kPageSlide * scale;
+  wizardSlide = std::make_unique<CardMorph>(std::move(ends), 0.0f);
+  wizardSlide->onDone = [this] {
+    if (wizardSlide != nullptr) {
+      removeChildComponent(wizardSlide.get());
+      wizardSlide.reset();
+    }
+  };
+  addAndMakeVisible(*wizardSlide);
+  wizardSlide->setBounds(getLocalBounds());
+  wizardSlide->runTo(1.0f, CardMorph::kPageMs);
 }
 
 void MainComponent::closeWizard(bool cancelled) {
@@ -248,13 +431,47 @@ void MainComponent::closeWizard(bool cancelled) {
   afterAudioLoaded = nullptr;
   wizardPreview.reset();
   wizardLeaveKeyCheck();
+  if (wizardSlide != nullptr) { // a page turning: done at once
+    removeChildComponent(wizardSlide.get());
+    wizardSlide.reset();
+  }
+  // Cancelled before anything was opened: back to where it was started,
+  // the wizard closing into the welcome screen's card (motion.md section 3).
+  const bool backToWelcome = cancelled && wizardFromWelcome && !hasAnalyzedProject() && !isLoadingAudio.load();
+  const bool intoCard = backToWelcome && wizardIsShowing() && getWidth() > 0 && getHeight() > 0;
+  const bool still = motion::stillWanted()();
+  juce::Image largePicture;
+  if (intoCard && still)
+    veilTheSizeChange();
+  else if (intoCard && wizardMorph == nullptr)
+    largePicture = startScreenPicture(false);
+  if (!backToWelcome) {
+    // Into the editor ("manual tuning", or nothing left to ask): the card
+    // goes down and out as "free mode" does (motion.md section 3).
+    const bool dropOff = wizardIsShowing();
+    dropStartScreenMotion();
+    if (dropOff)
+      dropCardOff(*wizardOverlay, wizardOverlay->cardBounds());
+    if (wizardOverlay != nullptr)
+      wizardOverlay->setVisible(false);
+    grabKeyboardFocus();
+    return;
+  }
   if (wizardOverlay != nullptr)
     wizardOverlay->setVisible(false);
-  // Cancelled before anything was opened: back to where it was started.
-  if (cancelled && wizardFromWelcome && !hasAnalyzedProject() && !isLoadingAudio.load())
-    showWelcome();
+  const auto cleanPicture = largePicture.isValid() ? startScreenPicture(true) : juce::Image();
+  showWelcome();
+  if (!intoCard || still) {
+    dropStartScreenMotion();
+    return;
+  }
+  // Esc: shorter than a click (motion.md section 2 item 5).
+  const float ms = juce::KeyPress::isKeyCurrentlyDown(juce::KeyPress::escapeKey) ? CardMorph::kKeyMs
+                                                                                 : CardMorph::kOpenMs;
+  if (wizardMorph != nullptr) // still opening: turned round
+    wizardMorph->runTo(0.0f, ms);
   else
-    grabKeyboardFocus();
+    morphWizard(false, startScreenPicture(false), largePicture, cleanPicture, ms);
 }
 
 // The open project's leads with something in them, by name, for the files page.
@@ -542,7 +759,10 @@ void MainComponent::wizardStart() {
         if (wizardModel.replacements[i] != juce::File{})
           wizardLoads.push_back({wizardExistingIds[i], wizardModel.replacements[i]});
       wizardModel.replacements.clear();
-      wizardOverlay->setVisible(false);
+      wizardVoiceSteps = static_cast<int>(wizardLoads.size());
+      wizardStepAt = 0;
+      showWizardPage(wizard::Page::analysing);
+      wizardShowProgress(0.0);
       wizardLoadVoice(0, ++wizardGeneration);
       return;
     }
@@ -557,8 +777,12 @@ void MainComponent::wizardStart() {
     return;
   }
   // The first recording is loaded and analysed as one opened from the menu;
-  // the wizard waits behind the progress, and goes on when the project shows.
-  wizardOverlay->setVisible(false);
+  // its progress is shown on the wizard's analysing page (one bar to the
+  // key), and the wizard goes on when the project shows.
+  wizardVoiceSteps = wizardModel.voiceCount();
+  wizardStepAt = 0;
+  showWizardPage(wizard::Page::analysing);
+  wizardShowProgress(0.0);
   const int generation = ++wizardGeneration;
   afterAudioLoaded = [this, generation](bool shown) {
     if (generation != wizardGeneration)
@@ -632,6 +856,8 @@ void MainComponent::wizardLoadVoice(size_t index, int generation) {
     return;
   }
   const auto [id, file] = wizardLoads[index];
+  wizardStepAt = static_cast<int>(index) + wizardLoadsDoneBefore;
+  wizardShowProgress(0.0);
   if (id != leadTracks.activeId())
     leadTracks.activate(id);
   const int shownBefore = shownProjects;
@@ -677,6 +903,22 @@ void MainComponent::wizardLoadVoice(size_t index, int generation) {
             .replace("{total}", juce::String(total)));
 }
 
+bool MainComponent::wizardDrivesProgress() const {
+  return wizardIsShowing() && wizardModel.page == wizard::Page::analysing;
+}
+
+void MainComponent::wizardShowProgress(double withinStep) {
+  if (wizardOverlay == nullptr)
+    return;
+  const int steps = wizardVoiceSteps + 1;
+  const int at = juce::jlimit(0, wizardVoiceSteps, wizardStepAt);
+  const auto step = at < wizardVoiceSteps ? TR("wizard.analysing_voice_n")
+                                                .replace("{n}", juce::String(at + 1))
+                                                .replace("{total}", juce::String(wizardVoiceSteps))
+                                          : TR("wizard.analysing");
+  wizardOverlay->setProgress(step, (at + juce::jlimit(0.0, 1.0, withinStep)) / steps);
+}
+
 void MainComponent::wizardLinkBacking() {
   auto *project = getProject();
   auto *engine = editorController ? editorController->getAudioEngine() : nullptr;
@@ -695,6 +937,8 @@ void MainComponent::wizardLinkBacking() {
     return;
   }
   showWizardPage(wizard::Page::analysing);
+  wizardStepAt = wizardVoiceSteps;
+  wizardShowProgress(0.0);
   // One of the session's reference tracks was chosen: it is the one the
   // session names from here on.
   if (wizardModel.backingTrackId.isNotEmpty() && session.find(wizardModel.backingTrackId) != nullptr &&
@@ -750,10 +994,18 @@ void MainComponent::wizardLinkBacking() {
 
 void MainComponent::wizardAnalyse() {
   showWizardPage(wizard::Page::analysing);
+  wizardStepAt = wizardVoiceSteps; // the last step: the accompaniment and the key
+  wizardShowProgress(0.0);
   const int generation = ++wizardGeneration;
   const juce::File file = wizardModel.backing;
   juce::Component::SafePointer<MainComponent> safeThis(this);
   juce::Thread::launch([safeThis, file, generation]() {
+    const auto tell = [safeThis, generation](double fraction) {
+      juce::MessageManager::callAsync([safeThis, generation, fraction] {
+        if (safeThis != nullptr && generation == safeThis->wizardGeneration)
+          safeThis->wizardShowProgress(fraction);
+      });
+    };
     // The accompaniment as it is on disk, for its pitch classes: the engine
     // has it at the device's rate, and a song takes a second or two here.
     auto chroma = std::make_shared<keyfinder::Chroma>();
@@ -765,7 +1017,9 @@ void MainComponent::wizardAnalyse() {
         juce::AudioBuffer<float> audio(juce::jlimit(1, 2, static_cast<int>(reader->numChannels)),
                                        static_cast<int>(reader->lengthInSamples));
         reader->read(&audio, 0, audio.getNumSamples(), 0, true, true);
-        *chroma = keyfinder::analyse(audio, reader->sampleRate);
+        tell(0.1); // (read)
+        *chroma = keyfinder::analyse(audio, reader->sampleRate,
+                                     [&tell](double fraction) { tell(0.1 + 0.9 * fraction); });
       }
     }
     juce::MessageManager::callAsync([safeThis, generation, chroma]() {

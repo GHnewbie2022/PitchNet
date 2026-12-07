@@ -1,5 +1,7 @@
 #pragma once
 
+#include <functional>
+
 #include "../../JuceHeader.h"
 
 #include <array>
@@ -47,8 +49,10 @@ struct Chroma
 };
 
 /** Reads `audio` (any rate; its channels are averaged). Empty when it is
- *  shorter than one window (0.68 s). */
-Chroma analyse(const juce::AudioBuffer<float>& audio, double sampleRate);
+ *  shorter than one window (0.68 s). `progress`, when given, is told how far
+ *  along it is (0..1), now and then, on the calling thread. */
+Chroma analyse(const juce::AudioBuffer<float>& audio, double sampleRate,
+               const std::function<void(double)>& progress = {});
 
 /** The pitch classes summed over frames [first, last). */
 std::array<double, 12> sum(const Chroma& chroma, int first, int last);

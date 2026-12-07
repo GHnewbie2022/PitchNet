@@ -48,6 +48,7 @@ juce::var settingsToJson(const SongSettings& settings)
     object->setProperty("tempoBpm", settings.tempoBpm);
     object->setProperty("beatNumerator", settings.beatNumerator);
     object->setProperty("beatDenominator", settings.beatDenominator);
+    object->setProperty("barOneSeconds", settings.barOneSeconds);
     return juce::var(object);
 }
 
@@ -62,6 +63,7 @@ SongSettings settingsFromJson(const juce::var& json)
     bounds.setTimelineTempoBpm(static_cast<double>(json.getProperty("tempoBpm", 120.0)));
     bounds.setTimelineBeatSignature(static_cast<int>(json.getProperty("beatNumerator", 4)),
                                     static_cast<int>(json.getProperty("beatDenominator", 4)));
+    bounds.setTimelineBarOneSeconds(static_cast<double>(json.getProperty("barOneSeconds", 0.0)));
     // "gridDivision" and "displayMode" (before 2026-12-03) are not read:
     // they are the user's for every project now (EditPreferences).
     settings.set = true;
@@ -69,6 +71,7 @@ SongSettings settingsFromJson(const juce::var& json)
     settings.tempoBpm = bounds.getTimelineTempoBpm();
     settings.beatNumerator = bounds.getTimelineBeatNumerator();
     settings.beatDenominator = bounds.getTimelineBeatDenominator();
+    settings.barOneSeconds = bounds.getTimelineBarOneSeconds();
     return settings;
 }
 

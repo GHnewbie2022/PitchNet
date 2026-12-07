@@ -998,6 +998,9 @@ void PianoRollComponent::paint(juce::Graphics &g)
 
 void PianoRollComponent::resized()
 {
+  stopViewGlide(); // (its ends were for the old size)
+  if (zoomVeil != nullptr)
+    zoomVeil.reset();
   auto bounds = getLocalBounds();
   const int horizontalScrollBarSize =
       showHorizontalScrollBar ? APP_SCROLLBAR_THICKNESS : 0;
@@ -2870,6 +2873,9 @@ private:
 
 void PianoRollComponent::mouseDown(const juce::MouseEvent &e)
 {
+  stopViewGlide(); // the user's own hand: the view stays where it is
+  if (onEditGestureStart)
+    onEditGestureStart();
   const MonitoredEdit monitored(*this);
   swallowGestureUntilMouseUp = false;
   playheadDragActive = false;
@@ -3684,6 +3690,7 @@ juce::DynamicObject::Ptr wheelDetails(const PianoRollComponent &roll,
 void PianoRollComponent::mouseWheelMove(const juce::MouseEvent &e,
                                         const juce::MouseWheelDetails &wheel)
 {
+  stopViewGlide();
   const MonitoredInput monitored(*this, e, false, wheel.isInertial, wheelDetails(*this, wheel));
   float scrollMultiplier = wheel.isSmooth ? 200.0f : 80.0f;
   const int visibleHeight = getVisibleContentHeight();
@@ -3842,6 +3849,7 @@ void PianoRollComponent::mouseWheelMove(const juce::MouseEvent &e,
 void PianoRollComponent::mouseMagnify(const juce::MouseEvent &e,
                                       float scaleFactor)
 {
+  stopViewGlide();
   juce::DynamicObject::Ptr details;
   if (frameMonitor != nullptr)
   {
@@ -3945,6 +3953,7 @@ void PianoRollComponent::setProject(Project *proj)
       project != nullptr ? project->getTimelineBeatDenominator() : 4;
   timelineTempoBpm = project != nullptr ? project->getTimelineTempoBpm() : 120.0;
   timelineGridDivision = preferences.grid;
+  applyBarOneOffset();
   toldAdaptiveStep.reset(); // the panel shows the step again
   timelineSnap = preferences.timelineSnap;
   if (onTimelineSnapChanged)
@@ -4114,6 +4123,30 @@ void PianoRollComponent::setTimelineDisplayMode(TimelineDisplayMode mode)
 
   timelineDisplayMode = mode;
   EditPreferences::setDisplayMode(mode);
+  applyBarOneOffset();
+  repaint();
+}
+
+void PianoRollComponent::setBarOneFromProject(bool on)
+{
+  barOneFromProject = on;
+  applyBarOneOffset();
+}
+
+void PianoRollComponent::setTimelineBarOneSeconds(double seconds)
+{
+  if (project != nullptr)
+    project->setTimelineBarOneSeconds(seconds);
+  applyBarOneOffset();
+  repaint();
+}
+
+void PianoRollComponent::applyBarOneOffset()
+{
+  if (!barOneFromProject)
+    return;
+  const double barOne = project != nullptr ? project->getTimelineBarOneSeconds() : 0.0;
+  setTimelineDisplayOffset(timelineDisplayMode == TimelineDisplayMode::Beats ? -barOne : 0.0);
   repaint();
 }
 
@@ -4668,6 +4701,7 @@ void PianoRollComponent::setPixelsPerSecond(float pps, bool centerOnCursor)
 
 void PianoRollComponent::zoomHorizontallyBy(float factor)
 {
+  stopViewGlide();
   const int visibleWidth = getVisibleContentWidth();
   if (visibleWidth <= 0 || !(factor > 0.0f))
     return;
@@ -4701,6 +4735,7 @@ void PianoRollComponent::zoomHorizontallyBy(float factor)
 
 void PianoRollComponent::zoomVerticallyBy(float factor)
 {
+  stopViewGlide();
   if (!(factor > 0.0f))
     return;
   setPixelsPerSemitone(pixelsPerSemitone * factor,

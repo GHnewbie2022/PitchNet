@@ -1,5 +1,8 @@
 #include "WorkspaceComponent.h"
 
+#include <algorithm>
+#include <cmath>
+
 WorkspaceComponent::WorkspaceComponent()
 {
     setOpaque(true);
@@ -15,31 +18,41 @@ WorkspaceComponent::WorkspaceComponent()
     panelContainer.setVisible(false);
 }
 
-void WorkspaceComponent::SlideAnimation::start(bool visible)
+void WorkspaceComponent::SlideAnimation::start(bool visible, float wholeMs)
 {
     startProgress = progress;
-    startMs = juce::Time::getMillisecondCounter();
     targetVisible = visible;
+    elapsed = 0.0f;
+    // Turned round part way: the rest of the way in its share of the time
+    // (not less than a third of it, as the cards).
+    const float distance = std::abs((visible ? 1.0f : 0.0f) - progress);
+    total = std::max(1.0f, wholeMs * std::max(0.35f, distance)) * motion::slowedBy();
     active = true;
 }
 
-bool WorkspaceComponent::SlideAnimation::advance(juce::uint32 nowMs, int durationMs)
+bool WorkspaceComponent::SlideAnimation::advance(float stepMs)
 {
     if (!active)
         return false;
 
     const float target = targetVisible ? 1.0f : 0.0f;
-    const float elapsed = static_cast<float>(nowMs - startMs) /
-                          static_cast<float>(durationMs);
-    const float t = juce::jlimit(0.0f, 1.0f, elapsed);
-    const float eased = 1.0f - std::pow(1.0f - t, 3.0f);
-
-    progress = startProgress + (target - startProgress) * eased;
+    elapsed += stepMs;
+    const float t = juce::jlimit(0.0f, 1.0f, elapsed / total);
+    progress = startProgress + (target - startProgress) * motion::ease(t);
 
     if (t < 1.0f)
         return false;
 
-    progress = target;
+    progress = target; // the end exactly (motion.md section 2 item 8)
+    active = false;
+    return true;
+}
+
+bool WorkspaceComponent::SlideAnimation::finish()
+{
+    if (!active)
+        return false;
+    progress = targetVisible ? 1.0f : 0.0f;
     active = false;
     return true;
 }
@@ -117,6 +130,9 @@ void WorkspaceComponent::resized()
 
     // Main content card
     mainCard.setBounds(bounds);
+
+    if (stillVeil != nullptr)
+        stillVeil->setBounds(getLocalBounds());
 }
 
 void WorkspaceComponent::setMainContent(juce::Component* content)
@@ -250,11 +266,11 @@ void WorkspaceComponent::showLeftPanel(bool show)
     if (show == leftPanelSlide.targetVisible && !leftPanelSlide.active)
         return;
 
-    leftPanelSlide.start(show);
+    leftPanelSlide.start(show, kSlideMs);
     if (show)
         leftPanelContainer.setVisible(true);
 
-    startAnimationTimerIfNeeded();
+    runSlides();
     resized();
     repaint();
 
@@ -267,12 +283,12 @@ void WorkspaceComponent::showLeftPanel(bool show)
 
 void WorkspaceComponent::startPanelAnimation(bool visible)
 {
-    rightPanelSlide.start(visible);
+    rightPanelSlide.start(visible, kSlideMs);
 
     if (visible)
         panelContainer.setVisible(true);
 
-    startAnimationTimerIfNeeded();
+    runSlides();
     resized();
     repaint();
 
@@ -280,23 +296,56 @@ void WorkspaceComponent::startPanelAnimation(bool visible)
         onLayoutAnimationUpdated();
 }
 
-void WorkspaceComponent::startAnimationTimerIfNeeded()
+void WorkspaceComponent::runSlides()
 {
-    if (!isTimerRunning())
-        startTimerHz(30);
-}
-
-void WorkspaceComponent::timerCallback()
-{
-    if (!rightPanelSlide.active && !leftPanelSlide.active)
+    const bool still = motion::stillWanted()();
+    if (still || (!isShowing() && !slidesWhenHidden))
     {
-        stopTimer();
+        // Reduce Motion: the layout as it is about to be, the old one faded
+        // off it over 150 ms (FadeVeil); unseen, nothing to show.
+        if (still && isShowing() && getWidth() > 0 && getHeight() > 0)
+        {
+            stillVeil = std::make_unique<FadeVeil>(*this);
+            stillVeil->setBounds(getLocalBounds());
+            addAndMakeVisible(*stillVeil);
+            stillVeil->onDone = [this] { stillVeil.reset(); };
+            stillVeil->start();
+        }
+        slideFrames.reset();
+        const bool right = rightPanelSlide.finish();
+        const bool left = leftPanelSlide.finish();
+        slidesStepped(right, left);
         return;
     }
+    if (slideFrames == nullptr)
+    {
+        lastFrameMs = juce::Time::getMillisecondCounterHiRes();
+        slideFrames = std::make_unique<juce::VBlankAttachment>(this, [this] {
+            const double now = juce::Time::getMillisecondCounterHiRes();
+            advanceSlides(static_cast<float>(juce::jlimit(0.0, 50.0, now - lastFrameMs)));
+            lastFrameMs = now;
+        });
+    }
+}
 
-    const auto now = juce::Time::getMillisecondCounter();
+void WorkspaceComponent::advanceSlides(float ms)
+{
+    if (!rightPanelSlide.active && !leftPanelSlide.active)
+        return;
+    const bool right = rightPanelSlide.advance(ms);
+    const bool left = leftPanelSlide.advance(ms);
+    slidesStepped(right, left);
+    if (!rightPanelSlide.active && !leftPanelSlide.active)
+        // Off the frame's own call (it is the attachment's).
+        juce::MessageManager::callAsync([safe = juce::Component::SafePointer<WorkspaceComponent>(this)] {
+            if (safe != nullptr && !safe->slidesMoving())
+                safe->slideFrames.reset();
+        });
+}
 
-    if (rightPanelSlide.advance(now, panelAnimationMs) && !rightPanelSlide.targetVisible)
+void WorkspaceComponent::slidesStepped(bool rightEnded, bool leftEnded)
+{
+    if (rightEnded && !rightPanelSlide.targetVisible)
     {
         for (const auto& [id, requestedVisible] : requestedPanelVisibility)
             if (!requestedVisible)
@@ -305,11 +354,8 @@ void WorkspaceComponent::timerCallback()
         panelContainer.setVisible(false);
     }
 
-    if (leftPanelSlide.advance(now, panelAnimationMs) && !leftPanelSlide.targetVisible)
+    if (leftEnded && !leftPanelSlide.targetVisible)
         leftPanelContainer.setVisible(false);
-
-    if (!rightPanelSlide.active && !leftPanelSlide.active)
-        stopTimer();
 
     resized();
     repaint();

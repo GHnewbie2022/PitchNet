@@ -52,6 +52,9 @@
 #include "../../Source/Undo/KeyFlagEdits.h"
 #include "../../Source/UI/Wizard/WelcomeOverlay.h"
 #include "../../Source/UI/Wizard/WizardOverlay.h"
+#include "../../Source/UI/Components/CardMorph.h"
+#include "../../Source/UI/Components/CardDrop.h"
+#include "../../Source/Utils/UI/WindowSizing.h"
 #include "../../Source/UI/Main/ExportHelper.h"
 #include "../../Source/UI/PianoRoll/NoteSplitter.h"
 #include "../../Source/UI/PianoRoll/PaintCulling.h"
@@ -3837,6 +3840,7 @@ int main(int argc, char **argv)
     std::optional<PianoRollComponent::LaneClip> laneClip;
     bool laneSelected = false;
     juce::String noteColouring; // the standalone's View menu (NoteRenderer::Colouring)
+    bool barOneFromProject = false;
     for (int k = 5; k + 1 < argc; ++k)
     {
       const juce::String arg = juce::String::fromUTF8(argv[k]);
@@ -3861,10 +3865,16 @@ int main(int argc, char **argv)
         laneSelected = juce::String::fromUTF8(argv[k + 1]) == "1";
       else if (arg == "--note-colouring")
         noteColouring = juce::String::fromUTF8(argv[k + 1]); // accuracy|track[:RRGGBB]|key
+      else if (arg == "--bar-one") // the standalone's first bar, at these seconds
+      {
+        project.setTimelineBarOneSeconds(juce::String::fromUTF8(argv[k + 1]).getDoubleValue());
+        barOneFromProject = true;
+      }
     }
     PianoRollComponent roll;
     roll.setSize(1400, 700);
     roll.setProject(&project);
+    roll.setBarOneFromProject(barOneFromProject);
     if (laneClip)
     {
       roll.setLaneClip(laneClip);
@@ -4116,6 +4126,8 @@ int main(int argc, char **argv)
     toolbar.setLocatorsShown(true);
     toolbar.setNoteColourShown(true);
     toolbar.setLeftPanelAvailable(true);
+    toolbar.setMetronomeShown(true);
+    toolbar.setMetronomeOn(std::getenv("PITCHNET_METRONOME_ON") != nullptr);
     toolbar.setNoteColour(std::getenv("PITCHNET_NOTE_COLOURING") != nullptr
                               ? juce::String(std::getenv("PITCHNET_NOTE_COLOURING")).getIntValue()
                               : 0,
@@ -5144,6 +5156,174 @@ int main(int argc, char **argv)
         width = next().getIntValue();
         height = next().getIntValue();
       }
+    }
+    // morph: the welcome screen's "guided" card opening into the wizard
+    // (CardMorph, set up as MainComponent::morphWizard does), frames at 0,
+    // 10, ... 100 % of the time written as <out>-<percent>.png.
+    if (page == "morph")
+    {
+      struct Window : juce::Component
+      {
+        void paint(juce::Graphics &g) override { g.fillAll(APP_COLOR_BACKGROUND); }
+      } window;
+      window.setSize(width, height);
+      WelcomeOverlay welcome;
+      welcome.setRecentFiles(recent);
+      wizard::Model model;
+      WizardOverlay wizardScreen(model);
+      for (auto *overlay : std::initializer_list<juce::Component *>{&welcome, &wizardScreen})
+        window.addChildComponent(overlay);
+      const auto layOut = [&](juce::Component &overlay, juce::Point<int> card) {
+        const float scale = juce::jlimit(0.4f, WindowSizing::kStartScreenScale,
+                                         std::min(width / (card.x + WindowSizing::kStartScreenMargin),
+                                                  height / (card.y + WindowSizing::kStartScreenMargin)));
+        overlay.setTransform(juce::AffineTransform::scale(scale));
+        overlay.setBounds(0, 0, static_cast<int>(std::ceil(width / scale)), static_cast<int>(std::ceil(height / scale)));
+        return scale;
+      };
+      const float smallScale = layOut(welcome, welcome.naturalCardSize());
+      const float largeScale = layOut(wizardScreen, {660, 612});
+      wizardScreen.refresh();
+      const auto picture = [&] { return window.createComponentSnapshot(window.getLocalBounds(), true, 2.0f); };
+      welcome.setVisible(true);
+      CardMorph::Ends ends;
+      ends.small = picture();
+      welcome.setVisible(false);
+      ends.clean = picture();
+      {
+        juce::Graphics g(ends.clean);
+        g.fillAll(APP_COLOR_OVERLAY_DIM);
+      }
+      wizardScreen.setVisible(true);
+      ends.large = picture();
+      ends.smallCard = window.getLocalArea(&welcome, wizardui::drawnBounds(welcome.wizardCard()).reduced(1.0f));
+      ends.largeCard = window.getLocalArea(&wizardScreen, wizardScreen.cardBounds().toFloat());
+      ends.smallCorner = wizardui::kCorner * smallScale;
+      ends.largeCorner = wizardui::kCorner * largeScale;
+      ends.surface = wizardui::kCard();
+      ends.shadow = APP_COLOR_OVERLAY_SHADOW;
+      ends.shadowRadius = 24.0f * largeScale;
+      ends.shadowOffset = 8.0f * largeScale;
+      CardMorph morph(ends, 0.0f);
+      window.addAndMakeVisible(morph);
+      morph.setBounds(window.getLocalBounds());
+      morph.runTo(1.0f, CardMorph::kOpenMs);
+      const auto base = output.getFileNameWithoutExtension();
+      for (int percent = 0; percent <= 100; percent += 10)
+      {
+        if (percent > 0)
+          morph.advance(CardMorph::kOpenMs * 0.1f);
+        const auto file = output.getSiblingFile(base + "-" + juce::String(percent).paddedLeft('0', 3) + ".png");
+        std::printf("morph %d%%: card %s, small %.2f large %.2f, %s\n", percent,
+                    morph.cardNow().toString().toRawUTF8(), morph.smallShown(), morph.largeShown(),
+                    writePng(morph, file) ? "ok" : "FAILED");
+      }
+      return 0;
+    }
+    // free: the welcome screen's card going down and out ("free mode";
+    // CardDrop, set up as MainComponent::dropCardOff does), frames at
+    // 0, 10, ... 100 % as <out>-<percent>.png.
+    // turn: the wizard's files page turning to the next (analysing), as
+    // MainComponent::showWizardPage does; --back: the other way. Frames as
+    // <out>-<percent>.png.
+    if (page == "turn")
+    {
+      bool back = false;
+      for (int i = 5; i < argc; ++i)
+        back = back || juce::String::fromUTF8(argv[i]) == "--back";
+      struct Window : juce::Component
+      {
+        void paint(juce::Graphics &g) override { g.fillAll(APP_COLOR_BACKGROUND); }
+      } window;
+      window.setSize(width, height);
+      wizard::Model model;
+      WizardOverlay screen(model);
+      window.addAndMakeVisible(screen);
+      const float scale = juce::jlimit(0.4f, WindowSizing::kStartScreenScale,
+                                       std::min(width / (660 + WindowSizing::kStartScreenMargin),
+                                                height / (612 + WindowSizing::kStartScreenMargin)));
+      screen.setTransform(juce::AffineTransform::scale(scale));
+      screen.setBounds(0, 0, static_cast<int>(std::ceil(width / scale)), static_cast<int>(std::ceil(height / scale)));
+      const auto picture = [&] { return window.createComponentSnapshot(window.getLocalBounds(), true, 2.0f); };
+      const auto show = [&](wizard::Page p) {
+        model.page = p;
+        screen.refresh();
+      };
+      show(back ? wizard::Page::analysing : wizard::Page::files);
+      CardMorph::Ends ends;
+      ends.small = picture();
+      ends.smallCard = window.getLocalArea(&screen, screen.cardBounds().toFloat());
+      screen.setVisible(false);
+      ends.clean = picture();
+      {
+        juce::Graphics g(ends.clean);
+        g.fillAll(APP_COLOR_OVERLAY_DIM);
+      }
+      screen.setVisible(true);
+      show(back ? wizard::Page::files : wizard::Page::analysing);
+      ends.large = picture();
+      ends.largeCard = window.getLocalArea(&screen, screen.cardBounds().toFloat());
+      ends.smallCorner = ends.largeCorner = wizardui::kCorner * scale;
+      ends.surface = wizardui::kCard();
+      ends.shadow = APP_COLOR_OVERLAY_SHADOW;
+      ends.shadowRadius = 24.0f * scale;
+      ends.shadowOffset = 8.0f * scale;
+      ends.smallShadow = true;
+      ends.slide = (back ? -1.0f : 1.0f) * CardMorph::kPageSlide * scale;
+      CardMorph turn(ends, 0.0f);
+      window.addAndMakeVisible(turn);
+      turn.setBounds(window.getLocalBounds());
+      turn.runTo(1.0f, CardMorph::kPageMs);
+      const auto base = output.getFileNameWithoutExtension();
+      for (int percent = 0; percent <= 100; percent += 10)
+      {
+        if (percent > 0)
+          turn.advance(CardMorph::kPageMs * 0.1f);
+        const auto file = output.getSiblingFile(base + "-" + juce::String(percent).paddedLeft('0', 3) + ".png");
+        std::printf("turn %d%%: old %.2f at %.1f, new %.2f at %.1f, %s\n", percent, turn.smallShown(),
+                    turn.smallOffset(), turn.largeShown(), turn.largeOffset(), writePng(turn, file) ? "ok" : "FAILED");
+      }
+      return 0;
+    }
+    if (page == "free")
+    {
+      struct Window : juce::Component
+      {
+        void paint(juce::Graphics &g) override { g.fillAll(APP_COLOR_BACKGROUND); }
+      } window;
+      window.setSize(width, height);
+      WelcomeOverlay welcome;
+      welcome.setRecentFiles(recent);
+      window.addAndMakeVisible(welcome);
+      const auto card = welcome.naturalCardSize();
+      const float scale = juce::jlimit(0.4f, WindowSizing::kStartScreenScale,
+                                       std::min(width / (card.x + WindowSizing::kStartScreenMargin),
+                                                height / (card.y + WindowSizing::kStartScreenMargin)));
+      welcome.setTransform(juce::AffineTransform::scale(scale));
+      welcome.setBounds(0, 0, static_cast<int>(std::ceil(width / scale)), static_cast<int>(std::ceil(height / scale)));
+      CardDrop::Picture what;
+      what.screen = window.createComponentSnapshot(window.getLocalBounds(), true, 2.0f);
+      what.card = window.getLocalArea(&welcome, welcome.cardBounds().toFloat());
+      what.corner = wizardui::kCorner * scale;
+      what.fall = 40.0f * scale;
+      what.dim = APP_COLOR_OVERLAY_DIM;
+      what.shadow = APP_COLOR_OVERLAY_SHADOW;
+      what.shadowRadius = 24.0f * scale;
+      what.shadowOffset = 8.0f * scale;
+      welcome.setVisible(false);
+      CardDrop drop(what, CardDrop::kMs, false);
+      window.addAndMakeVisible(drop);
+      drop.setBounds(window.getLocalBounds());
+      const auto base = output.getFileNameWithoutExtension();
+      for (int percent = 0; percent <= 100; percent += 10)
+      {
+        if (percent > 0)
+          drop.advance(CardDrop::kMs * 0.1f);
+        const auto file = output.getSiblingFile(base + "-" + juce::String(percent).paddedLeft('0', 3) + ".png");
+        std::printf("free %d%%: card %.2f dim %.2f fallen %.1f, %s\n", percent, drop.cardShown(), drop.dimShown(),
+                    drop.fallen(), writePng(window, file) ? "ok" : "FAILED");
+      }
+      return 0;
     }
     if (page == "welcome")
     {

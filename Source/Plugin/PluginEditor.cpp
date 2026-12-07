@@ -557,6 +557,8 @@ void PitchNetAudioProcessorEditor::setupARAMode() {
   mainView->setOnRequestBackendRender([this](const Project &project) {
     audioProcessor.requestPluginProjectRender(project);
   });
+  mainView->setOnIsBackendRenderBusy(
+      [this]() { return audioProcessor.isCanvasRenderBusy(); });
   mainView->setOnRequestBackendPreview(
       [pitchDocController](const Project &project, int startFrame,
                            int endFrame) {
@@ -1525,6 +1527,8 @@ void PitchNetAudioProcessorEditor::setupNonARAMode() {
   mainView->setOnRequestBackendRender([this](const Project &project) {
     audioProcessor.requestPluginProjectRender(project);
   });
+  mainView->setOnIsBackendRenderBusy(
+      [this]() { return audioProcessor.isCanvasRenderBusy(); });
   mainView->setOnRequestBackendPreview(
       [this](const Project &project, int startFrame, int endFrame) {
         const auto &audioData = project.getAudioData();

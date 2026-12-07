@@ -19,6 +19,8 @@
 #include "Commands.h"
 #include "Components/AppFont.h"
 #include "Components/FadeVeil.h"
+#include "Components/CardMorph.h"
+#include "Components/CardDrop.h"
 #include "Main/MenuHandler.h"
 #include "Main/FrameRateScript.h"
 #include "Main/SettingsManager.h"
@@ -221,6 +223,9 @@ public:
   void setOnIsBackendPreviewSounding(std::function<bool()> callback) override {
     onIsBackendPreviewSounding = std::move(callback);
   }
+  void setOnIsBackendRenderBusy(std::function<bool()> callback) override {
+    onIsBackendRenderBusy = std::move(callback);
+  }
   void setOnRequestDragAudition(
       std::function<void(const juce::AudioBuffer<float> &, double, bool, int)> callback) override {
     onRequestDragAudition = std::move(callback);
@@ -312,6 +317,7 @@ public:
   std::function<void(const Project &, int, int)> onRequestBackendPreview;
   std::function<void()> onStopBackendPreview;
   std::function<bool()> onIsBackendPreviewSounding;
+  std::function<bool()> onIsBackendRenderBusy;
   std::function<void(const juce::AudioBuffer<float> &, double, bool, int)> onRequestDragAudition;
   std::function<void()> onStopDragAudition;
 
@@ -348,6 +354,18 @@ private:
   juce::File createMidiDragFile();
   void play();
   void pause();
+  // The standalone's metronome (spec editing-ui.md): on or off (the
+  // toolbar's button, C), its volume (right-click), and the engine given
+  // the song's tempo and signature.
+  void setMetronomeOn(bool on);
+  void syncMetronome();
+  void showMetronomeVolume(juce::Rectangle<int> screenArea);
+  // The standalone: the first bar's place - typed in the panel, or "bar N
+  // starts here" at the playhead (asked which bar). Grid, ruler, snapping
+  // and metronome follow; the audio does not move.
+  void setBarOneSeconds(double seconds);
+  void askBarAtPlayhead();
+  bool metronomeOn = false;
   void stop();
   // scrollToCursor=false leaves the view where it is (used when stop/finish
   // rewinds the cursor while Auto Scroll is off).
@@ -465,6 +483,13 @@ private:
   // Shared by undo, redo and the note Restore menu, so all three process a
   // history change identically.
   void afterHistoryChange(bool requiresResynthesis);
+  // The sound history (Undo/SoundHistory.h): a step undone or redone gets
+  // its sound pasted back when it can (true: there is something to hand on).
+  bool soundAfterStep(PitchUndoManager &history, bool redo);
+  void soundStepAdded(UndoableAction &action);
+  void applyDeferredSound(Project &project);
+  bool canvasRenderIdle() const;
+  void trySettleSound();
   void setEditMode(EditMode mode);
   void setToolGroupEnabled(bool enabled);
 
@@ -806,11 +831,51 @@ private:
   // How the window looked before the interface size changed, fading out
   // over the new layout (FadeVeil.h; the user, 2026-12-05).
   std::unique_ptr<FadeVeil> sizeVeil;
+  // Another lead put on the canvas (motion.md section 3): how the canvas
+  // looked laid over it and faded out, the faint notes of the new lead
+  // coming solid and the old one's going faint. A click, the wheel or a
+  // pinch on the canvas ends it at once (it would hide what they move).
+  // The user's tries (2026-12-07): 200 ms on the shared curve, over before
+  // it was seen; 400 ms evenly, too deliberate; 300 ms between them; then
+  // "linear, straight to 150 ms" to try.
+  static constexpr float kLeadSwitchMs = 150.0f;
+  static constexpr FadeVeil::Curve kLeadSwitchCurve = FadeVeil::Curve::linear;
+  std::unique_ptr<FadeVeil> leadVeil;
+  void veilTheLeadSwitch();
+  void dropLeadVeil();
+  struct LeadVeilBreaker : juce::MouseListener {
+    std::function<void()> broken;
+    void mouseDown(const juce::MouseEvent &) override { if (broken) broken(); }
+    void mouseWheelMove(const juce::MouseEvent &, const juce::MouseWheelDetails &) override { if (broken) broken(); }
+    void mouseMagnify(const juce::MouseEvent &, float) override { if (broken) broken(); }
+  } leadVeilBreaker;
   void veilTheSizeChange(); // the colour scheme's change too
   void colourSchemeChanged() override;
   std::unique_ptr<WizardOverlay> wizardOverlay;
   std::unique_ptr<StemPreview> wizardPreview; // a new project's files heard together (made at the first ▶)
   bool wizardFromWelcome = false;
+  // The welcome screen's "guided" card opening into the wizard, and the
+  // wizard closing into it when cancelled (CardMorph.h; motion.md section 3).
+  std::unique_ptr<CardMorph> wizardMorph;
+  juce::Image startScreenPicture(bool clean); // the window now (clean: the dim alone, no card)
+  void morphWizard(bool open, juce::Image small, juce::Image large, juce::Image clean, float ms);
+  // "Free mode", or the wizard left for the editor ("manual tuning"): the
+  // card going down and out, the editor showing through (CardDrop.h).
+  std::unique_ptr<CardDrop> startScreenDrop;
+  void leaveWelcomeFree();
+  // The picture taken now, with `overlay` still showing (hide it after).
+  void dropCardOff(juce::Component &overlay, juce::Rectangle<int> card);
+  void dropStartScreenMotion(); // any of them, at once
+  // The wizard's page turned: the next from the right, the one before from
+  // the left (CardMorph with a slide; motion.md section 3).
+  std::unique_ptr<CardMorph> wizardSlide;
+  // From "Start" to the key, one bar on the wizard's analysing page: a step
+  // for each recording read, then one for the accompaniment and the key
+  // (the user, 2026-12-07: the app's own progress box in between broke it up).
+  int wizardVoiceSteps = 0; // recordings read in this run
+  int wizardStepAt = 0;     // the step under way: 0 .. wizardVoiceSteps (the key)
+  bool wizardDrivesProgress() const;
+  void wizardShowProgress(double withinStep);
   bool wizardKeyCheckActive = false; // the engine is set up for the key check
   bool wizardVoiceToo = true;        // the key check plays the voice as well (on to begin with: the user, 2026-11-27)
   float wizardScaleDb = 0.0f;        // the scale's level over its -18 dBFS

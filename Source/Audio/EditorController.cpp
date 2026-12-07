@@ -490,6 +490,11 @@ bool EditorController::isInferenceBusy() const
   return false;
 }
 
+bool EditorController::isRenderBusy() const
+{
+  return incrementalSynth != nullptr && incrementalSynth->isSynthesizing();
+}
+
 bool EditorController::isSelectedPitchDetectorLoaded() const
 {
   const std::lock_guard<std::mutex> lock(modelPtrMutex);
@@ -785,7 +790,34 @@ void EditorController::resynthesizeIncrementalAsync(
     return;
   }
 
+  if (beforeIncrementalRender)
+    beforeIncrementalRender(project);
+
   auto &audioData = project.getAudioData();
+  // Given back without a render (SoundHistory.h): hand it on as a render
+  // would, unless something is left to render after all.
+  if (audioData.compositePasted)
+  {
+    audioData.compositePasted = false;
+    if (!audioData.warpLayoutPending && !project.hasDirtyNotes() &&
+        !project.hasF0DirtyRange())
+    {
+      pendingRerun.store(false);
+      if (!isPluginMode && audioEngine)
+      {
+        try
+        {
+          audioEngine->loadProjectAudio(audioData, true);
+        }
+        catch (...)
+        {
+        }
+      }
+      if (onComplete)
+        onComplete(true);
+      return;
+    }
+  }
   if (audioData.melSpectrogram.empty() || audioData.f0.empty())
   {
     if (onComplete)

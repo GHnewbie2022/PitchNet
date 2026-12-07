@@ -17,6 +17,7 @@ set(PITCHNET_TEST_SOURCES
     AudioEngineLayerTests.cpp
     AudioEngineSwapTests.cpp
     AudioEngineLoopTests.cpp
+    MetronomeTests.cpp
     AraTempoMapTests.cpp
     BreathSibilanceTests.cpp
     FormantShiftTests.cpp
@@ -37,6 +38,9 @@ set(PITCHNET_TEST_SOURCES
     RecordingChangeTests.cpp
     ReferenceAudioTests.cpp
     HighBandRestoreTests.cpp
+    ToneMatchTests.cpp
+    StreamResamplerTests.cpp
+    RequantizeTests.cpp
     FryDetectorTests.cpp
     FryNoteCutsTests.cpp
     RenderMarksTests.cpp
@@ -44,6 +48,7 @@ set(PITCHNET_TEST_SOURCES
     SessionSaveTests.cpp
     SessionTests.cpp
     SongKeyTests.cpp
+    SoundHistoryTests.cpp
     AccompanimentPickTests.cpp
     DropSortTests.cpp
     EditPreferencesTests.cpp

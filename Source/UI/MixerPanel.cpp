@@ -3,6 +3,7 @@
 #include "../Models/SessionSerializer.h"
 #include "../Utils/AudioFileTypes.h"
 #include "../Utils/UI/Theme.h"
+#include "Components/Motion.h"
 
 #include <cmath>
 
@@ -20,6 +21,9 @@ constexpr int kMarkWidth = 22, kMarkHeight = 20, kMarkGap = 3;
 constexpr int kLevelWidth = 62; // "-60.0 dB"
 constexpr int kLocateWidth = 66;
 constexpr int kTagPad = 5;
+// What only the start has is gone by 30 % of a move; what only the end has
+// comes from half way (motion.md section 2 item 2).
+constexpr float kLeaveBy = 0.3f, kArriveFrom = 0.5f;
 constexpr float kCorner = 6.0f;
 constexpr float kBorder = 1.5f;
 constexpr float kIdleBorderAlpha = 0.3f; // as the plug-in's track list draws a track that is not the active one
@@ -51,6 +55,29 @@ void dashedRound(juce::Graphics& g, juce::Rectangle<float> area, juce::Colour co
 int widthOf(const juce::Font& font, const juce::String& text)
 {
     return static_cast<int>(std::ceil(juce::GlyphArrangement::getStringWidth(font, text)));
+}
+
+juce::Font tagFont() { return AppFont::getFont(12.0f); }
+
+/** A tag beside a row's name: "Editing" filled in the track's colour, the
+ *  others outlined. The row draws its own; the moving "Editing" tag too. */
+void drawTag(juce::Graphics& g, juce::Rectangle<float> box, const juce::String& text, juce::Colour colour, bool filled,
+             float opacity = 1.0f)
+{
+    if (filled)
+    {
+        g.setColour(colour.withAlpha(0.85f * opacity));
+        g.fillRoundedRectangle(box.reduced(0.5f), 4.0f);
+        g.setColour(theme::inkOn(colour, 0xFF101418u).withMultipliedAlpha(opacity));
+    }
+    else
+    {
+        g.setColour(colour.withAlpha(0.55f * opacity));
+        g.drawRoundedRectangle(box.reduced(0.5f), 4.0f, 1.0f);
+        g.setColour(colour.withAlpha(0.9f * opacity));
+    }
+    g.setFont(tagFont());
+    g.drawText(text, box, juce::Justification::centred, false);
 }
 
 /** M and S: a letter in a small square, lit when on. */
@@ -513,12 +540,14 @@ public:
             return;
         }
 
-        if (selected)
+        // (Its frame on its way to or from this row: drawn by the panel.)
+        const bool framed = selected && !owner.frameGlide.active;
+        if (framed)
         {
             g.setColour(selectedFill());
             g.fillRoundedRectangle(area, kCorner);
         }
-        g.setColour(dropHere ? dropColour() : selected ? colour : colour.withAlpha(kIdleBorderAlpha));
+        g.setColour(dropHere ? dropColour() : framed ? colour : colour.withAlpha(kIdleBorderAlpha));
         g.drawRoundedRectangle(area, kCorner, dropHere ? 2.0f : kBorder);
 
         // The name, dimmed when the track is not heard; then its tags.
@@ -530,31 +559,19 @@ public:
             g.drawText(shownName(row, place), nameArea(), juce::Justification::centredLeft, true);
         }
         int tagX = nameArea().getRight();
-        const auto tag = [&](const juce::String& text, bool filled)
+        const auto tag = [&](const juce::String& text, bool filled, bool drawn = true)
         {
-            const auto font = AppFont::getFont(12.0f);
-            const int width = widthOf(font, text) + 2 * kTagPad;
-            const auto box = juce::Rectangle<int>(tagX + 4, kLineOneY + 2, width, kLineOneHeight - 4).toFloat();
-            if (filled)
-            {
-                g.setColour(colour.withAlpha(0.85f));
-                g.fillRoundedRectangle(box.reduced(0.5f), 4.0f);
-                g.setColour(theme::inkOn(colour, 0xFF101418u));
-            }
-            else
-            {
-                g.setColour(colour.withAlpha(0.55f));
-                g.drawRoundedRectangle(box.reduced(0.5f), 4.0f, 1.0f);
-                g.setColour(colour.withAlpha(0.9f));
-            }
-            g.setFont(font);
-            g.drawText(text, box, juce::Justification::centred, false);
+            const int width = widthOf(tagFont(), text) + 2 * kTagPad;
+            if (drawn)
+                drawTag(g, juce::Rectangle<int>(tagX + 4, kLineOneY + 2, width, kLineOneHeight - 4).toFloat(), text,
+                        colour, filled);
             tagX += width + 4;
         };
         // The lead on the canvas "Editing" (filled); the others nothing (the
-        // user, 2026-11-27: two tags side by side confused).
+        // user, 2026-11-27: two tags side by side confused). While it moves
+        // to another row it is drawn over the rows, not here (its room kept).
         if (row.editable && row.editing)
-            tag(TR("mixer.tag_editing"), true);
+            tag(TR("mixer.tag_editing"), true, !owner.tagGlide.active);
         if (row.instrumental)
             tag(TR("mixer.tag_instrumental"), false);
 
@@ -696,6 +713,22 @@ public:
     bool removable() const { return !row.editable || row.removable; }
     int marksWidth() const { return (row.notesToggle ? 3 : 2) * kMarkWidth + (row.notesToggle ? 2 : 1) * kMarkGap; }
 
+    // How it looked with its recording, taken when it lost it: a lead taken
+    // away is first given without its notes, then gone; what fades out where
+    // it was is this (not the empty row of that moment).
+    juce::Image lastFull;
+    double lastFullAt = 0.0;
+
+    /** Where the "Editing" tag is, in the row's space (empty: it has none). */
+    juce::Rectangle<float> editingTagBox() const
+    {
+        if (!row.hasContent || !row.editable || !row.editing)
+            return {};
+        const int width = widthOf(tagFont(), TR("mixer.tag_editing")) + 2 * kTagPad;
+        return juce::Rectangle<int>(nameArea().getRight() + 4, kLineOneY + 2, width, kLineOneHeight - 4).toFloat();
+    }
+    juce::Colour tagColour() const { return theme::track(colourFor(row.colour)); }
+
 private:
     int tagsWidth() const
     {
@@ -749,6 +782,242 @@ private:
     MixerPanel& owner;
     juce::String label, target;
 };
+
+// ---------------------------------------------------------------------------
+// The row frame and the "Editing" tag moving (motion.md section 3): the
+// selected row's frame (its fill and its border in the track's colour) to
+// the row selected, the tag to the lead put on the canvas. Each slides from
+// where it was to its place on the other row on the shared curve, its
+// colour going from one track's to the other's; the frame under the rows
+// (MixerPanel::paint), the tag over them (paintOverChildren); the rows do
+// not draw them while they move. Turned to a third row on the way, each goes
+// on from where it is. Reduce Motion: they do not move; the one fades out
+// where it was as the other fades in, 150 ms.
+
+float MixerPanel::Glide::fraction() const { return total > 0.0f ? juce::jmin(1.0f, elapsed / total) : 1.0f; }
+bool MixerPanel::Glide::done() const { return elapsed >= total; }
+
+juce::Rectangle<float> MixerPanel::Glide::boxNow() const
+{
+    if (still)
+        return to;
+    const float e = done() ? 1.0f : motion::ease(fraction());
+    return {from.getX() + (to.getX() - from.getX()) * e, from.getY() + (to.getY() - from.getY()) * e,
+            from.getWidth() + (to.getWidth() - from.getWidth()) * e,
+            from.getHeight() + (to.getHeight() - from.getHeight()) * e};
+}
+
+juce::Colour MixerPanel::Glide::colourNow() const
+{
+    return still ? toTint : fromTint.interpolatedWith(toTint, done() ? 1.0f : motion::ease(fraction()));
+}
+
+bool MixerPanel::tagMoving() const { return tagGlide.active; }
+juce::Rectangle<float> MixerPanel::movingTagBox() const { return tagGlide.active ? tagGlide.boxNow() : juce::Rectangle<float>(); }
+juce::Colour MixerPanel::movingTagColour() const { return tagGlide.active ? tagGlide.colourNow() : juce::Colour(); }
+bool MixerPanel::frameMoving() const { return frameGlide.active; }
+juce::Rectangle<float> MixerPanel::movingFrameBox() const { return frameGlide.active ? frameGlide.boxNow() : juce::Rectangle<float>(); }
+juce::Colour MixerPanel::movingFrameColour() const { return frameGlide.active ? frameGlide.colourNow() : juce::Colour(); }
+
+juce::Rectangle<float> MixerPanel::editingTagBox(const juce::String& id) const
+{
+    const auto* row = find(id);
+    if (row == nullptr)
+        return {};
+    const auto box = row->editingTagBox();
+    return box.isEmpty() ? box : box.translated(static_cast<float>(row->getX()), static_cast<float>(row->getY()));
+}
+
+juce::Rectangle<float> MixerPanel::selectionFrameBox(const juce::String& id) const
+{
+    const auto* row = find(id);
+    if (row == nullptr || id != state.selectedId || !row->get().hasContent)
+        return {};
+    return row->getBounds().toFloat().reduced(kBorder * 0.5f);
+}
+
+void MixerPanel::advanceMoves(float ms)
+{
+    bool ended = false;
+    if (rowsMove.active && rowsMove.elapsed < rowsMove.total)
+    {
+        rowsMove.elapsed = std::min(rowsMove.total, rowsMove.elapsed + ms);
+        placeRows();
+        repaint();
+        ended = rowsMove.elapsed >= rowsMove.total;
+    }
+    for (auto* glide : {&frameGlide, &tagGlide})
+    {
+        if (!glide->active || glide->done())
+            continue;
+        const auto before = glide->boxNow();
+        glide->elapsed = std::min(glide->total, glide->elapsed + ms);
+        // Where it goes, as that row slides now.
+        const auto there = glide == &frameGlide ? selectionFrameBox(glide->toId) : editingTagBox(glide->toId);
+        if (!there.isEmpty())
+            glide->to = there;
+        repaint(before.getUnion(glide->boxNow()).expanded(3.0f).getSmallestIntegerContainer());
+        ended = ended || glide->done();
+    }
+    if (!ended)
+        return;
+    // Ended off the frame's own call: the rows draw them again.
+    juce::MessageManager::callAsync([safe = juce::Component::SafePointer<MixerPanel>(this)] {
+        if (safe == nullptr)
+            return;
+        if (safe->rowsMove.active && safe->rowsMove.elapsed >= safe->rowsMove.total)
+            safe->endRowsMove();
+        for (auto* glide : {&safe->frameGlide, &safe->tagGlide})
+            if (glide->active && glide->done())
+                safe->endMove(*glide);
+    });
+}
+
+void MixerPanel::startMoveFrames()
+{
+    if (moveFrames != nullptr)
+        return;
+    moveLast = juce::Time::getMillisecondCounterHiRes();
+    moveFrames = std::make_unique<juce::VBlankAttachment>(this, [this] {
+        const double t = juce::Time::getMillisecondCounterHiRes();
+        advanceMoves(static_cast<float>(juce::jlimit(0.0, 50.0, t - moveLast)));
+        moveLast = t;
+    });
+}
+
+float MixerPanel::leavingOpacity(int index) const
+{
+    if (index < 0 || index >= rowsLeaving())
+        return 0.0f;
+    const float f = rowsMove.fraction();
+    const float gone = rowsMove.still ? f : juce::jlimit(0.0f, 1.0f, f / kLeaveBy);
+    return rowsMove.leaving[static_cast<size_t>(index)].from * (1.0f - gone * gone * (3.0f - 2.0f * gone));
+}
+
+// Each part between where it was and where it goes, on the shared curve;
+// what arrives coming in over the second half (Reduce Motion: in place, a
+// fade over all of it). At the end exactly where it goes.
+void MixerPanel::placeRows()
+{
+    const float f = rowsMove.fraction();
+    const bool atEnd = !rowsMove.active || f >= 1.0f;
+    const float e = atEnd || rowsMove.still ? 1.0f : motion::ease(f);
+    for (const auto& path : rowsMove.paths)
+    {
+        const auto& a = path.from;
+        const auto& b = path.to;
+        const auto mix = [e](int x, int y) { return juce::roundToInt(static_cast<float>(x) + (y - x) * e); };
+        path.what->setBounds(mix(a.getX(), b.getX()), mix(a.getY(), b.getY()), mix(a.getWidth(), b.getWidth()),
+                             mix(a.getHeight(), b.getHeight()));
+    }
+    for (const auto& coming : rowsMove.arriving)
+    {
+        if (coming.what == nullptr)
+            continue;
+        float shown = 1.0f;
+        if (!atEnd)
+        {
+            const float x = rowsMove.still ? f : juce::jlimit(0.0f, 1.0f, (f - kArriveFrom) / (1.0f - kArriveFrom));
+            shown = coming.from + (1.0f - coming.from) * x * x * (3.0f - 2.0f * x);
+        }
+        coming.what->setAlpha(shown);
+    }
+}
+
+void MixerPanel::endRowsMove()
+{
+    if (!rowsMove.active)
+        return;
+    rowsMove.elapsed = rowsMove.total;
+    placeRows();
+    rowsMove = {};
+    for (const auto& [what, target] : layoutTargets)
+        what->setBounds(target);
+    if (!frameGlide.active && !tagGlide.active)
+        moveFrames.reset();
+    repaint();
+    heightMayHaveChanged(); // the room the rows gone had
+}
+
+void MixerPanel::endMove(Glide& glide)
+{
+    if (!glide.active)
+        return;
+    glide.active = false;
+    if (!frameGlide.active && !tagGlide.active && !rowsMove.active)
+        moveFrames.reset();
+    repaint();
+    for (auto& row : rows) // drawn by their rows again, where the move ended
+        row->repaint();
+}
+
+void MixerPanel::follow(Glide& glide, Shown& shown, const juce::String& nowId, juce::Rectangle<float> nowBox,
+                        juce::Colour nowColour)
+{
+    const double now = juce::Time::getMillisecondCounterHiRes();
+    if (nowId.isEmpty())
+    {
+        if (shown.goneAt <= 0.0)
+            shown.goneAt = now;
+        endMove(glide);
+        return;
+    }
+    const double goneFor = shown.goneAt > 0.0 ? now - shown.goneAt : 0.0;
+    shown.goneAt = 0.0;
+    if (nowId == shown.id)
+    {
+        shown.box = nowBox; // (the same row: laid out again, perhaps)
+        shown.colour = nowColour;
+        return;
+    }
+    // From where it is (moving), else from where it was last drawn - not
+    // from long ago (a track taken away, another read in much later).
+    juce::Rectangle<float> fromBox;
+    juce::Colour fromColour;
+    if (glide.active)
+    {
+        fromBox = glide.boxNow();
+        fromColour = glide.colourNow();
+    }
+    else if (shown.id.isNotEmpty() && goneFor < kMoveMemoryMs)
+    {
+        fromBox = shown.box;
+        fromColour = shown.colour;
+    }
+    shown.id = nowId;
+    shown.box = nowBox;
+    shown.colour = nowColour;
+    if (fromBox.isEmpty() || getWidth() <= 0)
+    {
+        endMove(glide);
+        return;
+    }
+    glide.from = fromBox;
+    glide.to = nowBox;
+    glide.fromTint = fromColour;
+    glide.toTint = nowColour;
+    glide.still = motion::stillWanted()();
+    glide.elapsed = 0.0f;
+    glide.total = (glide.still ? Glide::kStillMs : Glide::kMs) * motion::slowedBy();
+    glide.active = true;
+    glide.toId = nowId;
+    moveWidth = getWidth();
+    startMoveFrames();
+    repaint();
+    for (auto& row : rows) // no longer drawn by their rows while they move
+        row->repaint();
+}
+
+namespace
+{
+void drawFrame(juce::Graphics& g, juce::Rectangle<float> box, juce::Colour colour, float opacity)
+{
+    g.setColour(selectedFill().withMultipliedAlpha(opacity));
+    g.fillRoundedRectangle(box, kCorner);
+    g.setColour(colour.withMultipliedAlpha(opacity));
+    g.drawRoundedRectangle(box, kCorner, kBorder);
+}
+} // namespace
 
 // ---------------------------------------------------------------------------
 // The panel
@@ -844,32 +1113,168 @@ void MixerPanel::setState(const State& given)
         sameRows = newState.rows[i].id == state.rows[i].id;
     state = std::move(newState);
     applyState(!sameRows);
+
+    // The "Editing" tag and the selected row's frame now, where the rows
+    // draw them. A lead coming onto the canvas is given first without its
+    // notes (no tag, no frame on its row yet): they move when the row has
+    // them, from where they were last drawn.
+    juce::String tagId, frameId;
+    juce::Rectangle<float> tagBox, frameBox;
+    juce::Colour tagColour, frameColour;
+    for (const auto& row : state.rows)
+    {
+        const auto colour = theme::track(colourFor(row.colour));
+        if (row.editable && row.editing)
+            if (const auto box = editingTagBox(row.id); !box.isEmpty())
+            {
+                tagId = row.id;
+                tagBox = box;
+                tagColour = colour;
+            }
+        if (const auto box = selectionFrameBox(row.id); !box.isEmpty())
+        {
+            frameId = row.id;
+            frameBox = box;
+            frameColour = colour;
+        }
+    }
+    follow(frameGlide, frameShown, frameId, frameBox, frameColour);
+    follow(tagGlide, tagShown, tagId, tagBox, tagColour);
 }
 
 void MixerPanel::applyState(bool rebuilt)
 {
+    // Rows come or gone, on screen, to a list that had some: a move from
+    // where each part is now (motion.md section 3).
+    const bool moves = rebuilt && !rows.empty() && getWidth() > 0 && (isShowing() || movesWhenHidden);
+    std::vector<std::pair<juce::Component*, juce::Rectangle<int>>> before;
+    std::vector<RowsMove::Leaving> leaving;
+    if (moves)
+    {
+        for (auto& row : rows)
+            before.push_back({row.get(), row->getBounds()});
+        before.push_back({addTrackRow.get(), addTrackRow->getBounds()});
+        before.push_back({&wizardButton, wizardButton.getBounds()});
+        for (auto& row : rows)
+        {
+            bool stays = false;
+            for (const auto& given : state.rows)
+                stays = stays || given.id == row->get().id;
+            if (!stays && !row->getBounds().isEmpty())
+            {
+                const bool justEmptied = row->lastFull.isValid() &&
+                                         juce::Time::getMillisecondCounterHiRes() - row->lastFullAt < kMoveMemoryMs;
+                leaving.push_back({justEmptied ? row->lastFull
+                                               : row->createComponentSnapshot(
+                                                     row->getLocalBounds(), true,
+                                                     juce::Component::getApproximateScaleFactorForComponent(row.get())),
+                                   row->getBounds(), row->getAlpha()});
+            }
+        }
+        // (Ones still fading out from a move before: on from where they are.)
+        for (int i = 0; i < rowsLeaving(); ++i)
+            leaving.push_back({rowsMove.leaving[static_cast<size_t>(i)].picture, rowsMove.leaving[static_cast<size_t>(i)].at,
+                               leavingOpacity(i)});
+    }
+    if (!moves && (rebuilt || rows.size() != state.rows.size()))
+        endRowsMove(); // (before any row it moves is gone)
     if (rebuilt || rows.size() != state.rows.size())
     {
-        rows.clear();
-        for (size_t i = 0; i < state.rows.size(); ++i)
+        // The rows that stay are the same rows (they move); the others go.
+        std::vector<std::unique_ptr<TrackRow>> kept;
+        for (const auto& given : state.rows)
         {
-            rows.push_back(std::make_unique<TrackRow>(*this));
-            addAndMakeVisible(*rows.back());
+            std::unique_ptr<TrackRow> row;
+            for (auto& old : rows)
+                if (old != nullptr && old->get().id == given.id)
+                {
+                    row = std::move(old);
+                    break;
+                }
+            if (row == nullptr)
+            {
+                row = std::make_unique<TrackRow>(*this);
+                addAndMakeVisible(*row);
+            }
+            kept.push_back(std::move(row));
         }
+        rows = std::move(kept);
     }
     for (size_t i = 0; i < rows.size(); ++i)
-        rows[i]->set(state.rows[i], shownPlace(i), state.rows[i].id == state.selectedId);
+    {
+        auto& row = *rows[i];
+        if (row.get().hasContent && !state.rows[i].hasContent && row.get().id == state.rows[i].id &&
+            !row.getBounds().isEmpty() && (isShowing() || movesWhenHidden))
+        {
+            row.lastFull = row.createComponentSnapshot(row.getLocalBounds(), true,
+                                                       juce::Component::getApproximateScaleFactorForComponent(&row));
+            row.lastFullAt = juce::Time::getMillisecondCounterHiRes();
+        }
+        row.set(state.rows[i], shownPlace(i), state.rows[i].id == state.selectedId);
+    }
     if (dropTarget.isNotEmpty() && dropTarget != "+" && find(dropTarget) == nullptr)
         dropTarget.clear();
-    resized();
+    if (moves)
+    {
+        const int heldHeight = rowsMove.active ? rowsMove.heldHeight : lastHeight;
+        std::vector<juce::Component*> wasArriving;
+        std::vector<float> wasAt;
+        for (const auto& coming : rowsMove.arriving)
+            if (coming.what != nullptr)
+            {
+                wasArriving.push_back(coming.what.getComponent());
+                wasAt.push_back(coming.what->getAlpha());
+            }
+        rowsMove = {};
+        rowsMove.heldHeight = heldHeight;
+        resized(); // (the places they go: layoutTargets)
+        for (const auto& [what, target] : layoutTargets)
+        {
+            bool was = false;
+            for (const auto& [old, at] : before)
+                if (old == what)
+                {
+                    was = true;
+                    if (at != target)
+                        rowsMove.paths.push_back({what, at, target});
+                }
+            if (!was)
+                rowsMove.arriving.push_back({what, 0.0f});
+        }
+        for (size_t i = 0; i < wasArriving.size(); ++i) // half in from a move before: on from there
+        {
+            bool listed = false;
+            for (const auto& coming : rowsMove.arriving)
+                listed = listed || coming.what == wasArriving[i];
+            bool stays = false;
+            for (const auto& [what, target] : layoutTargets)
+                stays = stays || what == wasArriving[i];
+            if (!listed && stays)
+                rowsMove.arriving.push_back({wasArriving[i], wasAt[i]});
+        }
+        rowsMove.leaving = std::move(leaving);
+        rowsMove.still = motion::stillWanted()();
+        rowsMove.total = (rowsMove.still ? RowsMove::kStillMs : RowsMove::kMs) * motion::slowedBy();
+        rowsMove.active = !rowsMove.paths.empty() || !rowsMove.arriving.empty() || !rowsMove.leaving.empty();
+        if (rowsMove.active)
+        {
+            moveWidth = getWidth();
+            placeRows();
+            startMoveFrames();
+        }
+    }
+    else
+        resized();
     repaint();
     heightMayHaveChanged();
 }
 
 int MixerPanel::getPreferredHeight() const
 {
-    return topInset + static_cast<int>(state.rows.size()) * (kRowHeight + kRowGap) + kAddHeight + kCardGap +
-           kButtonHeight;
+    const int height = topInset + static_cast<int>(state.rows.size()) * (kRowHeight + kRowGap) + kAddHeight +
+                       kCardGap + kButtonHeight;
+    // Rows gone: the room kept till the ones below have slid up into it.
+    return rowsMove.active ? std::max(height, rowsMove.heldHeight) : height;
 }
 
 void MixerPanel::setTopInset(int pixels)
@@ -895,17 +1300,79 @@ void MixerPanel::heightMayHaveChanged()
 
 void MixerPanel::resized()
 {
+    if (getWidth() != moveWidth) // (their places were in the old layout)
+    {
+        endMove(frameGlide);
+        endMove(tagGlide);
+        endRowsMove();
+    }
+    layoutTargets.clear();
     int y = topInset;
     for (auto& row : rows)
     {
-        row->setBounds(0, y, getWidth(), kRowHeight);
+        layoutTargets.push_back({row.get(), {0, y, getWidth(), kRowHeight}});
         y += kRowHeight + kRowGap;
     }
-    addTrackRow->setBounds(0, y, getWidth(), kAddHeight);
-    wizardButton.setBounds(0, y + kAddHeight + kCardGap, getWidth(), kButtonHeight);
+    layoutTargets.push_back({addTrackRow.get(), {0, y, getWidth(), kAddHeight}});
+    layoutTargets.push_back({&wizardButton, {0, y + kAddHeight + kCardGap, getWidth(), kButtonHeight}});
+    for (const auto& [what, target] : layoutTargets)
+    {
+        bool moving = false;
+        for (auto& path : rowsMove.paths)
+            if (path.what == what)
+            {
+                path.to = target; // (laid out again on the way: where it goes now)
+                moving = true;
+            }
+        if (!moving || !rowsMove.active)
+            what->setBounds(target);
+    }
+    if (rowsMove.active)
+        placeRows();
+    if (const auto box = editingTagBox(tagShown.id); !box.isEmpty())
+        tagShown.box = box;
+    if (const auto box = selectionFrameBox(frameShown.id); !box.isEmpty())
+        frameShown.box = box;
 }
 
-void MixerPanel::paint(juce::Graphics&) {}
+void MixerPanel::paint(juce::Graphics& g)
+{
+    // Rows taken away, fading where they were (under the rows sliding up).
+    for (int i = 0; i < rowsLeaving(); ++i)
+    {
+        const auto& gone = rowsMove.leaving[static_cast<size_t>(i)];
+        g.setOpacity(leavingOpacity(i));
+        g.drawImage(gone.picture, gone.at.toFloat());
+    }
+    g.setOpacity(1.0f);
+    // The selected row's frame on its way (under the rows).
+    if (!frameGlide.active)
+        return;
+    if (frameGlide.still)
+    {
+        const float f = frameGlide.fraction();
+        drawFrame(g, frameGlide.from, frameGlide.fromTint, 1.0f - f);
+        drawFrame(g, frameGlide.to, frameGlide.toTint, f);
+        return;
+    }
+    drawFrame(g, frameGlide.boxNow(), frameGlide.colourNow(), 1.0f);
+}
+
+void MixerPanel::paintOverChildren(juce::Graphics& g)
+{
+    // The "Editing" tag on its way (over the rows).
+    if (!tagGlide.active)
+        return;
+    const auto text = TR("mixer.tag_editing");
+    if (tagGlide.still)
+    {
+        const float f = tagGlide.fraction();
+        drawTag(g, tagGlide.from, text, tagGlide.fromTint, true, 1.0f - f);
+        drawTag(g, tagGlide.to, text, tagGlide.toTint, true, f);
+        return;
+    }
+    drawTag(g, tagGlide.boxNow(), text, tagGlide.colourNow(), true);
+}
 
 MixerPanel::TrackRow* MixerPanel::find(const juce::String& id)
 {

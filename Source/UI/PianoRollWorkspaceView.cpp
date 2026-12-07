@@ -146,10 +146,7 @@ PianoRollWorkspaceView::PianoRollWorkspaceView(PianoRollComponent &piano)
                                       juce::dontSendNotification);
   overviewToggleButton.onClick = [this]()
   {
-    overviewVisible = overviewToggleButton.getToggleState();
-    updateOverviewVisibility();
-    if (onOverviewVisibilityChanged)
-      onOverviewVisibilityChanged(overviewVisible);
+    showOverview(overviewToggleButton.getToggleState());
   };
 
   addAndMakeVisible(pianoCard);
@@ -186,19 +183,28 @@ void PianoRollWorkspaceView::resized()
   auto bounds = getLocalBounds();
 
   const float progress = juce::jlimit(0.0f, 1.0f, overviewAnimationProgress);
-  if (progress > 0.001f)
+  // The floating controls go with the overview's own height (where they
+  // were before, at both ends).
+  const int controlsLift =
+      static_cast<int>(std::round(static_cast<float>(overviewHeight + cardGap) * progress));
+  if (overviewCard.isVisible())
   {
-    const int animatedOverviewHeight =
-        static_cast<int>(std::round(static_cast<float>(overviewHeight) * progress));
+    // While the overview is out or moving, the piano roll has no scroll bar
+    // of its own: what it leaves is the scroll bar's height more than the
+    // overview's (closed: the scroll bar's), so the roll's content is as
+    // tall the moment the bar comes or goes (the user, 2026-12-07: closed,
+    // the waveform went back the other way a little before it stopped).
+    const auto fullBounds = bounds;
+    const float open = static_cast<float>(overviewHeight + cardGap);
+    const float shut = static_cast<float>(APP_SCROLLBAR_THICKNESS);
+    const int left = static_cast<int>(std::round(shut + (open - shut) * progress));
+    bounds.removeFromBottom(left);
     const int animatedGap =
         static_cast<int>(std::round(static_cast<float>(cardGap) * progress));
-    const auto fullBounds = bounds;
-
-    bounds.removeFromBottom(animatedOverviewHeight + animatedGap);
 
     auto overviewBounds = juce::Rectangle<int>(
         fullBounds.getX(),
-        fullBounds.getBottom() - animatedOverviewHeight,
+        bounds.getBottom() + animatedGap,
         fullBounds.getWidth(), overviewHeight);
     overviewBounds.removeFromLeft(thumbnailOuterHorizontalPadding);
     overviewBounds.removeFromRight(thumbnailOuterHorizontalPadding);
@@ -211,8 +217,10 @@ void PianoRollWorkspaceView::resized()
   }
 
   pianoCard.setBounds(bounds);
+  if (overviewVeil != nullptr)
+    overviewVeil->setBounds(getLocalBounds());
 
-  auto overlay = pianoCard.getBounds();
+  auto overlay = pianoCard.getBounds().withBottom(getHeight() - controlsLift);
   const int sliderBottom = overlay.getBottom() - floatingControlInset - 3;
   const int sliderRight = overlay.getRight() - floatingControlInset;
   const int zoomXHeight = floatingSliderThickness;
@@ -587,6 +595,7 @@ void PianoRollWorkspaceView::setOverviewVisible(bool visible)
   overviewVisible = visible;
   overviewToggleButton.setToggleState(visible, juce::dontSendNotification);
   overviewAnimationActive = false;
+  overviewFrames.reset();
   overviewAnimationProgress = visible ? 1.0f : 0.0f;
   overviewCard.setVisible(visible);
   overviewPanel.setVisible(visible);
@@ -595,10 +604,38 @@ void PianoRollWorkspaceView::setOverviewVisible(bool visible)
   repaint();
 }
 
+void PianoRollWorkspaceView::showOverview(bool show)
+{
+  overviewToggleButton.setToggleState(show, juce::dontSendNotification);
+  if (show == overviewVisible && !overviewAnimationActive)
+    return;
+  overviewVisible = show;
+  updateOverviewVisibility();
+  if (onOverviewVisibilityChanged)
+    onOverviewVisibilityChanged(overviewVisible);
+}
+
 void PianoRollWorkspaceView::updateOverviewVisibility()
 {
+  const bool still = motion::stillWanted()();
+  if (still && isShowing() && getWidth() > 0 && getHeight() > 0)
+  {
+    // Reduce Motion: the old layout laid over the new, faded off it.
+    overviewVeil = std::make_unique<FadeVeil>(*this);
+    overviewVeil->setBounds(getLocalBounds());
+    addAndMakeVisible(*overviewVeil);
+    overviewVeil->onDone = [this] { overviewVeil.reset(); };
+    overviewVeil->start();
+  }
+
+  const float target = overviewVisible ? 1.0f : 0.0f;
   overviewAnimationStartProgress = overviewAnimationProgress;
-  overviewAnimationStartMs = juce::Time::getMillisecondCounter();
+  overviewAnimationElapsed = 0.0f;
+  // Turned round part way: the rest of the way in its share of the time
+  // (not less than a third of it).
+  const float distance = std::abs(target - overviewAnimationProgress);
+  overviewAnimationTotal =
+      std::max(1.0f, kOverviewSlideMs * std::max(0.35f, distance)) * motion::slowedBy();
   overviewAnimationActive = true;
 
   if (overviewVisible)
@@ -608,48 +645,69 @@ void PianoRollWorkspaceView::updateOverviewVisibility()
     pianoRoll.setHorizontalScrollBarVisible(false);
   }
 
+  if (still || (!isShowing() && !overviewSlidesWhenHidden))
+  {
+    overviewFrames.reset();
+    overviewAnimationProgress = target;
+    overviewAnimationActive = false;
+    overviewSlideEnded();
+    return;
+  }
+  if (overviewFrames == nullptr)
+  {
+    overviewLastFrameMs = juce::Time::getMillisecondCounterHiRes();
+    overviewFrames = std::make_unique<juce::VBlankAttachment>(this, [this] {
+      const double now = juce::Time::getMillisecondCounterHiRes();
+      advanceOverview(static_cast<float>(juce::jlimit(0.0, 50.0, now - overviewLastFrameMs)));
+      overviewLastFrameMs = now;
+    });
+  }
   resized();
   repaint();
 }
 
-void PianoRollWorkspaceView::updateOverviewAnimation()
+void PianoRollWorkspaceView::advanceOverview(float ms)
 {
   if (!overviewAnimationActive)
     return;
 
   const float target = overviewVisible ? 1.0f : 0.0f;
-  const auto now = juce::Time::getMillisecondCounter();
-  const float elapsed =
-      static_cast<float>(now - overviewAnimationStartMs) /
-      static_cast<float>(overviewAnimationMs);
-  const float t = juce::jlimit(0.0f, 1.0f, elapsed);
-  const float eased = 1.0f - std::pow(1.0f - t, 3.0f);
-
+  overviewAnimationElapsed += ms;
+  const float t = juce::jlimit(0.0f, 1.0f, overviewAnimationElapsed / overviewAnimationTotal);
   overviewAnimationProgress =
       overviewAnimationStartProgress +
-      (target - overviewAnimationStartProgress) * eased;
+      (target - overviewAnimationStartProgress) * motion::ease(t);
 
-  if (t >= 1.0f)
+  if (t < 1.0f)
   {
-    overviewAnimationProgress = target;
-    overviewAnimationActive = false;
-
-    if (!overviewVisible)
-    {
-      overviewCard.setVisible(false);
-      overviewPanel.setVisible(false);
-      pianoRoll.setHorizontalScrollBarVisible(true);
-    }
+    resized();
+    repaint();
+    return;
   }
+  overviewAnimationProgress = target; // the end exactly (motion.md section 2 item 8)
+  overviewAnimationActive = false;
+  overviewSlideEnded();
+  // Off the frame's own call (it is the attachment's).
+  juce::MessageManager::callAsync([safe = juce::Component::SafePointer<PianoRollWorkspaceView>(this)] {
+    if (safe != nullptr && !safe->overviewAnimationActive)
+      safe->overviewFrames.reset();
+  });
+}
 
+void PianoRollWorkspaceView::overviewSlideEnded()
+{
+  if (!overviewVisible)
+  {
+    overviewCard.setVisible(false);
+    overviewPanel.setVisible(false);
+    pianoRoll.setHorizontalScrollBarVisible(true);
+  }
   resized();
   repaint();
 }
 
 void PianoRollWorkspaceView::timerCallback()
 {
-  updateOverviewAnimation();
-
   const float pps = pianoRoll.getPixelsPerSecond();
   if (zoomXSlider.getMinimum() != CoordinateMapper::minPixelsPerSecond)
     zoomXSlider.setRange(CoordinateMapper::minPixelsPerSecond, MAX_PIXELS_PER_SECOND, 0.1);

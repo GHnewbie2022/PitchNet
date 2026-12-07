@@ -31,4 +31,19 @@ void dismissPopup();
 // uses it so a second press closes the popup instead of reopening it.
 bool dismissIfShowing();
 
+// How it comes and goes (motion.md section 3): it slides down from under
+// the toolbar (its parent's top edge cuts it) and back up, kSlideMs on the
+// shared curve, stepped by the screen's frames; turned round part way, from
+// where it is. Reduce Motion: it fades in and out over kStillMs instead.
+// Unseen (its parent on no window), it is at its end at once.
+constexpr float kSlideMs = 300.0f, kStillMs = 150.0f;
+// The popup last shown, open or on its way out (tests).
+juce::Component *lastPopup();
+// How far it is in: 0 gone, 1 in place (tests).
+float lastPopupShown();
+// One step of `ms` for the popup last shown (the screen's frames; tests).
+void advanceLastPopup(float ms);
+// Tests: let it move with its parent on no window.
+void setSlidesWhenHidden(bool run);
+
 } // namespace QuantizePitchDialog

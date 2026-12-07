@@ -36,7 +36,7 @@ struct ExportSettings {
   ExportFormat format = ExportFormat::wav;
   int sampleRate = SAMPLE_RATE;
   int channels = 1;
-  int bitsPerSample = 16;
+  int bitsPerSample = 24; // the user, 2026-12-07: 預設 24 bit
 };
 
 juce::String getFormatDisplayName(ExportFormat format);

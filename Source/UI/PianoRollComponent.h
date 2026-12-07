@@ -25,6 +25,8 @@
 #include "PianoRoll/PitchToolHandles.h"
 #include "PianoRoll/PianoRollViewState.h"
 #include "PianoRoll/ScrollZoomController.h"
+#include "PianoRoll/ViewGlide.h"
+#include "Components/FadeVeil.h"
 #include "Buttons.h"
 #include "RegionPreview.h"
 
@@ -172,6 +174,23 @@ public:
   // in one horizontal step centred on the playhead instead.
   bool zoomToNotes();
   void zoomToFullLength();
+  // The same as the keys do them (Shift+S, Shift+F): the view glides there
+  // (motion.md section 3, ViewGlide); Reduce Motion: there at once, the old
+  // view faded off it; unseen, there at once. The two above jump (scripts).
+  bool glideToNotes();
+  void glideToFullLength();
+  bool viewGliding() const { return viewGlide.active; }
+  // Its zoom at the end (now, when not gliding).
+  float viewGoingToPixelsPerSecond() const { return viewGlide.active ? viewGlideEnd.pixelsPerSecond : pixelsPerSecond; }
+  // Where it is: the glide stops (the user's own scroll, zoom or click).
+  void stopViewGlide();
+  // One step of `ms` (the screen's frames; tests).
+  void advanceViewGlide(float ms);
+  // Tests: glide with no window.
+  void setViewGlideWhenHidden(bool run) { viewGlideWhenHidden = run; }
+  // The Reduce Motion fade (tests).
+  FadeVeil *zoomFade() const { return zoomVeil.get(); }
+  ViewGlide::View currentView() const;
   float getPixelsPerSecond() const { return pixelsPerSecond; }
   float getPixelsPerSemitone() const { return pixelsPerSemitone; }
 
@@ -278,6 +297,13 @@ public:
   double timelineToProject(double timelineSeconds) const;
   void setTimelineBeatSignature(int numerator, int denominator);
   void setTimelineTempoBpm(double bpm);
+  // The standalone: the ruler, the grid and the snapping count bars from the
+  // project's first bar (Project::getTimelineBarOneSeconds) while the ruler
+  // shows beats - the display offset is then minus that; in seconds it is 0.
+  // The plug-in leaves the offset to the host (off).
+  void setBarOneFromProject(bool on);
+  void setTimelineBarOneSeconds(double seconds);
+  void applyBarOneOffset();
   void setTimelineGridDivision(TimelineGridDivision division);
   // The adaptive grid's step at the present zoom (AdaptiveGrid.h); the
   // grid in use when the division is Adaptive.
@@ -437,6 +463,9 @@ public:
   // to the plugin before the render lands. The argument mirrors
   // UndoableAction::requiresAudioResynthesis().
   std::function<void(bool requiresResynthesis)> onHistoryActionApplied;
+  // A press on the canvas, before it edits anything (the sound history takes
+  // the sound an edit starts from, SoundHistory.h).
+  std::function<void()> onEditGestureStart;
   std::function<void()> onPitchPreviewRenderRequested;
   std::function<void()> onPitchEditCommitted;
   std::function<void(const Note &)> onNoteDragAudition;
@@ -513,6 +542,23 @@ private:
   const MainViewRegionPreview *findActiveRegionPreview() const;
   bool previewContains(const MainViewRegionPreview &region,
                        double projectSeconds) const;
+  // The view's exact zoom and scroll (a glide's ends).
+  struct ViewPlace
+  {
+    float pixelsPerSecond = 0.0f, pixelsPerSemitone = 0.0f;
+    double scrollX = 0.0, scrollY = 0.0;
+  };
+  ViewPlace viewPlace() const;
+  void putView(const ViewPlace &place);
+  void putView(const ViewGlide::View &view);
+  void viewMoved();
+  template <typename Jump> bool glideBy(Jump jump);
+  ViewGlide viewGlide;
+  ViewPlace viewGlideEnd;
+  std::unique_ptr<juce::VBlankAttachment> viewGlideFrames;
+  double viewGlideLastMs = 0.0;
+  bool viewGlideWhenHidden = false;
+  std::unique_ptr<FadeVeil> zoomVeil;
   double clampScrollX(double x) const;
   // The active region's span in project time, only in Track mode.
   std::optional<std::pair<double, double>> getTrackModeActiveSpan() const;
@@ -893,6 +939,7 @@ private:
   bool middleButtonScrubActive = false;
   MainViewRegionPreviewList regionPreviews;
   bool trackViewMode = false;
+  bool barOneFromProject = false;
   double regionPreviewsEndSeconds = 0.0;
   // Set when a click only activated another region (its project was not
   // ready yet), so the rest of that gesture must not edit anything.

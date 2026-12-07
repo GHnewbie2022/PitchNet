@@ -872,10 +872,36 @@ void WizardOverlay::paint(juce::Graphics& g)
         break;
     }
     case wizard::Page::analysing:
+    {
         g.setColour(wizardui::kText());
         g.setFont(AppFont::getFont(15.0f));
-        g.drawText(TR("wizard.analysing"), area, juce::Justification::centred, true);
+        const auto step = progressStep.isNotEmpty() ? progressStep : TR("wizard.analysing");
+        if (progressFraction < 0.0)
+        {
+            g.drawText(step, area, juce::Justification::centred, true);
+            break;
+        }
+        // The step, and under it the bar of the whole, as the app's own
+        // progress box draws it.
+        auto inner = area.withSizeKeepingCentre(area.getWidth(), 56);
+        g.drawText(step, inner.removeFromTop(24), juce::Justification::centred, true);
+        inner.removeFromTop(12);
+        const auto bar = inner.removeFromTop(20).withSizeKeepingCentre(juce::jmin(420, inner.getWidth()), 20).toFloat();
+        g.setColour(theme::grey(0xFF191717u));
+        g.fillRoundedRectangle(bar, bar.getHeight() * 0.5f);
+        const auto room = bar.reduced(2.0f);
+        const auto fill = room.withWidth(room.getWidth() * static_cast<float>(progressFraction));
+        if (fill.getWidth() > 0.0f)
+        {
+            g.setColour(theme::grey(0xFF9A9A9Au));
+            g.fillRoundedRectangle(fill, room.getHeight() * 0.5f);
+        }
+        g.setColour(theme::grey(0xFFEFEFEFu));
+        g.setFont(juce::Font(juce::FontOptions(12.0f)).boldened());
+        g.drawText(juce::String(juce::roundToInt(progressFraction * 100.0)) + "%", bar.toNearestInt(),
+                   juce::Justification::centred, false);
         break;
+    }
     case wizard::Page::nextStep:
         title(TR("wizard.next_title"));
         break;

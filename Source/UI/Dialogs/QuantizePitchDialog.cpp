@@ -4,10 +4,14 @@
 #include "../Components/StyledWidgets.h"
 #include "../../Utils/Localization.h"
 #include "../../Utils/UI/Theme.h"
+#include "../Components/Motion.h"
+#include <algorithm>
+#include <memory>
 #include <utility>
 
 namespace QuantizePitchDialog {
 namespace {
+bool slidesWhenHidden = false;
 
 class Content final : public juce::Component
 {
@@ -76,9 +80,63 @@ public:
   }
 
   void cancel() { finish(false); }
+
+  /** Placed at `rest` (in its parent), coming in from out of sight. */
+  void comeIn(juce::Rectangle<int> rest)
+  {
+    restBounds = rest;
+    still = motion::stillWanted()();
+    if (!moves())
+    {
+      shown = 1.0f;
+      place();
+      return;
+    }
+    shown = 0.0f;
+    place();
+    runTo(1.0f);
+  }
+
+  float shownNow() const { return shown; }
+
+  /** One step of `ms` (the screen's frames; tests). */
+  void advance(float ms)
+  {
+    if (!sliding)
+      return;
+    elapsed += ms;
+    const float f = juce::jlimit(0.0f, 1.0f, elapsed / total);
+    shown = from + (to - from) * (still ? f : motion::ease(f));
+    if (f >= 1.0f)
+    {
+      shown = to; // the end exactly (motion.md section 2 item 8)
+      sliding = false;
+    }
+    place();
+    if (sliding)
+      return;
+    // Off the frame's own call (it is the attachment's).
+    juce::MessageManager::callAsync([safeThis = juce::Component::SafePointer<Content>(this)]
+    {
+      if (auto *content = safeThis.getComponent(); content != nullptr && !content->sliding)
+      {
+        content->frames.reset();
+        if (content->finished && content->shown <= 0.0f)
+          removeAndDelete(content);
+      }
+    });
+  }
+
+  static void removeAndDelete(Content *content)
+  {
+    if (auto *parent = content->getParentComponent())
+      parent->removeChildComponent(content);
+    delete content;
+  }
   // Removal comes a moment after finishing, so a finished popup may still
   // be on screen; it no longer counts as open.
   bool isOpen() const { return !finished; }
+  bool isFinished() const { return finished; }
 
   void paint(juce::Graphics &g) override
   {
@@ -126,6 +184,13 @@ private:
     finished = true;
     if (onComplete)
       onComplete(accepted);
+    if (moves() && shown > 0.0f)
+    {
+      // Back up out of sight, then gone; it takes no clicks on the way.
+      setInterceptsMouseClicks(false, false);
+      runTo(0.0f);
+      return;
+    }
     auto safeThis = juce::Component::SafePointer<Content>(this);
     juce::MessageManager::callAsync([safeThis]
     {
@@ -136,6 +201,48 @@ private:
         delete content;
       }
     });
+  }
+
+  bool moves() const
+  {
+    auto *parent = getParentComponent();
+    return parent != nullptr && (parent->isShowing() || slidesWhenHidden);
+  }
+
+  void runTo(float target)
+  {
+    from = shown;
+    to = target;
+    elapsed = 0.0f;
+    // From part way: its share of the time (not less than a third of it).
+    const float whole = still ? kStillMs : kSlideMs;
+    total = std::max(1.0f, whole * std::max(0.35f, std::abs(target - shown))) * motion::slowedBy();
+    sliding = true;
+    if (frames == nullptr)
+    {
+      lastFrameMs = juce::Time::getMillisecondCounterHiRes();
+      frames = std::make_unique<juce::VBlankAttachment>(this, [this]
+      {
+        const double now = juce::Time::getMillisecondCounterHiRes();
+        advance(static_cast<float>(juce::jlimit(0.0, 50.0, now - lastFrameMs)));
+        lastFrameMs = now;
+      });
+    }
+  }
+
+  // Where it is now: moved up by what is not yet in (Reduce Motion: in
+  // place, as transparent as it is not in).
+  void place()
+  {
+    if (still)
+    {
+      setBounds(restBounds);
+      setAlpha(shown);
+      return;
+    }
+    setAlpha(1.0f);
+    const int up = juce::roundToInt(static_cast<float>(restBounds.getBottom()) * (1.0f - shown));
+    setBounds(restBounds.translated(0, -up));
   }
 
   void previewCorrection()
@@ -175,9 +282,16 @@ private:
   StyledToggleButton snapToScale;
   juce::TextButton cancelButton, okButton;
   bool finished = false;
+  juce::Rectangle<int> restBounds;
+  float shown = 1.0f, from = 0.0f, to = 1.0f, elapsed = 0.0f, total = 1.0f;
+  bool sliding = false, still = false;
+  std::unique_ptr<juce::VBlankAttachment> frames;
+  double lastFrameMs = 0.0;
 };
 
 juce::Component::SafePointer<Content> activePopup;
+// The one last shown, also while it goes (a new one replaces it at once).
+juce::Component::SafePointer<Content> newestPopup;
 } // namespace
 
 void dismissPopup()
@@ -207,6 +321,9 @@ void showPopup(juce::Component *parent, juce::Rectangle<int> anchorBounds,
     return;
 
   dismissPopup();
+  // One still on its way out goes now: the new one comes in where it was.
+  if (auto *going = newestPopup.getComponent(); going != nullptr && going->isFinished())
+    Content::removeAndDelete(going);
 
   constexpr int width = 374;
   constexpr int height = 124;
@@ -221,9 +338,26 @@ void showPopup(juce::Component *parent, juce::Rectangle<int> anchorBounds,
   const int y = juce::jlimit(0, juce::jmax(0, bounds.getHeight() - height),
                              anchorBounds.getY());
   parent->addAndMakeVisible(content);
-  content->setBounds(x, y, width, height);
   content->toFront(false);
+  content->comeIn({x, y, width, height});
   activePopup = content;
+  newestPopup = content;
 }
+
+juce::Component *lastPopup() { return newestPopup.getComponent(); }
+
+float lastPopupShown()
+{
+  auto *content = newestPopup.getComponent();
+  return content != nullptr ? content->shownNow() : 0.0f;
+}
+
+void advanceLastPopup(float ms)
+{
+  if (auto *content = newestPopup.getComponent())
+    content->advance(ms);
+}
+
+void setSlidesWhenHidden(bool run) { slidesWhenHidden = run; }
 
 } // namespace QuantizePitchDialog

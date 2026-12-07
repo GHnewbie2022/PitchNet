@@ -310,7 +310,7 @@ public:
     setupCombo(sampleRateBox, sampleRateLabel, TR("settings.sample_rate"),
                {"22050", "32000", "44100", "48000"}, srId);
     setupCombo(bitDepthBox, bitDepthLabel, TR("export.bit_depth"),
-               {"16", "24", "32"}, 1);
+               {"16", "24", "32"}, 2); // 24 bit unless chosen otherwise
     const juce::StringArray channelItems{TR("settings.mono"),
                                         TR("settings.stereo")};
     setupCombo(channelsBox, channelsLabel, TR("settings.output_channels"),

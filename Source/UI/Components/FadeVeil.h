@@ -20,11 +20,18 @@ public:
 
     std::function<void()> onDone;
 
-    /** How `under` looks now, at its pixels' own scale. */
-    explicit FadeVeil(juce::Component& under)
+    /** How `under` looks now, at its pixels' own scale; fading over `ms`
+     *  (Reduce Motion: kStillFadeMs). */
+    /** How the old picture goes: on the shared curve (most of it gone in the
+     *  first quarter), at a constant rate, evenly (slow at both ends, half
+     *  at half the time), or half way between the shared curve and the even
+     *  fade. */
+    enum class Curve { shared, linear, even, between };
+
+    explicit FadeVeil(juce::Component& under, float ms = kFadeMs, Curve how = Curve::shared)
         : picture(under.createComponentSnapshot(under.getLocalBounds(), true,
                                                 juce::Component::getApproximateScaleFactorForComponent(&under))),
-          total(motion::stillWanted()() ? kStillFadeMs : kFadeMs)
+          total((motion::stillWanted()() ? kStillFadeMs : ms) * motion::slowedBy()), curve(how)
     {
         setInterceptsMouseClicks(false, false);
         setAlwaysOnTop(true);
@@ -42,7 +49,19 @@ public:
     }
 
     /** How much of the old picture is still there (1 at first, 0 done). */
-    float opacity() const { return 1.0f - motion::ease(elapsed / total); }
+    float opacity() const
+    {
+        const float f = juce::jlimit(0.0f, 1.0f, elapsed / total);
+        const float evenly = f * f * (3.0f - 2.0f * f);
+        switch (curve)
+        {
+            case Curve::linear: return 1.0f - f;
+            case Curve::even: return 1.0f - evenly;
+            case Curve::between: return 1.0f - (motion::ease(f) + evenly) * 0.5f;
+            case Curve::shared: break;
+        }
+        return 1.0f - motion::ease(f);
+    }
     bool done() const { return elapsed >= total; }
 
     /** One step of `ms` (the screen's frames; tests). */
@@ -76,6 +95,7 @@ public:
 private:
     juce::Image picture;
     const float total;
+    const Curve curve;
     float elapsed = 0.0f;
     std::unique_ptr<juce::VBlankAttachment> frames;
     double last = 0.0;

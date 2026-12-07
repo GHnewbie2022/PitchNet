@@ -85,6 +85,8 @@ juce::PopupMenu MenuHandler::getMenuForIndex(int menuIndex, const juce::String& 
                 menu.addCommandItem(commandManager, CommandIDs::toggleSnap);
                 menu.addCommandItem(commandManager, CommandIDs::soloEditedTrack);
                 menu.addCommandItem(commandManager, CommandIDs::muteEditedTrack);
+                menu.addCommandItem(commandManager, CommandIDs::toggleMetronome);
+                menu.addCommandItem(commandManager, CommandIDs::barAtPlayhead);
                 menu.addSeparator();
                 menu.addCommandItem(commandManager, CommandIDs::fourierFilter);
                 menu.addSeparator();

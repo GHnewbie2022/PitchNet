@@ -112,6 +112,58 @@ int main()
     preview.seek(10.0);
     CHECK(std::abs(preview.position() - 2.0) < 1e-9);
 
+    // Moved while it plays (the user, 2026-12-07: a hard cut otherwise): the
+    // old place fades out as the new one fades in over 10 ms, equal power;
+    // after it, the new place's level exactly (the filter started on the
+    // file around it). b is 0.1 to 1 s and 0.05 after, at 44.1 kHz.
+    {
+        StemPreview moving(nullptr);
+        CHECK(moving.setFiles({b}));
+        moving.prepareToPlay(512, 48000.0);
+        moving.play();
+        for (int i = 0; i < 20; ++i)
+            block(moving);
+        const auto steps = [&](int samples, float& last, float& first, float& end, float& at240) {
+            juce::AudioBuffer<float> out(2, samples);
+            juce::AudioSourceChannelInfo info(&out, 0, samples);
+            moving.getNextAudioBlock(info);
+            float worst = std::abs(out.getSample(0, 0) - last);
+            for (int i = 1; i < samples; ++i)
+                worst = std::max(worst, std::abs(out.getSample(0, i) - out.getSample(0, i - 1)));
+            first = out.getSample(0, 0);
+            at240 = out.getSample(0, std::min(240, samples - 1));
+            end = out.getSample(0, samples - 1);
+            last = end;
+            return worst;
+        };
+        float last = 0.1f, first = 0, end = 0, mid = 0;
+        moving.seek(2.0);
+        float worst = steps(1024, last, first, end, mid);
+        std::printf("  moved 0.2 -> 2 s: first %.4f, 5 ms in %.4f, after %.5f, largest step %.5f\n", first, mid,
+                    end, worst);
+        CHECK(std::abs(first - 0.1f) < 0.001f);
+        CHECK(std::abs(mid - 0.106f) < 0.003f); // 0.1 cos + 0.05 sin, halfway
+        CHECK(std::abs(end - 0.05f) < 1e-4f);
+        CHECK(worst < 0.001f); // a cut would step 0.05
+        CHECK(std::abs(moving.position() - (2.0 + 1024 / 48000.0)) < 1e-9);
+        // Moved again during a fade: it waits for that one, then fades again.
+        moving.seek(0.5);
+        worst = steps(100, last, first, end, mid);
+        moving.seek(2.5);
+        CHECK(std::abs(moving.position() - 2.5) < 1e-9);
+        worst = std::max(worst, steps(2000, last, first, end, mid));
+        std::printf("  moved twice in one fade: after %.5f, largest step %.5f\n", end, worst);
+        CHECK(std::abs(end - 0.05f) < 1e-4f && worst < 0.001f);
+        // Not playing: put there at once, no fade.
+        moving.stop();
+        moving.seek(0.3);
+        moving.play();
+        juce::AudioBuffer<float> out(2, 64);
+        juce::AudioSourceChannelInfo info(&out, 0, 64);
+        moving.getNextAudioBlock(info);
+        CHECK(std::abs(out.getSample(0, 0) - 0.1f) < 1e-4f);
+    }
+
     // A file that cannot be opened is left out, and said.
     CHECK(!preview.setFiles({a, tempFile("missing.wav")}) && preview.fileCount() == 1);
 

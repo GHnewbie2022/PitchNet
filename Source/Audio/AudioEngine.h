@@ -4,6 +4,7 @@
 #include "../JuceHeader.h"
 #include "../Models/Project.h"
 #include "OutputLimiter.h"
+#include "Metronome.h"
 #include <atomic>
 #include <cmath>
 #include <functional>
@@ -148,6 +149,20 @@ public:
   bool isOverlayPlaying() const { return overlayActive.load(); }
   void setOverlayGainDb(float dB);
   float getOverlayGainDb() const;
+
+  // The click while the transport plays (the standalone's metronome,
+  // Metronome.h): on the tempo and signature given, the bar's first beat
+  // higher, heard with the voice and the layers through the loop and into
+  // the output limiter; never on a stretch played once or a held note.
+  // originSeconds: where the first bar begins on the transport. Message
+  // thread; built again at the device's rate when that changes.
+  void setMetronomeTiming(double bpm, int numerator, int denominator,
+                          double originSeconds = 0.0);
+  void setMetronomeEnabled(bool on) { metronomeOn.store(on); }
+  bool isMetronomeEnabled() const { return metronomeOn.load(); }
+  // metronome::kMinDb (silent) to kMaxDb.
+  void setMetronomeGainDb(float dB);
+  float getMetronomeGainDb() const { return metronomeDb.load(); }
 
   // The device changed rate: the project's audio is converted to it again,
   // and onDeviceRateChanged is called for the layers. Called by the engine
@@ -349,6 +364,21 @@ private:
   int overlayPosition = 0;                  // audio thread, under waveformLock
   std::atomic<bool> overlayActive{false};
   std::atomic<float> overlayGain{1.0f};
+
+  // The metronome. The track is replaced whole under waveformLock (the
+  // audio thread holds it for a block); the one replaced is let go on the
+  // message thread. clickFrom: the audio thread's - where the clicks heard
+  // in this pass of the transport may begin (metronome::Track::valueAt).
+  std::shared_ptr<const metronome::Track> metronomeTrack;
+  std::atomic<bool> metronomeOn{false};
+  std::atomic<float> metronomeGain{metronome::gainForDb(metronome::kDefaultDb)};
+  std::atomic<float> metronomeDb{metronome::kDefaultDb};
+  double metronomeBpm = 120.0, metronomeOriginSeconds = 0.0;
+  int metronomeNumerator = 4, metronomeDenominator = 4;
+  void buildMetronomeTrack();
+  int64_t clickFrom = 0;
+  int64_t loopFadeClickFrom = 0; // ... of the pass the loop's crossfade fades out
+  std::vector<float> clickAhead;  // the click read ahead for the limiter (sized in prepareToPlay)
 
   // Loop range (in waveform samples)
   std::atomic<bool> loopEnabled{false};

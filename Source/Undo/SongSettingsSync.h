@@ -16,6 +16,7 @@ inline SongSettings fromProject(const Project& project)
     settings.tempoBpm = project.getTimelineTempoBpm();
     settings.beatNumerator = project.getTimelineBeatNumerator();
     settings.beatDenominator = project.getTimelineBeatDenominator();
+    settings.barOneSeconds = project.getTimelineBarOneSeconds();
     return settings;
 }
 
@@ -27,7 +28,8 @@ inline bool same(const SongSettings& a, const SongSettings& b)
     if (!a.set)
         return true;
     return a.pitchReferenceHz == b.pitchReferenceHz && std::abs(a.tempoBpm - b.tempoBpm) < 1.0e-6 &&
-           a.beatNumerator == b.beatNumerator && a.beatDenominator == b.beatDenominator;
+           a.beatNumerator == b.beatNumerator && a.beatDenominator == b.beatDenominator &&
+           std::abs(a.barOneSeconds - b.barOneSeconds) < 1.0e-9;
 }
 
 /** Gives `project` the song's settings; whether it changed (a project
@@ -39,6 +41,7 @@ inline bool applyTo(const SongSettings& settings, Project& project)
     project.setPitchReferenceHz(settings.pitchReferenceHz);
     project.setTimelineTempoBpm(settings.tempoBpm);
     project.setTimelineBeatSignature(settings.beatNumerator, settings.beatDenominator);
+    project.setTimelineBarOneSeconds(settings.barOneSeconds);
     return true;
 }
 

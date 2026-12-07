@@ -4,6 +4,9 @@
 #include "RoundedCard.h"
 #include "PanelContainer.h"
 #include "DraggablePanel.h"
+#include "../Components/FadeVeil.h"
+
+#include <memory>
 
 /**
  * Main workspace component that manages the layout of:
@@ -11,8 +14,7 @@
  * - Panel container (right side panels)
  * - Left panel container (slides in from the left, same width as the right)
  */
-class WorkspaceComponent : public juce::Component,
-                           private juce::Timer
+class WorkspaceComponent : public juce::Component
 {
 public:
     WorkspaceComponent();
@@ -60,6 +62,21 @@ public:
     std::function<void(bool)> onLeftPanelVisibilityChanged;
     std::function<void()> onLayoutAnimationUpdated;
 
+    /** The side panels' slide (motion.md section 3): on the shared curve,
+     *  kSlideMs for the whole way (less from part way), stepped by the
+     *  screen's frames. Reduce Motion: no slide, the layout faded over. */
+    static constexpr float kSlideMs = 300.0f;
+    /** How far out each panel is now (0 shut, 1 out). */
+    float leftSlideProgress() const { return leftPanelSlide.progress; }
+    float rightSlideProgress() const { return rightPanelSlide.progress; }
+    bool slidesMoving() const { return leftPanelSlide.active || rightPanelSlide.active; }
+    /** One step of `ms` (the screen's frames; tests). */
+    void advanceSlides(float ms);
+    /** Unseen (no window), a slide ends at once; tests let it run. */
+    void setSlidesWhenHidden(bool run) { slidesWhenHidden = run; }
+    /** The Reduce Motion fade over the change (tests). */
+    FadeVeil* stillFade() const { return stillVeil.get(); }
+
 private:
     /** The left panel's right edge, a few pixels wide: dragged, its width. */
     class Edge : public juce::Component
@@ -94,19 +111,23 @@ private:
     {
         float progress = 0.0f;
         float startProgress = 0.0f;
-        juce::uint32 startMs = 0;
+        float elapsed = 0.0f, total = 1.0f;
         bool active = false;
         bool targetVisible = false;
 
-        void start(bool visible);
+        void start(bool visible, float wholeMs);
         /** Advances the animation; returns true when it just finished. */
-        bool advance(juce::uint32 nowMs, int durationMs);
+        bool advance(float stepMs);
+        /** Straight to where it is going (returns true if it was moving). */
+        bool finish();
     };
 
     void updatePanelContainerVisibility();
     void startPanelAnimation(bool visible);
-    void startAnimationTimerIfNeeded();
-    void timerCallback() override;
+    /** Frames for a slide just started; unseen or Reduce Motion, its end now. */
+    void runSlides();
+    /** What a slide's end does (a hidden side's containers hidden), then the layout. */
+    void slidesStepped(bool rightEnded, bool leftEnded);
 
     RoundedCard mainCard;
     PanelContainer panelContainer;
@@ -121,7 +142,10 @@ private:
     SlideAnimation rightPanelSlide;
     SlideAnimation leftPanelSlide;
 
-    static constexpr int panelAnimationMs = 220;
+    std::unique_ptr<juce::VBlankAttachment> slideFrames;
+    double lastFrameMs = 0.0;
+    bool slidesWhenHidden = false;
+    std::unique_ptr<FadeVeil> stillVeil;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(WorkspaceComponent)
 };

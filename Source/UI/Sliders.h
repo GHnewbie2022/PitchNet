@@ -17,6 +17,43 @@ private:
     bool hideSuffixWhileEditing = false;
 };
 
+// The first bar's place (seconds, to the millisecond): typed after a double
+// click, or dragged up and down a millisecond a point (with Shift, ten) -
+// a value box over a range of hours cannot be dragged in proportion.
+class FineSecondsBox : public SliderBox
+{
+public:
+    explicit FineSecondsBox(juce::String helpText = {}) : SliderBox(std::move(helpText)) {}
+
+    void mouseDown(const juce::MouseEvent& e) override
+    {
+        if (!isEnabled() || e.mods.isPopupMenu())
+            return;
+        dragStart = getValue();
+        lastDelta = 0;
+    }
+    void mouseDrag(const juce::MouseEvent& e) override
+    {
+        if (!isEnabled())
+            return;
+        const int delta = -e.getDistanceFromDragStartY();
+        if (delta == lastDelta)
+            return;
+        lastDelta = delta;
+        const double step = e.mods.isShiftDown() ? 0.010 : 0.001;
+        setValue(dragStart + delta * step, juce::sendNotificationSync);
+    }
+    void mouseUp(const juce::MouseEvent&) override {}
+    double snapValue(double attemptedValue, DragMode) override
+    {
+        return std::round(attemptedValue * 1000.0) / 1000.0;
+    }
+
+private:
+    double dragStart = 0.0;
+    int lastDelta = 0;
+};
+
 class FloatingZoomSliderLookAndFeel final : public juce::LookAndFeel_V4
 {
 public:

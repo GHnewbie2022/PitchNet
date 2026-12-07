@@ -959,6 +959,39 @@ void theNextStep()
     CHECK(byHand == 1);
 }
 
+// 2026-12-07: from "Start" to the key, one bar on the analysing page (the
+// app's own progress box no longer comes between the wizard's pages): the
+// step said over it, how far the whole has come in it.
+void theAnalysingBar()
+{
+    wizard::Model model;
+    model.page = wizard::Page::analysing;
+    WizardOverlay overlay(model);
+    overlay.setSize(1280, 800);
+    overlay.setVisible(true);
+    overlay.refresh();
+    const auto shot = [&] { return overlay.createComponentSnapshot(overlay.cardBounds(), true, 1.0f); };
+    const auto differs = [](const juce::Image& x, const juce::Image& y) {
+        for (int py = 0; py < x.getHeight(); ++py)
+            for (int px = 0; px < x.getWidth(); ++px)
+                if (x.getPixelAt(px, py) != y.getPixelAt(px, py))
+                    return true;
+        return false;
+    };
+    const auto none = shot(); // no bar yet: the words alone
+    overlay.setProgress("Reading 1 / 4", 0.2);
+    CHECK(overlay.progressTitle() == "Reading 1 / 4" && std::abs(overlay.progressShown() - 0.2) < 1e-9);
+    const auto low = shot();
+    overlay.setProgress("Reading 1 / 4", 0.8);
+    const auto high = shot();
+    CHECK(differs(none, low) && differs(low, high));
+    overlay.setProgress("Key", 1.7);
+    CHECK(overlay.progressShown() == 1.0);
+    overlay.setProgress("Key", -0.5);
+    CHECK(overlay.progressShown() < 0.0);
+    std::printf("  the analysing bar: ok\n");
+}
+
 // The wizard's door on the left panel: open with or without a project.
 void theDoorOnTheLeftPanel()
 {
@@ -1413,6 +1446,7 @@ int main()
 {
     juce::ScopedJuceInitialiser_GUI juce;
     theWelcomeScreen();
+    theAnalysingBar();
     theWelcomeBackdrop();
     theBackdropWorkedOutAside();
     theEasingCurve();

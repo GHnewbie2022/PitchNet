@@ -1,5 +1,6 @@
 #include "StemPreview.h"
 
+#include <cmath>
 #include <cstdlib>
 
 StemPreview::StemPreview(juce::AudioDeviceManager* deviceManager) : devices(deviceManager)
@@ -47,7 +48,8 @@ bool StemPreview::setFiles(const juce::Array<juce::File>& files)
     for (const auto& file : files)
     {
         std::unique_ptr<juce::AudioFormatReader> reader(formats.createReaderFor(file));
-        if (reader == nullptr || reader->sampleRate <= 0.0)
+        std::unique_ptr<juce::AudioFormatReader> second(formats.createReaderFor(file));
+        if (reader == nullptr || second == nullptr || reader->sampleRate <= 0.0)
         {
             allOpened = false;
             continue;
@@ -56,8 +58,8 @@ bool StemPreview::setFiles(const juce::Array<juce::File>& files)
         stem->file = file;
         stem->rate = reader->sampleRate;
         longest = std::max(longest, static_cast<double>(reader->lengthInSamples) / reader->sampleRate);
-        stem->source = std::make_unique<juce::AudioFormatReaderSource>(reader.release(), true);
-        stem->resampler = std::make_unique<juce::ResamplingAudioSource>(stem->source.get(), false, 2);
+        stem->voices[0].source = std::make_unique<juce::AudioFormatReaderSource>(reader.release(), true);
+        stem->voices[1].source = std::make_unique<juce::AudioFormatReaderSource>(second.release(), true);
         opened.push_back(std::move(stem));
     }
     const juce::ScopedLock held(lock);
@@ -65,10 +67,7 @@ bool StemPreview::setFiles(const juce::Array<juce::File>& files)
     lengthSeconds = longest;
     if (deviceRate > 0.0)
         for (auto& stem : stems)
-        {
-            stem->resampler->setResamplingRatio(stem->rate / deviceRate);
-            stem->resampler->prepareToPlay(blockSize, deviceRate);
-        }
+            prepareStemLocked(*stem);
     placeLocked(std::min(seconds.load(), longest));
     return allOpened;
 }
@@ -85,16 +84,50 @@ void StemPreview::stop() { playing = false; }
 void StemPreview::seek(double at)
 {
     const juce::ScopedLock held(lock);
-    placeLocked(juce::jlimit(0.0, lengthSeconds.load(), at));
+    at = juce::jlimit(0.0, lengthSeconds.load(), at);
+    if (!playing.load() || deviceRate <= 0.0)
+    {
+        placeLocked(at);
+        return;
+    }
+    seconds = at;
+    if (fadeAt >= 0)
+    {
+        seekPending = true; // after the fade under way
+        return;
+    }
+    placeVoiceLocked(1 - active, at);
+    fadeAt = 0;
 }
 
 void StemPreview::placeLocked(double at)
 {
     seconds = at;
+    fadeAt = -1;
+    seekPending = false;
+    placeVoiceLocked(active, at);
+}
+
+void StemPreview::placeVoiceLocked(int voice, double at)
+{
     for (auto& stem : stems)
     {
-        stem->source->setNextReadPosition(static_cast<juce::int64>(std::llround(at * stem->rate)));
-        stem->resampler->flushBuffers();
+        auto& v = stem->voices[voice];
+        // From history() before the place: the filter starts on the file
+        // around it, not on silence (before the file's start the reader
+        // gives silence, as the file is).
+        v.source->setNextReadPosition(static_cast<juce::int64>(std::llround(at * stem->rate)) -
+                                      v.resampler.history());
+        v.resampler.reset();
+    }
+}
+
+void StemPreview::prepareStemLocked(Stem& stem)
+{
+    for (auto& v : stem.voices)
+    {
+        v.source->prepareToPlay(blockSize, stem.rate);
+        v.resampler.prepare(v.source.get(), stem.rate, deviceRate, 2, std::max(1, blockSize));
     }
 }
 
@@ -104,18 +137,19 @@ void StemPreview::prepareToPlay(int samplesPerBlockExpected, double sampleRate)
     deviceRate = sampleRate;
     blockSize = samplesPerBlockExpected;
     scratch.setSize(2, std::max(1, samplesPerBlockExpected));
+    incoming.setSize(2, std::max(1, samplesPerBlockExpected));
+    fadeLength = std::max(1, static_cast<int>(std::lround(kSeekFadeSeconds * sampleRate)));
     for (auto& stem : stems)
-    {
-        stem->resampler->setResamplingRatio(stem->rate / deviceRate);
-        stem->resampler->prepareToPlay(samplesPerBlockExpected, sampleRate);
-    }
+        prepareStemLocked(*stem);
+    placeLocked(seconds.load());
 }
 
 void StemPreview::releaseResources()
 {
     const juce::ScopedLock held(lock);
     for (auto& stem : stems)
-        stem->resampler->releaseResources();
+        for (auto& v : stem->voices)
+            v.source->releaseResources();
 }
 
 void StemPreview::getNextAudioBlock(const juce::AudioSourceChannelInfo& bufferToFill)
@@ -128,18 +162,52 @@ void StemPreview::getNextAudioBlock(const juce::AudioSourceChannelInfo& bufferTo
     if (!held.isLocked() || deviceRate <= 0.0)
         return;
     const int count = bufferToFill.numSamples;
-    if (scratch.getNumSamples() < count)
-        scratch.setSize(2, count, false, false, true); // a block larger than said (seldom)
     const int channels = bufferToFill.buffer->getNumChannels();
-    for (auto& stem : stems)
+    const int most = scratch.getNumSamples();
+    const double from = seconds.load();
+    // In pieces - a block larger than said (seldom), and a fade's end - so
+    // nothing is allocated here.
+    for (int done = 0; done < count;)
     {
-        juce::AudioSourceChannelInfo into(&scratch, 0, count);
-        scratch.clear(0, count);
-        stem->resampler->getNextAudioBlock(into);
-        for (int c = 0; c < channels; ++c)
-            bufferToFill.buffer->addFrom(c, bufferToFill.startSample, scratch, std::min(c, 1), 0, count);
+        int part = std::min(most, count - done);
+        if (fadeAt >= 0)
+            part = std::min(part, fadeLength - fadeAt);
+        for (auto& stem : stems)
+        {
+            stem->voices[active].resampler.pull(scratch, 0, part);
+            if (fadeAt >= 0)
+            {
+                stem->voices[1 - active].resampler.pull(incoming, 0, part);
+                // Equal power: the two places have nothing in common.
+                for (int i = 0; i < part; ++i)
+                {
+                    const double t = juce::MathConstants<double>::halfPi * (fadeAt + i + 0.5) / fadeLength;
+                    const auto out = static_cast<float>(std::cos(t));
+                    const auto in = static_cast<float>(std::sin(t));
+                    for (int c = 0; c < 2; ++c)
+                        scratch.setSample(c, i, scratch.getSample(c, i) * out + incoming.getSample(c, i) * in);
+                }
+            }
+            for (int c = 0; c < channels; ++c)
+                bufferToFill.buffer->addFrom(c, bufferToFill.startSample + done, scratch, std::min(c, 1), 0, part);
+        }
+        done += part;
+        if (fadeAt >= 0 && (fadeAt += part) >= fadeLength)
+        {
+            active = 1 - active;
+            fadeAt = -1;
+            if (seekPending)
+            {
+                // Where the move asked for during the fade has got to by now
+                // (`seconds` went there when it was asked for, and has
+                // counted on since).
+                placeVoiceLocked(1 - active, from + static_cast<double>(done) / deviceRate);
+                seekPending = false;
+                fadeAt = 0;
+            }
+        }
     }
-    const double now = seconds.load() + static_cast<double>(count) / deviceRate;
+    const double now = from + static_cast<double>(count) / deviceRate;
     seconds = std::min(now, lengthSeconds.load());
     if (now >= lengthSeconds.load())
         playing = false; // played to the end

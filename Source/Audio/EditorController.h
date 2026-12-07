@@ -89,6 +89,11 @@ public:
     return lastEnsembleSource;
   }
   bool isInferenceBusy() const;
+  /// An incremental render is running (it writes the project's composite).
+  bool isRenderBusy() const;
+  /// Called as an incremental render is about to start, with nothing running
+  /// (the standalone hands a waiting undo its sound here, SoundHistory.h).
+  std::function<void(Project &)> beforeIncrementalRender;
   bool isLoading() const { return isLoadingAudio.load(); }
 
   using ProgressCallback =

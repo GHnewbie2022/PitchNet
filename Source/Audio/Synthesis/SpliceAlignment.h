@@ -24,6 +24,17 @@ namespace splicealign
 {
 constexpr int kMaxLagSamples = 40;
 
+/**
+ * Taps of the windowed sinc (Kaiser, beta 8) that reads the render between
+ * its samples, kSincTaps / 2 on each side. The shift glides between splices,
+ * so it is a fraction of a sample almost everywhere; read linearly (as it
+ * was until 2026-12-07) a read halfway between two samples took 1.5 dB off
+ * 8 kHz and 2.4 dB off 10 kHz, and the whole song came out 0.2-0.4 dB short
+ * in 4-12 kHz (docs/spec/vocoder-tone.md). With 32 taps the gain is within
+ * 0.01 dB of 1 up to 18 kHz at any fraction (-0.8 dB at 20 kHz).
+ */
+constexpr int kSincTaps = 32;
+
 struct Alignment
 {
   double lag = 0.0;   // render sample n is taken from n - lag
@@ -53,7 +64,12 @@ Alignment find(const float *existing, const std::vector<float> &render,
                const std::vector<float> &renderHilbert, int centre,
                int fadeHalf, int maxLag);
 
-/** The rendered sample at `n` shifted and rotated by `alignment`. */
+/**
+ * The rendered sample at `n` shifted and rotated by `alignment`; a shift
+ * that falls between samples is read through the windowed sinc above, and a
+ * whole-sample one copies the sample. Past either end the end sample
+ * repeats.
+ */
 float sample(const std::vector<float> &render,
              const std::vector<float> &renderHilbert, double n,
              const Alignment &alignment);

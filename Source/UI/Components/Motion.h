@@ -20,6 +20,18 @@ inline std::function<bool()>& stillWanted()
     return wanted;
 }
 
+/** PITCHNET_MOTION_SLOW=<factor>: the start screens' card motion
+ *  (CardMorph, CardDrop) that many times slower, to look at its frames (a
+ *  test switch; 1 when unset, 50 at most). */
+inline float slowedBy()
+{
+    static const float factor = [] {
+        const float value = juce::SystemStats::getEnvironmentVariable("PITCHNET_MOTION_SLOW", {}).getFloatValue();
+        return value >= 1.0f ? juce::jmin(value, 50.0f) : 1.0f;
+    }();
+    return factor;
+}
+
 /** cubic-bezier(0.32, 0.72, 0, 1) at `t` (0..1): how far along. */
 inline float ease(float t)
 {

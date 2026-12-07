@@ -45,6 +45,19 @@ public:
     void refresh();
     /** A line under the files, when something went wrong. */
     void setMessage(const juce::String& text) { message = text; resized(); repaint(); } // the empty page grows for it
+    /** The analysing page: what is being done and how far the whole of it
+     *  has come (0..1; below 0: no bar). From the start to the key, one
+     *  bar on this card (the user, 2026-12-07: the app's own progress box
+     *  between the wizard's pages broke it up). */
+    void setProgress(const juce::String& step, double fraction)
+    {
+        progressStep = step;
+        progressFraction = fraction < 0.0 ? -1.0 : juce::jlimit(0.0, 1.0, fraction);
+        if (model.page == wizard::Page::analysing)
+            repaint(card);
+    }
+    juce::String progressTitle() const { return progressStep; } // tests
+    double progressShown() const { return progressFraction; }
     /** Whether an open project's lead `index` has edits not saved: while a
      *  recording is chosen for it, said under the files whatever else is
      *  (the user, 2026-11-30: choosing the accompaniment took it away). */
@@ -222,6 +235,8 @@ private:
 
     wizard::Model& model;
     juce::String message;
+    juce::String progressStep;
+    double progressFraction = -1.0;
     // The rows as a drop sorted them, while it is said (setDropped).
     struct SortedRows
     {

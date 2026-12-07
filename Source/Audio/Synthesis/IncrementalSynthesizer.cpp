@@ -10,6 +10,7 @@
 #include "RubberBandShift.h"
 #include "HarmonicFloor.h"
 #include "HighBandRestore.h"
+#include "ToneMatch.h"
 #include "../../Utils/FryDetector.h"
 #include "../../Utils/NoteGainCurve.h"
 #include "../../Utils/PitchCurveProcessor.h"
@@ -857,6 +858,16 @@ void IncrementalSynthesizer::synthesizeRegion(ProgressCallback onProgress,
   const auto formantF0 = adjustedF0Range;
   const int formantSampleRate = audioData.sampleRate;
   const bool hasGlobalFormant = std::abs(project->getFormantShift()) > 0.001f;
+  // Tone matching (ToneMatch.h): the recording's pitch per frame of this
+  // range, where the warp reads it, for the recording's harmonic envelope.
+  std::vector<float> toneRecordedHz(static_cast<size_t>(endFrame - startFrame), 0.0f);
+  {
+    const auto &recorded = audioData.denseF0.empty() ? audioData.f0 : audioData.denseF0;
+    const auto sourceFrames = buildSourceFrameMap(startFrame, endFrame);
+    if (!recorded.empty())
+      for (size_t f = 0; f < toneRecordedHz.size() && f < sourceFrames.size(); ++f)
+        toneRecordedHz[f] = interpolateF0(recorded, sourceFrames[f]);
+  }
 
   // Mel is the neural vocoder's input and is not cheap to copy, so the PSOLA
   // path skips building it entirely.
@@ -892,6 +903,22 @@ void IncrementalSynthesizer::synthesizeRegion(ProgressCallback onProgress,
           fry::resolved(note) == Note::SynthEngine::VocoderRecordedHighs &&
           note.getEndFrame() > startFrame && note.getStartFrame() < endFrame)
         recordedHighsFrames.emplace_back(note.getStartFrame(), note.getEndFrame());
+  // The notes whose render keeps its own highs (R3, the vocoder alone),
+  // edited or rendered for the whole project's formant: the recording's
+  // highs fade out at their edges. Everywhere else the render is written
+  // over the recording takes the recording's highs - an unedited note or a
+  // gap beside an edited one is the recording already, and fading there left
+  // the vocoder's highs at half for 5 ms inside every such edge (-20 dB
+  // against the recording above 10.2 kHz, 煙幕 v17 copy, 2026-12-07).
+  std::vector<std::pair<int, int>> ownHighsFrames;
+  if (!usePsola)
+    for (const auto &note : project->getNotes())
+      if (!note.isRest() &&
+          (std::abs(project->getFormantShift()) > 0.001f ||
+           !neutralForRender(note, project->getAudioData())) &&
+          fry::resolved(note) != Note::SynthEngine::VocoderRecordedHighs &&
+          note.getEndFrame() > startFrame && note.getStartFrame() < endFrame)
+        ownHighsFrames.emplace_back(note.getStartFrame(), note.getEndFrame());
 
   // Vocal fry at the end of a phrase, and as a word starts, stays the
   // recording in notes left on Auto (FryDetector.h): no engine tried kept
@@ -1226,9 +1253,10 @@ void IncrementalSynthesizer::synthesizeRegion(ProgressCallback onProgress,
       [this, capturedCancelFlag, capturedProject, capturedStartFrame,
        capturedEndFrame, hopSize, currentJobId, onComplete, elapsedText,
        formantShifts, formantF0, formantSampleRate, hasGlobalFormant, usePsola,
-       hasDirtyNoteAnchors, f0DirtyStart, f0DirtyEnd,
+       toneRecordedHz = std::move(toneRecordedHz), hasDirtyNoteAnchors, f0DirtyStart, f0DirtyEnd,
        capturedNoteCount, journalDetail, commitFrameRanges = std::move(commitFrameRanges),
        recordedHighsFrames = std::move(recordedHighsFrames),
+       ownHighsFrames = std::move(ownHighsFrames),
        fryKeptFrames = std::move(fryKeptFrames),
        voiceTailSpans = std::move(voiceTailSpans),
        voiceTailRestores = std::move(voiceTailRestores),
@@ -1265,11 +1293,11 @@ void IncrementalSynthesizer::synthesizeRegion(ProgressCallback onProgress,
                      currentJobId, onComplete, elapsedText, hasDirtyNoteAnchors,
                      f0DirtyStart, f0DirtyEnd, capturedNoteCount, journalDetail,
                      commitFrameRanges, blendMask, originalSegment,
-                     recordedHighsFrames, fryKeptFrames, voiceTailSpans, voiceTailRestores,
+                     recordedHighsFrames, ownHighsFrames, fryKeptFrames, voiceTailSpans, voiceTailRestores,
                      rubberBandFrames, rubberBandRatio, rubberBandFormant,
                      rubberBandSourceHz, warpedRecording, warpedSourceAt,
                      formantShifts, formantF0, formantSampleRate, hasGlobalFormant, usePsola,
-                     synthesizedAudio = std::move(synthesizedAudio)]() mutable {
+                     toneRecordedHz, synthesizedAudio = std::move(synthesizedAudio)]() mutable {
           if (currentJobId != jobId.load())
             return;
           if (capturedCancelFlag->load()) {
@@ -2065,32 +2093,52 @@ void IncrementalSynthesizer::synthesizeRegion(ProgressCallback onProgress,
             }
           }
 
-          // Spec Q12, "vocoder + recorded highs": over those notes the band
-          // above 10 kHz comes from the recording as the warp layer laid it
-          // out (with the same gain), faded in and out over 10 ms at their
-          // edges. Done last, on what is about to be written: the splice
+          // Spec Q12, "vocoder + recorded highs" (after the tone matching
+          // just below): with one such note in the pass, the band above
+          // 10 kHz of all that is written comes from the recording as the
+          // warp layer laid it out (with the same gain), except over the
+          // notes that keep their own highs (ownHighsFrames), faded out and
+          // in over 10 ms at their edges. Done last, on what is about to be written: the splice
           // alignment moves and rotates the render where it meets the
           // recording, and highs put back before it were carried along (the
           // notes next to an unedited one came out 2.5 dB down above 11 kHz
           // and unrelated to the recording there).
-          if (!recordedHighsFrames.empty()) {
+          // Tone matching (ToneMatch.h, docs/spec/vocoder-tone.md section 5):
+          // each frame's envelope back to the recording's at the same time,
+          // before the highs are put back (the gain fades out by 10 kHz).
+          // Not under a formant edit (the note's or the whole project's):
+          // that envelope is meant to differ from the recording's.
+          {
             const int total = static_cast<int>(committed.size());
-            std::vector<float> share(committed.size(), 0.0f);
             std::vector<float> recorded(committed.size(), 0.0f);
             for (int i = 0; i < total; ++i)
               recorded[static_cast<size_t>(i)] =
                   originalSegment[static_cast<size_t>(i)] * sampleGain[static_cast<size_t>(i)];
-            const int ramp = std::max(1, formantSampleRate / 100);
-            for (const auto &[from, to] : recordedHighsFrames) {
-              const int first = (from - capturedStartFrame) * hopSize;
-              const int last = (to - capturedStartFrame) * hopSize;
-              for (int i = std::max(0, first - ramp / 2); i < std::min(total, last + ramp / 2); ++i) {
-                const float in = static_cast<float>(i - (first - ramp / 2)) / ramp;
-                const float out = static_cast<float>((last + ramp / 2) - i) / ramp;
-                share[static_cast<size_t>(i)] = std::max(
-                    share[static_cast<size_t>(i)], std::clamp(std::min(in, out), 0.0f, 1.0f));
-              }
+            std::vector<float> share(committed.size(), 1.0f);
+            for (int i = 0; i < total; ++i) {
+              const auto frame = static_cast<size_t>(i / hopSize);
+              if (frame < formantShifts.size() && std::abs(formantShifts[frame]) > 0.001f)
+                share[static_cast<size_t>(i)] = 0.0f;
             }
+            if (!tonematch::match(committed, recorded, share, formantF0, toneRecordedHz, hopSize,
+                                  formantSampleRate, capturedCancelFlag.get())) {
+              if (currentJobId == jobId.load()) {
+                isBusy = false;
+                if (onComplete)
+                  juce::MessageManager::callAsync([onComplete]() { onComplete(false); });
+              }
+              return;
+            }
+          }
+
+          if (!recordedHighsFrames.empty()) {
+            const int total = static_cast<int>(committed.size());
+            std::vector<float> recorded(committed.size(), 0.0f);
+            for (int i = 0; i < total; ++i)
+              recorded[static_cast<size_t>(i)] =
+                  originalSegment[static_cast<size_t>(i)] * sampleGain[static_cast<size_t>(i)];
+            const auto share = highband::outside(ownHighsFrames, capturedStartFrame, total,
+                                                 hopSize, std::max(1, formantSampleRate / 100));
             if (!highband::restore(committed, recorded, share, formantSampleRate,
                                    capturedCancelFlag.get())) {
               if (currentJobId == jobId.load()) {

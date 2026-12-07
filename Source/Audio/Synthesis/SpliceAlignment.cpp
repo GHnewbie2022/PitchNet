@@ -86,6 +86,69 @@ std::vector<float> hilbert(const std::vector<float> &x)
   return result;
 }
 
+namespace
+{
+constexpr int kPhases = 1024; // table rows per sample, read in between
+constexpr double kKaiserBeta = 8.0;
+
+double besselI0(double x)
+{
+  double sum = 1.0, term = 1.0;
+  for (int k = 1; k < 64; ++k)
+  {
+    term *= (x / (2.0 * k)) * (x / (2.0 * k));
+    sum += term;
+    if (term < sum * 1.0e-17)
+      break;
+  }
+  return sum;
+}
+
+// Row p holds the taps for a read p / kPhases of a sample past `left`: tap j
+// weighs sample left - kSincTaps / 2 + 1 + j. Each row sums to 1. Row 0 is
+// exactly sample `left` and the last row exactly sample left + 1 (a read just
+// short of the next sample interpolates towards it).
+struct SincTable
+{
+  std::vector<float> taps;
+  SincTable() : taps(static_cast<size_t>((kPhases + 1) * kSincTaps))
+  {
+    constexpr double pi = 3.14159265358979323846;
+    const double norm = besselI0(kKaiserBeta);
+    for (int p = 0; p <= kPhases; ++p)
+    {
+      const double fraction = static_cast<double>(p) / kPhases;
+      double row[kSincTaps];
+      double sum = 0.0;
+      for (int j = 0; j < kSincTaps; ++j)
+      {
+        const int k = j - kSincTaps / 2 + 1;
+        const double x = k - fraction;
+        // At a whole sample the sinc is exactly 1 or 0 (computed, the last
+        // row's centre would be 0 / 0).
+        const bool whole = p == 0 || p == kPhases;
+        const int on = p == 0 ? 0 : 1;
+        const double sinc =
+            whole ? (k == on ? 1.0 : 0.0) : std::sin(pi * x) / (pi * x);
+        const double r = 2.0 * (x + kSincTaps / 2.0) / kSincTaps - 1.0;
+        const double window =
+            besselI0(kKaiserBeta * std::sqrt(std::max(0.0, 1.0 - r * r))) / norm;
+        row[j] = sinc * window;
+        sum += row[j];
+      }
+      for (int j = 0; j < kSincTaps; ++j)
+        taps[static_cast<size_t>(p * kSincTaps + j)] = static_cast<float>(row[j] / sum);
+    }
+  }
+};
+
+const SincTable &sincTable()
+{
+  static const SincTable table;
+  return table;
+}
+} // namespace
+
 float sample(const std::vector<float> &render,
              const std::vector<float> &renderHilbert, double n,
              const Alignment &alignment)
@@ -96,15 +159,36 @@ float sample(const std::vector<float> &render,
   const double position =
       std::clamp(n - alignment.lag, 0.0, static_cast<double>(count - 1));
   const int left = static_cast<int>(position);
-  const int right = std::min(count - 1, left + 1);
-  const float fraction = static_cast<float>(position - left);
-  const auto at = [&](const std::vector<float> &v)
-  {
-    return v[static_cast<size_t>(left)] +
-           fraction * (v[static_cast<size_t>(right)] - v[static_cast<size_t>(left)]);
-  };
-  return static_cast<float>(at(render) * std::cos(alignment.angle) +
-                            at(renderHilbert) * std::sin(alignment.angle));
+  const double fraction = position - left;
+  const double c = std::cos(alignment.angle);
+  const double s = std::sin(alignment.angle);
+  if (fraction == 0.0)
+    return static_cast<float>(render[static_cast<size_t>(left)] * c +
+                              renderHilbert[static_cast<size_t>(left)] * s);
+
+  const double phase = fraction * kPhases;
+  const int row = std::min(kPhases - 1, static_cast<int>(phase));
+  const float between = static_cast<float>(phase - row);
+  const float *a = sincTable().taps.data() + static_cast<size_t>(row * kSincTaps);
+  const float *b = a + kSincTaps;
+  const int first = left - kSincTaps / 2 + 1;
+  double r = 0.0, h = 0.0;
+  if (first >= 0 && first + kSincTaps <= count)
+    for (int j = 0; j < kSincTaps; ++j)
+    {
+      const double w = a[j] + between * (b[j] - a[j]);
+      r += w * render[static_cast<size_t>(first + j)];
+      h += w * renderHilbert[static_cast<size_t>(first + j)];
+    }
+  else
+    for (int j = 0; j < kSincTaps; ++j) // at the ends: the end sample repeats
+    {
+      const double w = a[j] + between * (b[j] - a[j]);
+      const auto at = static_cast<size_t>(std::clamp(first + j, 0, count - 1));
+      r += w * render[at];
+      h += w * renderHilbert[at];
+    }
+  return static_cast<float>(r * c + h * s);
 }
 
 Alignment find(const float *existing, const std::vector<float> &render,

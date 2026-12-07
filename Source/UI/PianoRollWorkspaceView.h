@@ -39,6 +39,22 @@ public:
   PianoRollComponent &getPianoRoll() { return pianoRoll; }
   std::function<void()> onAutoZoomRequested;
 
+  // The overview under the piano roll opened or closed, as its button does
+  // (motion.md section 3): it slides up and back, kOverviewSlideMs on the
+  // shared curve, stepped by the screen's frames; turned round part way,
+  // from where it is. Reduce Motion: no slide, the change faded over 150 ms.
+  // Unseen (no window): there at once.
+  static constexpr float kOverviewSlideMs = 300.0f;
+  void showOverview(bool show);
+  bool isOverviewShown() const { return overviewVisible; }
+  float overviewProgress() const { return overviewAnimationProgress; }
+  bool overviewMoving() const { return overviewAnimationActive; }
+  // One step of `ms` (the screen's frames; tests).
+  void advanceOverview(float ms);
+  // Tests: let it move with no window.
+  void setOverviewSlidesWhenHidden(bool run) { overviewSlidesWhenHidden = run; }
+  FadeVeil *overviewFade() const { return overviewVeil.get(); }
+
 private:
   class FloatingControlBackground final : public juce::Component
   {
@@ -47,7 +63,6 @@ private:
   };
 
   void updateOverviewVisibility();
-  void updateOverviewAnimation();
   PianoRollComponent &pianoRoll;
   OverviewPanel overviewPanel;
 
@@ -73,11 +88,15 @@ private:
   double lastOverviewCursorTime = -1.0;
   float overviewAnimationProgress = 0.0f;
   float overviewAnimationStartProgress = 0.0f;
-  juce::uint32 overviewAnimationStartMs = 0;
+  float overviewAnimationElapsed = 0.0f, overviewAnimationTotal = 1.0f;
   bool overviewAnimationActive = false;
+  bool overviewSlidesWhenHidden = false;
+  std::unique_ptr<juce::VBlankAttachment> overviewFrames;
+  double overviewLastFrameMs = 0.0;
+  std::unique_ptr<FadeVeil> overviewVeil;
+  void overviewSlideEnded();
 
   static constexpr int overviewHeight = 84;
-  static constexpr int overviewAnimationMs = 220;
   static constexpr int thumbnailOuterHorizontalPadding = 7;
   static constexpr int thumbnailOuterBottomPadding = 6;
   static constexpr int cardGap = 6;

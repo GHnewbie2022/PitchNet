@@ -418,6 +418,7 @@ juce::var ProjectSerializer::toJson(const Project& project,
     obj->setProperty("timelineBeatNumerator", project.getTimelineBeatNumerator());
     obj->setProperty("timelineBeatDenominator", project.getTimelineBeatDenominator());
     obj->setProperty("timelineTempoBpm", project.getTimelineTempoBpm());
+    obj->setProperty("timelineBarOneSeconds", project.getTimelineBarOneSeconds());
     // The grid, the ruler's mode, the snapping and Snap (J) are the user's
     // for every project (EditPreferences, config.json): not written, and a
     // file that has them (before 2026-12-03) does not change them.
@@ -708,6 +709,8 @@ bool ProjectSerializer::fromJson(Project& project, const juce::var& json) {
         static_cast<int>(json.getProperty("timelineBeatDenominator", 4)));
     project.setTimelineTempoBpm(
         static_cast<double>(json.getProperty("timelineTempoBpm", 120.0)));
+    project.setTimelineBarOneSeconds(
+        static_cast<double>(json.getProperty("timelineBarOneSeconds", 0.0)));
 
     // Loop range
     project.getDebugJournal().fromJson(json.getProperty("debugJournal", juce::var()));

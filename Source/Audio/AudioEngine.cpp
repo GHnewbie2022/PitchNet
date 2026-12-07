@@ -3,6 +3,7 @@
 #include "../Utils/AppLogger.h"
 #include "../Utils/AudioResampler.h"
 #include "SourceAudio.h"
+#include "MetronomeSound.h"
 #include "Mixdown.h"
 #include "BufferHashes.h"
 #include "../Utils/Constants.h"
@@ -120,6 +121,7 @@ void AudioEngine::prepareToPlay(int samplesPerBlockExpected,
       limiters[ch].prepare(maxBlock, ahead, sampleRate);
       limiterAhead[ch].assign(static_cast<size_t>(ahead), 0.0f);
     }
+    clickAhead.assign(static_cast<size_t>(ahead), 0.0f);
     limiterChannels = 0;
   }
   // The project's audio is at another rate, or there are layers that were
@@ -350,6 +352,8 @@ void AudioEngine::renderNextBlock(
   edges.expected = false;
   edges.visited = true;
   if (!carriesOn) {
+    // Clicks are heard from here on, not from half way (Metronome.h).
+    clickFrom = pos - metronome::kStartTolerance;
     edges.startDone = 0;
     edges.startLength =
         ranged || !edgeFades.load() ? 0
@@ -407,6 +411,17 @@ void AudioEngine::renderNextBlock(
   }
 
   const int64_t blockStart = pos; // where this block starts reading
+
+  // The click (Metronome.h): the transport's alone, at the rate it plays at.
+  const metronome::Track *click =
+      !ranged && metronomeOn.load() && metronomeTrack != nullptr &&
+              metronomeTrack->rate == activeSampleRate && metronomeTrack->valid()
+          ? metronomeTrack.get()
+          : nullptr;
+  const float clickGain = metronomeGain.load();
+  const int64_t clickUntil = loopActive ? loopEnd : waveformLength;
+  const int64_t clickLoopFrom = loopStart - metronome::kStartTolerance;
+  const int64_t blockClickFrom = clickFrom; // before any wrap in this block
   const int sourceChannels = activeWaveform.getNumChannels();
 
   outputBuffer->clear(startSample, numOutputSamples);
@@ -552,6 +567,9 @@ void AudioEngine::renderNextBlock(
         value += audio.getSample(std::min(ch, audio.getNumChannels() - 1),
                                  static_cast<int>(at)) * level;
       }
+      // What is left of a click begun before the loop's end.
+      if (click != nullptr && at >= 0 && at < waveformLength)
+        value += click->valueAt(at, loopFadeClickFrom, loopEnd) * clickGain;
       return value;
     };
     const auto fadeOver = [&](int from, int to) {
@@ -573,6 +591,7 @@ void AudioEngine::renderNextBlock(
       loopFadeLength = std::max(0, length);
       loopFadeDone = 0;
       loopFadeTailAt = wraps[static_cast<size_t>(w)].tailAt;
+      loopFadeClickFrom = w == 0 ? blockClickFrom : clickLoopFrom;
     }
     fadeOver(from, written);
   } else {
@@ -597,6 +616,42 @@ void AudioEngine::renderNextBlock(
       overlayActive.store(false);
   }
 
+  // One that began is faded in (AuditionShape.h) - before the click goes
+  // on, so a click on the first beat keeps its attack, and before the
+  // limiter, which then holds the ceiling on what is put out.
+  {
+    const int written = numOutputSamples - samplesRemaining;
+    for (int i = 0; i < written && edges.startDone < edges.startLength;
+         ++i, ++edges.startDone) {
+      const float weight =
+          auditionshape::startWeight(edges.startDone, edges.startLength);
+      for (int ch = 0; ch < outputBuffer->getNumChannels(); ++ch)
+        outputBuffer->getWritePointer(ch, startSample)[i] *= weight;
+    }
+  }
+
+  // The click, on the samples the block read (the same walk through the
+  // loop): a pass after a wrap hears the clicks from the loop's start.
+  if (click != nullptr && clickGain > 0.0f) {
+    const int written = numOutputSamples - samplesRemaining;
+    int64_t at = blockStart;
+    int64_t from = blockClickFrom;
+    int w = 0;
+    for (int i = 0; i < written; ++i, ++at) {
+      while (w < wrapCount && wraps[static_cast<size_t>(w)].offset <= i) {
+        at = loopStart;
+        from = clickLoopFrom;
+        ++w;
+      }
+      const float value = click->valueAt(at, from, clickUntil) * clickGain;
+      if (value != 0.0f)
+        for (int ch = 0; ch < outputBuffer->getNumChannels(); ++ch)
+          outputBuffer->getWritePointer(ch, startSample)[i] += value;
+    }
+  }
+  if (wrapCount > 0)
+    clickFrom = clickLoopFrom;
+
   // The output limiter (OutputLimiter.h) on all of it. What follows the
   // block is read ahead from the audio in memory as the transport would go
   // on to it - the voice and the layers through the loop, the sound laid
@@ -616,6 +671,21 @@ void AudioEngine::renderNextBlock(
       const bool overlayOn = overlayActive.load() &&
                              overlayRate == static_cast<int>(std::lround(currentSampleRate));
       const float overlayLevel = overlayGain.load();
+      const bool clickAheadOn = click != nullptr && clickGain > 0.0f &&
+                                static_cast<int>(clickAhead.size()) >= ahead;
+      if (clickAheadOn) {
+        int64_t at = pos;
+        int64_t from = clickFrom;
+        for (int k = 0; k < ahead; ++k, ++at) {
+          if (loopActive && at >= loopEnd) {
+            at = loopStart;
+            from = clickLoopFrom;
+          }
+          clickAhead[static_cast<size_t>(k)] =
+              at >= 0 && at < waveformLength ? click->valueAt(at, from, clickUntil) * clickGain
+                                             : 0.0f;
+        }
+      }
       for (int ch = 0; ch < channels; ++ch) {
         float *next = limiterAhead[static_cast<size_t>(ch)].data();
         int64_t at = pos;
@@ -639,6 +709,8 @@ void AudioEngine::renderNextBlock(
           if (overlayOn && overlayPosition + k < overlayLength)
             value += overlayWaveform.getSample(std::min(ch, overlayWaveform.getNumChannels() - 1),
                                                overlayPosition + k) * overlayLevel;
+          if (clickAheadOn)
+            value += clickAhead[static_cast<size_t>(k)];
           next[k] = value;
         }
         limiters[static_cast<size_t>(ch)].process(outputBuffer->getWritePointer(ch, startSample),
@@ -652,15 +724,6 @@ void AudioEngine::renderNextBlock(
   // what this one would go on to after this block is kept, faded out, for
   // the block that does not carry it on (getNextAudioBlock).
   {
-    const int written = numOutputSamples - samplesRemaining;
-    for (int i = 0; i < written && edges.startDone < edges.startLength;
-         ++i, ++edges.startDone) {
-      const float weight =
-          auditionshape::startWeight(edges.startDone, edges.startLength);
-      for (int ch = 0; ch < outputBuffer->getNumChannels(); ++ch)
-        outputBuffer->getWritePointer(ch, startSample)[i] *= weight;
-    }
-
     const bool goesOn = samplesRemaining == 0;
     edges.nextLength = 0;
     if (goesOn && edgeFades.load()) {
@@ -675,7 +738,12 @@ void AudioEngine::renderNextBlock(
       const int64_t voiceEnd = ranged ? playEnd : waveformLength;
       for (int i = 0; i < length; ++i) {
         const int64_t at = pos + i;
-        float weight = auditionshape::stopWeight(i, length) * begun;
+        float weight = auditionshape::stopWeight(i, length);
+        // (The click is not faded in, so it goes out at its own level.)
+        const float clickValue =
+            click != nullptr && at >= 0 && at < waveformLength
+                ? click->valueAt(at, clickFrom, clickUntil) * clickGain
+                : 0.0f;
         if (ranged)
           weight *= auditionshape::onceWeight(static_cast<double>(at) + 0.5 - rangeStart,
                                               rangeLength, waveformSampleRate);
@@ -695,6 +763,7 @@ void AudioEngine::renderNextBlock(
               value += audio.getSample(std::min(ch, audio.getNumChannels() - 1),
                                        static_cast<int>(at)) * level;
             }
+          value = value * begun + clickValue;
           // Faded out after the limiter, with the gains it set for this.
           if (limiterChannels > 0)
             value = outputlimiter::apply(
@@ -875,6 +944,7 @@ void AudioEngine::convertForDeviceRate() {
     const auto source = auditionSource; // beginAuditionLoop replaces it
     beginAuditionLoop(source, auditionSourceRate, true, auditionSourceOverlap);
   }
+  buildMetronomeTrack();
   // A scale half played is not worth converting: it is played again.
   stopOverlay();
   // The layers are their owner's to give again, at the rate there is now.
@@ -967,6 +1037,56 @@ float AudioEngine::getLayerGainDb(const juce::String &id) const {
   const auto *layer = findLayer(id);
   return layer != nullptr ? faderDb(layer->gain.load()) : -60.0f;
 }
+void AudioEngine::setMetronomeTiming(double bpm, int numerator, int denominator,
+                                     double originSeconds) {
+  numerator = std::max(1, numerator);
+  denominator = std::max(1, denominator);
+  if (metronomeTrack != nullptr && metronomeBpm == bpm && metronomeNumerator == numerator &&
+      metronomeDenominator == denominator && metronomeOriginSeconds == originSeconds &&
+      metronomeTrack->rate == getDeviceRate())
+    return;
+  metronomeBpm = bpm;
+  metronomeNumerator = numerator;
+  metronomeDenominator = denominator;
+  metronomeOriginSeconds = originSeconds;
+  buildMetronomeTrack();
+}
+
+void AudioEngine::setMetronomeGainDb(float dB) {
+  dB = juce::jlimit(metronome::kMinDb, metronome::kMaxDb, dB);
+  metronomeDb.store(dB);
+  metronomeGain.store(metronome::gainForDb(dB));
+}
+
+void AudioEngine::buildMetronomeTrack() {
+  const int rate = getDeviceRate();
+  if (rate <= 0)
+    return;
+  auto track = std::make_shared<metronome::Track>();
+  // The two sounds (MetronomeSound.h, 48 kHz), at the device's rate.
+  const auto sound = [rate](const auto &samples) {
+    juce::AudioBuffer<float> buffer(1, static_cast<int>(samples.size()));
+    for (size_t i = 0; i < samples.size(); ++i)
+      buffer.setSample(0, static_cast<int>(i), static_cast<float>(samples[i]) / 32768.0f);
+    if (rate != metronomesound::kRate)
+      buffer = AudioResampler::resample(buffer, metronomesound::kRate, rate);
+    const auto *data = buffer.getReadPointer(0);
+    return std::vector<float>(data, data + buffer.getNumSamples());
+  };
+  track->accent = sound(metronomesound::kAccent);
+  track->beat = sound(metronomesound::kBeat);
+  track->rate = rate;
+  track->beatSamples = metronome::beatSeconds(metronomeBpm, metronomeDenominator) * rate;
+  track->originSamples = metronomeOriginSeconds * rate;
+  track->beatsPerBar = metronomeNumerator;
+  std::shared_ptr<const metronome::Track> next = std::move(track);
+  {
+    const juce::SpinLock::ScopedLockType lock(waveformLock);
+    std::swap(metronomeTrack, next);
+  }
+  // (The one replaced goes here, off the audio thread.)
+}
+
 void AudioEngine::setVoiceGainDb(float dB) { voiceGain.store(faderGain(dB)); }
 float AudioEngine::getVoiceGainDb() const { return faderDb(voiceGain.load()); }
 void AudioEngine::setOverlayGainDb(float dB) { overlayGain.store(faderGain(dB)); }

@@ -41,12 +41,13 @@ constexpr int kMidiExportRowGap = kRowGap + 1;
 constexpr int kSynthesisCardHeight =
     kInnerPadY + kSectionLabelHeight + kSectionLabelGap + kControlRowHeight + kInnerPadY;
 // One item a row, as the user laid it out (2026-12-02): Time, Beats, the
-// signature, the grid, the tempo. What snaps to the grid is the toolbar's
+// signature, the grid, the tempo (and, 2026-12-06, the first bar's
+// place). What snaps to the grid is the toolbar's
 // Snap (J), so the card has no snap switches.
 constexpr int kTimeCardHeight =
     kInnerPadY + kSectionLabelHeight + kSectionLabelGap +
     kTimelineModeRowHeight * 2 + kRowGap +
-    ((kRowGap + 1) + kControlRowHeight) * 3 + kInnerPadY;
+    ((kRowGap + 1) + kControlRowHeight) * 4 + kInnerPadY;
 constexpr int kPitchCardHeight =
     kInnerPadY + kSectionLabelHeight + kSectionLabelGap + kRadioRowHeight +
     ((kRowGap + 1) + kControlRowHeight) * 3 + kInnerPadY;
@@ -383,7 +384,7 @@ ParameterPanel::ParameterPanel()
     renderDeviceButton.addListener(this);
 
     for (auto* label : { &referenceLabel, &timelineBeatLabel,
-                         &timelineTempoLabel, &timelineGridLabel, &brightnessLabel,
+                         &timelineTempoLabel, &timelineBarOneLabel, &timelineGridLabel, &brightnessLabel,
                          &uiScaleLabel, &colourSchemeLabel })
     {
         addAndMakeVisible(label);
@@ -425,6 +426,28 @@ ParameterPanel::ParameterPanel()
             setTimelineTempoBpmInternal(timelineTempoSlider.getValue(), true);
     };
     addAndMakeVisible(timelineTempoSlider);
+
+    timelineBarOneSlider.setRange(-kTimelineBarOneLimitSeconds, kTimelineBarOneLimitSeconds, 0.001);
+    timelineBarOneSlider.setValue(timelineBarOneSeconds, juce::dontSendNotification);
+    timelineBarOneSlider.setNumDecimalPlacesToDisplay(3);
+    timelineBarOneSlider.setTextValueSuffix(" s");
+    timelineBarOneSlider.setHideSuffixWhileEditing(true);
+    timelineBarOneSlider.setTextBoxStyle(juce::Slider::TextBoxLeft, false, 54, 22);
+    // Never the wheel: it scrolls the panel (the user, 2026-12-06: a turn of
+    // the wheel over it sent bar 1 flying).
+    timelineBarOneSlider.setScrollWheelEnabled(false);
+    timelineBarOneSlider.onValueChange = [this]()
+    {
+        if (isUpdating)
+            return;
+        const double seconds = timelineBarOneSlider.getValue();
+        if (std::abs(seconds - timelineBarOneSeconds) < 1.0e-9)
+            return;
+        timelineBarOneSeconds = seconds;
+        if (onTimelineBarOneChanged)
+            onTimelineBarOneChanged(seconds);
+    };
+    addAndMakeVisible(timelineBarOneSlider);
 
     brightnessSlider.setRange(75.0, 200.0, 1.0);
     brightnessSlider.setValue(uiBrightnessPercent, juce::dontSendNotification);
@@ -509,10 +532,10 @@ void ParameterPanel::applyColours()
     doubleClickSnapLabel.setColour(juce::Label::textColourId, APP_COLOR_TEXT_PRIMARY);
     renderDeviceLabel.setColour(juce::Label::textColourId, theme::grey(0xFFE6E6E6u));
     for (auto* label : { &referenceLabel, &timelineBeatLabel,
-                         &timelineTempoLabel, &timelineGridLabel, &brightnessLabel,
+                         &timelineTempoLabel, &timelineBarOneLabel, &timelineGridLabel, &brightnessLabel,
                          &uiScaleLabel, &colourSchemeLabel })
         label->setColour(juce::Label::textColourId, theme::grey(0xFFE6E6E6u));
-    for (auto* slider : std::initializer_list<juce::Slider*>{ &referenceSlider, &timelineTempoSlider })
+    for (auto* slider : std::initializer_list<juce::Slider*>{ &referenceSlider, &timelineTempoSlider, &timelineBarOneSlider })
     {
         slider->setColour(juce::Slider::backgroundColourId, theme::grey(0xFF30302Eu));
         slider->setColour(juce::Slider::trackColourId, theme::grey(0xFF30302Eu));
@@ -680,7 +703,7 @@ void ParameterPanel::resized()
     beatsTimelineToggle.setBounds(bounds.removeFromTop(kTimelineModeRowHeight));
 
     int timeLabelWidth = 38;
-    for (auto* label : { &timelineBeatLabel, &timelineGridLabel, &timelineTempoLabel })
+    for (auto* label : { &timelineBeatLabel, &timelineGridLabel, &timelineTempoLabel, &timelineBarOneLabel })
         timeLabelWidth = std::max(timeLabelWidth,
                                   juce::GlyphArrangement::getStringWidthInt(
                                       label->getFont(), label->getText()) + 10);
@@ -702,6 +725,11 @@ void ParameterPanel::resized()
     auto tempoRow = bounds.removeFromTop(kControlRowHeight);
     timelineTempoLabel.setBounds(tempoRow.removeFromLeft(timeLabelWidth));
     timelineTempoSlider.setBounds(tempoRow.reduced(0, 2));
+
+    bounds.removeFromTop(rowGap + 1);
+    auto barOneRow = bounds.removeFromTop(kControlRowHeight);
+    timelineBarOneLabel.setBounds(barOneRow.removeFromLeft(timeLabelWidth));
+    timelineBarOneSlider.setBounds(barOneRow.reduced(0, 2));
 
     int timeCardBottom = bounds.getY() + innerPadY;
     timeCardBounds = juce::Rectangle<int>(cardArea.getX(), timeCardStart,
@@ -1021,6 +1049,9 @@ void ParameterPanel::refreshLocalisedText()
     timelineBeatLabel.setText(TR("param.beat"), juce::dontSendNotification);
     timelineTempoLabel.setText(TR("param.tempo"), juce::dontSendNotification);
     timelineTempoSlider.setName(TR("param.tempo"));
+    timelineBarOneLabel.setText(TR("param.bar_one"), juce::dontSendNotification);
+    timelineBarOneSlider.setName(TR("param.bar_one"));
+    timelineBarOneSlider.setTooltip(TR("tooltip.bar_one"));
     timelineGridLabel.setText(TR("param.grid"), juce::dontSendNotification);
     timelineGridButton.setButtonText(gridButtonText());
 
@@ -1218,6 +1249,8 @@ void ParameterPanel::setPluginMode(bool pluginMode)
 {
     timelineBeatButton.setEnabled(!pluginMode);
     timelineTempoSlider.setEnabled(!pluginMode);
+    // The plug-in's bars are the host's.
+    timelineBarOneSlider.setEnabled(!pluginMode);
     timelineGridButton.setEnabled(true);
 }
 
@@ -1327,6 +1360,7 @@ void ParameterPanel::updateGlobalSliders()
         timelineBeatNumerator = project->getTimelineBeatNumerator();
         timelineBeatDenominator = project->getTimelineBeatDenominator();
         timelineTempoBpm = project->getTimelineTempoBpm();
+        timelineBarOneSeconds = project->getTimelineBarOneSeconds();
         timelineGridDivision = project->getTimelineGridDivision();
     }
     else
@@ -1337,6 +1371,7 @@ void ParameterPanel::updateGlobalSliders()
         timelineBeatNumerator = 4;
         timelineBeatDenominator = 4;
         timelineTempoBpm = 120.0;
+        timelineBarOneSeconds = 0.0;
         // The user's for every project, with none open too (EditPreferences).
         const auto preferences = EditPreferences::current();
         snapToSemitones = preferences.snapToSemitones;
@@ -1352,6 +1387,7 @@ void ParameterPanel::updateGlobalSliders()
     timelineBeatButton.setButtonText(
         getTimelineBeatLabel(timelineBeatNumerator, timelineBeatDenominator));
     timelineTempoSlider.setValue(timelineTempoBpm, juce::dontSendNotification);
+    timelineBarOneSlider.setValue(timelineBarOneSeconds, juce::dontSendNotification);
     timelineGridButton.setButtonText(gridButtonText());
 
     refreshModeToggles();
@@ -1612,6 +1648,12 @@ void ParameterPanel::setTimelineTempoBpmInternal(double bpm, bool notify)
 
     if (notify && changed && onTimelineTempoChanged)
         onTimelineTempoChanged(normalized);
+}
+
+void ParameterPanel::showTimelineBarOne(double seconds)
+{
+    timelineBarOneSeconds = seconds;
+    timelineBarOneSlider.setValue(seconds, juce::dontSendNotification);
 }
 
 void ParameterPanel::setTimelineGridDivisionInternal(TimelineGridDivision division, bool notify)

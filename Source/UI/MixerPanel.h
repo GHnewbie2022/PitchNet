@@ -195,10 +195,99 @@ public:
     void showColoursFor(const juce::String& id);
     /** The row files are held over: its id, "+" for the row that adds, or empty. */
     juce::String dropHighlight() const { return dropTarget; }
+    /** The "Editing" tag on a row, and the selected row's frame, in the
+     *  panel's space (empty: none there). */
+    juce::Rectangle<float> editingTagBox(const juce::String& id) const;
+    juce::Rectangle<float> selectionFrameBox(const juce::String& id) const;
+    /** The "Editing" tag moving to the lead put on the canvas, and the
+     *  frame to the row selected (motion.md section 3): whether each is,
+     *  where it is now and in what colour; a step of both (tests; the
+     *  screen's frames move them). */
+    bool tagMoving() const;
+    juce::Rectangle<float> movingTagBox() const;
+    juce::Colour movingTagColour() const;
+    bool frameMoving() const;
+    juce::Rectangle<float> movingFrameBox() const;
+    juce::Colour movingFrameColour() const;
+    void advanceMoves(float ms);
+    void paintOverChildren(juce::Graphics& g) override;
+    /** Rows come or gone (motion.md section 3): the others slide to their
+     *  new places, a new one fades in where the room opened, one taken away
+     *  fades out where it was. Only on screen (tests: also hidden). */
+    bool rowsMoving() const { return rowsMove.active; }
+    int rowsLeaving() const { return static_cast<int>(rowsMove.leaving.size()); }
+    float leavingOpacity(int index) const;
+    const juce::Image& leavingPicture(int index) const { return rowsMove.leaving[static_cast<size_t>(index)].picture; }
+    void setMovesWhenHidden(bool moves) { movesWhenHidden = moves; }
 
 private:
     class TrackRow;
     class AddRow;
+    struct Glide
+    {
+        static constexpr float kMs = 280.0f, kStillMs = 150.0f;
+        juce::Rectangle<float> from, to;
+        juce::Colour fromTint, toTint;
+        bool still = false, active = false;
+        float elapsed = 0.0f, total = 1.0f;
+        juce::String toId; // the row it goes to (it follows that row as the rows slide)
+        float fraction() const;
+        bool done() const;
+        juce::Rectangle<float> boxNow() const;
+        juce::Colour colourNow() const;
+    };
+    // Where a row last drew it (a move starts there), and since when no
+    // row has (0: one does). Gone longer than kMoveMemoryMs, the next one
+    // drawn does not come from there.
+    struct Shown
+    {
+        juce::String id;
+        juce::Rectangle<float> box;
+        juce::Colour colour;
+        double goneAt = 0.0;
+    };
+    static constexpr double kMoveMemoryMs = 1000.0;
+    struct RowsMove
+    {
+        static constexpr float kMs = 300.0f, kStillMs = 150.0f;
+        bool active = false, still = false;
+        float elapsed = 0.0f, total = 1.0f;
+        struct Path
+        {
+            juce::Component* what = nullptr;
+            juce::Rectangle<int> from, to;
+        };
+        std::vector<Path> paths;
+        struct Arriving
+        {
+            juce::Component::SafePointer<juce::Component> what;
+            float from = 0.0f; // its opacity when this move began
+        };
+        std::vector<Arriving> arriving;
+        struct Leaving
+        {
+            juce::Image picture;
+            juce::Rectangle<int> at;
+            float from = 1.0f;
+        };
+        std::vector<Leaving> leaving;
+        int heldHeight = 0; // the list's height before: kept till the end (the rows below slide up into it)
+        float fraction() const { return total > 0.0f ? juce::jmin(1.0f, elapsed / total) : 1.0f; }
+    };
+    RowsMove rowsMove;
+    bool movesWhenHidden = false;
+    std::vector<std::pair<juce::Component*, juce::Rectangle<int>>> layoutTargets;
+    void placeRows();
+    void endRowsMove();
+    void startMoveFrames();
+    Glide frameGlide, tagGlide;
+    Shown frameShown, tagShown;
+    int moveWidth = -1;
+    std::unique_ptr<juce::VBlankAttachment> moveFrames;
+    double moveLast = 0.0;
+    void follow(Glide& glide, Shown& shown, const juce::String& nowId, juce::Rectangle<float> nowBox,
+                juce::Colour nowColour);
+    void endMove(Glide& glide);
 
     TrackRow* find(const juce::String& id);
     const TrackRow* find(const juce::String& id) const;

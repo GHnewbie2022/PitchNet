@@ -117,10 +117,113 @@ void lowVoiceRenderLateByAThirdOfAPeriodAligns()
   CHECK(std::abs(wide.lag + late) < 2.0);
   CHECK(dipWith(wide) > level - 0.5);
 }
+// The shift glides between splices, so reads fall between samples. A sine
+// read a fraction of a sample late must come out at its own level and at
+// the exact later time, high in the band too (linear interpolation took
+// 1.5 dB off 8 kHz halfway between samples; docs/spec/vocoder-tone.md).
+// The Hilbert half (angle 90 degrees) is read the same way.
+void fractionalShiftKeepsLevelAndTime()
+{
+  const int samples = 4096;
+  double worstDb = 0.0, worstError = 0.0;
+  for (const double hz : {1000.0, 4000.0, 8000.0, 12000.0, 16000.0, 18000.0})
+    for (const double lag : {0.5, 0.25, 0.73, -0.4, 7.5})
+      for (const double angle : {0.0, kPi / 2})
+      {
+        std::vector<float> x(samples), h(samples);
+        for (int i = 0; i < samples; ++i)
+        {
+          x[static_cast<size_t>(i)] = static_cast<float>(std::sin(2 * kPi * hz * i / kRate));
+          h[static_cast<size_t>(i)] = static_cast<float>(-std::cos(2 * kPi * hz * i / kRate));
+        }
+        const splicealign::Alignment a{lag, angle};
+        double got = 0.0, want = 0.0, error = 0.0;
+        for (int n = 1000; n < 3000; ++n)
+        {
+          const double t = 2 * kPi * hz * (n - lag) / kRate;
+          const double expected = angle == 0.0 ? std::sin(t) : -std::cos(t);
+          const double y = splicealign::sample(x, h, n, a);
+          got += y * y;
+          want += expected * expected;
+          error = std::max(error, std::abs(y - expected));
+        }
+        worstDb = std::max(worstDb, std::abs(10.0 * std::log10(got / want)));
+        worstError = std::max(worstError, error);
+      }
+  std::printf("  fractional reads to 18 kHz: level within %.4f dB, error at most %.5f\n",
+              worstDb, worstError);
+  CHECK(worstDb < 0.01);
+  CHECK(worstError < 0.002);
+}
+
+// Every fraction, up to just short of the next sample: a read 0.9996 of a
+// sample past one interpolates towards the last row of the table, which
+// once held 0 / 0 and turned whole songs into NaN (2026-12-07).
+void everyFractionIsFiniteAndExact()
+{
+  const int samples = 2048;
+  const double hz = 9000.0;
+  std::vector<float> x(samples), h(samples);
+  for (int i = 0; i < samples; ++i)
+  {
+    x[static_cast<size_t>(i)] = static_cast<float>(std::sin(2 * kPi * hz * i / kRate));
+    h[static_cast<size_t>(i)] = static_cast<float>(-std::cos(2 * kPi * hz * i / kRate));
+  }
+  double worst = 0.0;
+  int bad = 0;
+  const double fractions[] = {1.0e-9, 1.0e-4, 0.001, 0.999, 0.9996, 0.99999, 1.0 - 1.0e-9};
+  std::vector<double> all(std::begin(fractions), std::end(fractions));
+  for (int k = 0; k < 4096; ++k)
+    all.push_back((k + 0.37) / 4096.0);
+  for (const double f : all)
+    for (const double angle : {0.0, 1.1})
+    {
+      const splicealign::Alignment a{-f, angle};
+      for (int n = 900; n < 1100; n += 7)
+      {
+        const double y = splicealign::sample(x, h, n, a);
+        if (!std::isfinite(y))
+        {
+          ++bad;
+          continue;
+        }
+        const double t = 2 * kPi * hz * (n + f) / kRate;
+        const double expected = std::sin(t) * std::cos(angle) - std::cos(t) * std::sin(angle);
+        worst = std::max(worst, std::abs(y - expected));
+      }
+    }
+  std::printf("  every fraction: %d not finite, error at most %.5f\n", bad, worst);
+  CHECK(bad == 0);
+  CHECK(worst < 0.002);
+}
+
+// A whole-sample shift copies the samples; reads past either end repeat
+// the end sample and stay finite.
+void wholeShiftCopiesAndEndsHold()
+{
+  const auto x = voice(2048, [](int) { return 0.0; });
+  const auto h = splicealign::hilbert(x);
+  for (int n = 0; n < 2048; ++n)
+  {
+    CHECK(splicealign::sample(x, h, n, {3.0, 0.0}) == x[static_cast<size_t>(std::max(0, n - 3))]);
+    CHECK(splicealign::sample(x, h, n, {-2.0, kPi / 2}) ==
+          static_cast<float>(h[static_cast<size_t>(std::min(2047, n + 2))] * std::sin(kPi / 2) +
+                             x[static_cast<size_t>(std::min(2047, n + 2))] * std::cos(kPi / 2)));
+  }
+  for (const int n : {0, 1, 5, 2040, 2047})
+  {
+    const float y = splicealign::sample(x, h, n, {0.5, 0.3});
+    CHECK(std::isfinite(y) && std::abs(y) < 1.0f);
+  }
+  CHECK(splicealign::sample(x, h, 0, {5.5, 0.0}) == x[0]);
+}
 } // namespace
 
 int main()
 {
+  fractionalShiftKeepsLevelAndTime();
+  everyFractionIsFiniteAndExact();
+  wholeShiftCopiesAndEndsHold();
   antiPhaseSpliceDoesNotDip();
   alignedRenderMatchesInPhaseRecordingUnchanged();
   lowVoiceRenderLateByAThirdOfAPeriodAligns();

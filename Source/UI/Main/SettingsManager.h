@@ -151,6 +151,10 @@ public:
   int getNoteColouring() const { return noteColouring; }
   void setNoteColouring(int mode) { noteColouring = juce::jlimit(0, 2, mode); }
   /** The wizard's "tidy track names" tick, as last left (the files page). */
+  /** The standalone's metronome volume (dB, metronome::kMinDb to kMaxDb;
+   *  the right-click slider on its button). */
+  float getMetronomeVolumeDb() const { return metronomeVolumeDb; }
+  void setMetronomeVolumeDb(float dB) { metronomeVolumeDb = dB; }
   bool getTidyTrackNames() const { return tidyTrackNames; }
   void setTidyTrackNames(bool tidy) { tidyTrackNames = tidy; }
   /** The standalone's track list, as wide as last dragged (the user,
@@ -259,6 +263,7 @@ private:
   bool followPlayback = true;
   int noteColouring = 0;
   bool tidyTrackNames = true;
+  float metronomeVolumeDb = -6.0f; // metronome::kDefaultDb
   int trackListWidth = 250;
 
   JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(SettingsManager)

@@ -1700,6 +1700,14 @@ PitchUndoManager* PitchNetAudioProcessor::getTrackUndoManager(const juce::String
   return manager.get();
 }
 
+bool PitchNetAudioProcessor::isCanvasRenderBusy() const
+{
+  const auto busy = [](const std::unique_ptr<EditorController>& controller)
+  { return controller != nullptr && controller->isRenderBusy(); };
+  return busy(regionCanvasController) || busy(araAnalysisController) ||
+         regionCanvasRenderPendingRerun.load() || araRenderPendingRerun.load();
+}
+
 void PitchNetAudioProcessor::bindAraUndoManager(PitchUndoManager* fallback)
 {
   if (!mainComponent) return;

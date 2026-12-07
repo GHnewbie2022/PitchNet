@@ -610,6 +610,18 @@ void Project::setTimelineTempoBpm(double bpm)
     modified = true;
 }
 
+void Project::setTimelineBarOneSeconds(double seconds)
+{
+    if (!std::isfinite(seconds))
+        return;
+    const double normalized = juce::jlimit(-kTimelineBarOneLimitSeconds, kTimelineBarOneLimitSeconds, seconds);
+    if (std::abs(macroParameters->timelineBarOneSeconds - normalized) < 1.0e-9)
+        return;
+
+    macroParameters->timelineBarOneSeconds = normalized;
+    modified = true;
+}
+
 void Project::setMacroParameters(std::shared_ptr<MacroParameters> parameters)
 {
     if (parameters)

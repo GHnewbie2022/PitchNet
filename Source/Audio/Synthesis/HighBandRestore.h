@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <utility>
 #include <vector>
 
 /**
@@ -31,6 +32,62 @@ constexpr double kHalfWidthHz = 100.0; // raised-cosine transition, each side
 constexpr int kFftOrder = 11;
 constexpr int kFftSize = 1 << kFftOrder;
 constexpr int kHop = kFftSize / 4;
+
+/**
+ * How much of the recording's highs each sample of a span takes: 1 over the
+ * given frame ranges, faded in and out over `rampSamples` centred on their
+ * edges. Ranges that touch or overlap are joined first: faded one by one,
+ * two notes back to back each came down to 0.5 where they meet, and every
+ * such join had the vocoder's highs at half for 10 ms (煙幕 v17 copy: 95% of
+ * what did not cancel against the recording above 10.2 kHz, outside the
+ * notes set to R3, lay within 5 ms of a join, at -16 to -21 dB; 2026-12-07).
+ * Frame f of the ranges starts at sample (f - startFrame) * hop.
+ */
+inline std::vector<float> share(std::vector<std::pair<int, int>> ranges, int startFrame,
+                                int samples, int hop, int rampSamples)
+{
+  std::vector<float> weight(static_cast<size_t>(std::max(0, samples)), 0.0f);
+  if (ranges.empty() || samples <= 0 || hop <= 0)
+    return weight;
+  std::sort(ranges.begin(), ranges.end());
+  std::vector<std::pair<int, int>> joined;
+  for (const auto &range : ranges)
+  {
+    if (range.second <= range.first)
+      continue;
+    if (!joined.empty() && range.first <= joined.back().second)
+      joined.back().second = std::max(joined.back().second, range.second);
+    else
+      joined.push_back(range);
+  }
+  const int ramp = std::max(1, rampSamples);
+  for (const auto &[from, to] : joined)
+  {
+    const int first = (from - startFrame) * hop;
+    const int last = (to - startFrame) * hop;
+    for (int i = std::max(0, first - ramp / 2); i < std::min(samples, last + ramp / 2); ++i)
+    {
+      const float in = static_cast<float>(i - (first - ramp / 2)) / ramp;
+      const float out = static_cast<float>((last + ramp / 2) - i) / ramp;
+      weight[static_cast<size_t>(i)] = std::max(weight[static_cast<size_t>(i)],
+                                                std::clamp(std::min(in, out), 0.0f, 1.0f));
+    }
+  }
+  return weight;
+}
+
+/**
+ * The complement of share(): 1 everywhere except over the given ranges,
+ * faded out and back in over `rampSamples` centred on their edges.
+ */
+inline std::vector<float> outside(std::vector<std::pair<int, int>> ranges, int startFrame,
+                                  int samples, int hop, int rampSamples)
+{
+  auto weight = share(std::move(ranges), startFrame, samples, hop, rampSamples);
+  for (auto &w : weight)
+    w = 1.0f - w;
+  return weight;
+}
 
 /**
  * `render` takes the recording's band above the crossover where `weight` is

@@ -4,7 +4,9 @@
 // the App's window wires them.
 #include <algorithm>
 #include "../Source/UI/MixerPanel.h"
+#include "../Source/Utils/UI/Theme.h"
 #include "../Source/UI/Workspace/WorkspaceComponent.h"
+#include "../Source/UI/PianoRollWorkspaceView.h"
 #include "TestAssert.h"
 
 #include <cmath>
@@ -761,6 +763,342 @@ void theLevelByHand()
     panel.setState(state);
     CHECK(panel.levelBounds("e").isEmpty());
 }
+// The "Editing" tag moving to the lead put on the canvas (motion.md section
+// 3): one tag sliding from its row to the other's on the shared curve, in
+// 280 ms, its colour going over; turned to a third row half way, it goes on
+// from where it is; at the end exactly where the row draws it.
+void theEditingTagMoving()
+{
+    MixerPanel panel;
+    panel.setSize(250, 600);
+    MixerPanel::State state;
+    MixerPanel::Row a, b, c;
+    a.id = "a";
+    a.editable = true;
+    a.hasContent = true;
+    a.editing = true;
+    a.colour = 2;
+    b = a;
+    b.id = "b";
+    b.editing = false;
+    b.colour = 5;
+    c = b;
+    c.id = "c";
+    c.colour = 9;
+    const auto show = [&](const char* editing) {
+        a.editing = juce::String(editing) == "a";
+        b.editing = juce::String(editing) == "b";
+        c.editing = juce::String(editing) == "c";
+        state.rows = {a, b, c};
+        panel.setState(state);
+    };
+    show("a");
+    CHECK(!panel.tagMoving());
+    const auto onA = panel.editingTagBox("a");
+    CHECK(!onA.isEmpty());
+
+    show("b");
+    const auto onB = panel.editingTagBox("b");
+    CHECK(panel.tagMoving());
+    CHECK(panel.editingTagBox("a").isEmpty());
+    CHECK(panel.movingTagBox() == onA); // the first frame: where it was
+    CHECK(onB.getY() > onA.getY());
+    // Half the time: most of the way (the shared curve), not all of it.
+    panel.advanceMoves(140.0f);
+    const auto half = panel.movingTagBox();
+    const float wayDown = (half.getY() - onA.getY()) / (onB.getY() - onA.getY());
+    std::printf("  the tag at half the time: %.2f of the way\n", wayDown);
+    CHECK(wayDown > 0.75f && wayDown < 1.0f);
+    const auto mixed = panel.movingTagColour();
+    CHECK(mixed != theme::track(MixerPanel::colourFor(2)) && mixed != theme::track(MixerPanel::colourFor(5)));
+    // Its row does not draw it while it moves (one tag, not two).
+    const auto tagPixel = [&] {
+        auto* row = panel.rowComponent("b");
+        const auto image = row->createComponentSnapshot(row->getLocalBounds(), true, 1.0f);
+        const auto at = onB.translated(-static_cast<float>(row->getX()), -static_cast<float>(row->getY()));
+        return image.getPixelAt(juce::roundToInt(at.getX()) + 2, juce::roundToInt(at.getCentreY()));
+    };
+    const auto whileMoving = tagPixel();
+    // The list given again with nothing changed: it goes on.
+    show("b");
+    CHECK(panel.tagMoving() && panel.movingTagBox() == half);
+    // Not yet at the end just before it; at it, exactly the row's tag.
+    panel.advanceMoves(139.0f);
+    CHECK(panel.tagMoving() && panel.movingTagBox() != onB);
+    panel.advanceMoves(1.0f);
+    CHECK(panel.movingTagBox() == onB);
+    CHECK(panel.movingTagColour() == theme::track(MixerPanel::colourFor(5)));
+    pump();
+    CHECK(!panel.tagMoving());
+    CHECK(panel.editingTagBox("b") == onB);
+    CHECK(tagPixel() != whileMoving); // drawn by its row again
+
+    // The lead coming on is given first without its notes (its row has no
+    // tag yet): the tag moves once the row has it, from where it was.
+    show("a"); // (back on a, all the way)
+    panel.advanceMoves(280.0f);
+    pump();
+    CHECK(!panel.tagMoving());
+    show("a");
+    CHECK(!panel.tagMoving()); // (the same row: nothing to move)
+    b.hasContent = false; // b on the canvas, its notes not yet given
+    show("b");
+    CHECK(!panel.tagMoving());
+    b.hasContent = true;
+    show("b");
+    CHECK(panel.tagMoving() && panel.movingTagBox() == onA); // from a, where it was last
+    panel.advanceMoves(280.0f);
+    pump();
+    CHECK(!panel.tagMoving());
+    // Shown a long time before the switch: it still moves (the time counts
+    // from when no row draws it).
+    juce::Thread::sleep(1100);
+    a.hasContent = false;
+    show("a");
+    a.hasContent = true;
+    show("a");
+    CHECK(panel.tagMoving() && panel.movingTagBox() == onB);
+    panel.advanceMoves(280.0f);
+    pump();
+    // Gone longer than a second (a lead taken away, another read in later):
+    // it is simply drawn on its row.
+    b.hasContent = false;
+    show("b");
+    juce::Thread::sleep(1100);
+    b.hasContent = true;
+    show("b");
+    CHECK(!panel.tagMoving());
+
+    // Turned to a third row half way: from where it has got to.
+    show("a");
+    panel.advanceMoves(140.0f);
+    const auto turned = panel.movingTagBox();
+    show("c");
+    CHECK(panel.tagMoving() && panel.movingTagBox() == turned);
+    panel.advanceMoves(280.0f);
+    CHECK(panel.movingTagBox() == panel.editingTagBox("c"));
+    pump();
+    CHECK(!panel.tagMoving());
+    // The panel given another size on the way: it ends there.
+    show("a");
+    CHECK(panel.tagMoving());
+    panel.setSize(260, 600);
+    CHECK(!panel.tagMoving());
+    std::printf("  the editing tag moving: ok\n");
+}
+
+// The selected row's frame moving to the row selected (the user,
+// 2026-12-07: "the frame too"): as the tag, 280 ms on the shared curve, its
+// border colour going over; under the rows, which do not draw it meanwhile;
+// a row coming on without its notes waits for them.
+void theFrameMoving()
+{
+    MixerPanel panel;
+    panel.setSize(250, 600);
+    MixerPanel::State state;
+    MixerPanel::Row a, b, r;
+    a.id = "a";
+    a.editable = true;
+    a.hasContent = true;
+    a.editing = true;
+    a.colour = 2;
+    b = a;
+    b.id = "b";
+    b.editing = false;
+    b.colour = 5;
+    r.id = "r";
+    r.hasContent = true;
+    r.colour = 9;
+    const auto select = [&](const char* id) {
+        state.rows = {a, b, r};
+        state.selectedId = id;
+        panel.setState(state);
+    };
+    select("a");
+    CHECK(!panel.frameMoving());
+    const auto onA = panel.selectionFrameBox("a");
+    CHECK(!onA.isEmpty() && panel.selectionFrameBox("b").isEmpty());
+
+    select("b");
+    const auto onB = panel.selectionFrameBox("b");
+    CHECK(panel.frameMoving() && panel.movingFrameBox() == onA);
+    CHECK(!panel.tagMoving()); // (the lead on the canvas did not change)
+    const auto fillPixel = [&] {
+        auto* row = panel.rowComponent("b");
+        const auto image = row->createComponentSnapshot(row->getLocalBounds(), true, 1.0f);
+        return image.getPixelAt(row->getWidth() / 2, 4); // above the name, inside the frame
+    };
+    const auto whileMoving = fillPixel();
+    panel.advanceMoves(140.0f);
+    const auto half = panel.movingFrameBox();
+    const float wayDown = (half.getY() - onA.getY()) / (onB.getY() - onA.getY());
+    std::printf("  the frame at half the time: %.2f of the way\n", wayDown);
+    CHECK(wayDown > 0.75f && wayDown < 1.0f);
+    panel.advanceMoves(140.0f);
+    CHECK(panel.movingFrameBox() == onB);
+    CHECK(panel.movingFrameColour() == theme::track(MixerPanel::colourFor(5)));
+    pump();
+    CHECK(!panel.frameMoving());
+    CHECK(fillPixel() != whileMoving); // the row draws it again
+
+    // A reference track selected: the frame goes there too.
+    select("r");
+    CHECK(panel.frameMoving());
+    panel.advanceMoves(140.0f);
+    // Turned back half way: from where it has got to.
+    const auto turned = panel.movingFrameBox();
+    select("a");
+    CHECK(panel.frameMoving() && panel.movingFrameBox() == turned);
+    panel.advanceMoves(280.0f);
+    pump();
+    CHECK(!panel.frameMoving());
+
+    // The lead selected comes on without its notes first: the frame waits.
+    b.hasContent = false;
+    select("b");
+    CHECK(!panel.frameMoving());
+    b.hasContent = true;
+    select("b");
+    CHECK(panel.frameMoving() && panel.movingFrameBox() == onA);
+    panel.advanceMoves(280.0f);
+    pump();
+    CHECK(!panel.frameMoving());
+    std::printf("  the frame moving: ok\n");
+}
+// Rows come or gone (todo: tracks added and taken away; motion.md section
+// 3): the rows that stay are the same rows and slide to their places on the
+// shared curve in 300 ms; a new one fades in over the second half where the
+// room opened; one taken away fades out by 30 % where it was, the list
+// keeping its height till the rows below have slid up. Interrupted, every
+// part goes on from where it is.
+void theRowsMoving()
+{
+    MixerPanel panel;
+    panel.setSize(250, 700);
+    panel.setMovesWhenHidden(true);
+    MixerPanel::State state;
+    MixerPanel::Row a, b, n, m;
+    a.id = "a";
+    a.editable = true;
+    a.hasContent = true;
+    b = a;
+    b.id = "b";
+    n = a;
+    n.id = "n";
+    m = a;
+    m.id = "m";
+    state.rows = {a, b};
+    panel.setState(state); // (the first rows: nothing moves)
+    CHECK(!panel.rowsMoving());
+    auto* rowB = panel.rowComponent("b");
+    const auto bBefore = panel.rowBounds("b");
+    const auto addBefore = panel.addTrackButton().getBounds();
+    const int heightBefore = panel.getPreferredHeight();
+
+    // One added between them.
+    state.rows = {a, n, b};
+    panel.setState(state);
+    CHECK(panel.rowsMoving());
+    CHECK(panel.rowComponent("b") == rowB); // the same row, moving
+    CHECK(panel.rowBounds("b") == bBefore && panel.addTrackButton().getBounds() == addBefore);
+    CHECK(panel.rowComponent("n")->getAlpha() == 0.0f);
+    CHECK(panel.getPreferredHeight() > heightBefore); // the room at once
+    const int step = panel.getPreferredHeight() - heightBefore;
+    panel.advanceMoves(150.0f);
+    const float wayDown = static_cast<float>(panel.rowBounds("b").getY() - bBefore.getY()) / static_cast<float>(step);
+    std::printf("  a row added: the one below %.2f of the way at half the time\n", wayDown);
+    CHECK(wayDown > 0.85f && wayDown < 1.0f);
+    CHECK(panel.rowComponent("n")->getAlpha() == 0.0f); // not before half way
+    panel.advanceMoves(75.0f);
+    CHECK(std::abs(panel.rowComponent("n")->getAlpha() - 0.5f) < 0.01f);
+    panel.advanceMoves(75.0f);
+    CHECK(panel.rowBounds("b").getY() == bBefore.getY() + step);
+    CHECK(panel.addTrackButton().getY() == addBefore.getY() + step);
+    CHECK(panel.rowComponent("n")->getAlpha() == 1.0f);
+    pump();
+    CHECK(!panel.rowsMoving());
+
+    // One taken away: it fades where it was, the one below slides up; the
+    // height kept till then.
+    const auto bAt = panel.rowBounds("b");
+    const auto nAt = panel.rowBounds("n");
+    const int heightThree = panel.getPreferredHeight();
+    state.rows = {a, b};
+    panel.setState(state);
+    CHECK(panel.rowsMoving() && panel.rowsLeaving() == 1);
+    CHECK(panel.leavingOpacity(0) == 1.0f && panel.rowComponent("n") == nullptr);
+    CHECK(panel.rowBounds("b") == bAt);
+    CHECK(panel.getPreferredHeight() == heightThree);
+    panel.advanceMoves(45.0f); // 15 %
+    CHECK(panel.leavingOpacity(0) > 0.0f && panel.leavingOpacity(0) < 1.0f);
+    panel.advanceMoves(45.0f); // 30 %
+    CHECK(panel.leavingOpacity(0) == 0.0f);
+    panel.advanceMoves(210.0f);
+    CHECK(panel.rowBounds("b").getY() == nAt.getY());
+    pump();
+    CHECK(!panel.rowsMoving() && panel.rowsLeaving() == 0);
+    CHECK(panel.getPreferredHeight() == heightBefore);
+
+    // A lead taken away is first given without its notes, then gone: what
+    // fades out is the row as it was with them (not the empty row).
+    {
+        state.rows = {a, b, n};
+        panel.setState(state);
+        panel.advanceMoves(300.0f);
+        pump();
+        auto* rowN = panel.rowComponent("n");
+        const auto full = rowN->createComponentSnapshot(rowN->getLocalBounds(), true, 1.0f);
+        auto emptied = n;
+        emptied.hasContent = false;
+        state.rows = {a, b, emptied};
+        panel.setState(state);
+        const auto empty = rowN->createComponentSnapshot(rowN->getLocalBounds(), true, 1.0f);
+        state.rows = {a, b};
+        panel.setState(state);
+        CHECK(panel.rowsLeaving() == 1);
+        const auto& gone = panel.leavingPicture(0);
+        bool differs = false;
+        for (int x = 0; x < full.getWidth() && !differs; x += 3)
+            for (int y = 0; y < full.getHeight() && !differs; y += 3)
+                differs = full.getPixelAt(x, y) != empty.getPixelAt(x, y);
+        CHECK(differs); // (the two looks are apart)
+        bool same = gone.getWidth() == full.getWidth();
+        for (int x = 0; same && x < full.getWidth(); x += 3)
+            for (int y = 0; same && y < full.getHeight(); y += 3)
+                same = gone.getPixelAt(x, y) == full.getPixelAt(x, y);
+        CHECK(same);
+        panel.advanceMoves(300.0f);
+        pump();
+    }
+
+    // Another added half way through the last: everything on from where it is.
+    state.rows = {a, b, n};
+    panel.setState(state);
+    panel.advanceMoves(225.0f); // n three quarters in
+    const float nHalfIn = panel.rowComponent("n")->getAlpha();
+    const auto addHalf = panel.addTrackButton().getBounds();
+    state.rows = {a, b, n, m};
+    panel.setState(state);
+    CHECK(panel.addTrackButton().getBounds() == addHalf);
+    CHECK(panel.rowComponent("n")->getAlpha() == nHalfIn && nHalfIn > 0.0f && nHalfIn < 1.0f);
+    panel.advanceMoves(300.0f);
+    CHECK(panel.rowComponent("n")->getAlpha() == 1.0f && panel.rowComponent("m")->getAlpha() == 1.0f);
+    pump();
+    // The panel another width on the way: everything where it goes, at once.
+    state.rows = {a, m};
+    panel.setState(state);
+    CHECK(panel.rowsMoving());
+    panel.setSize(260, 700);
+    CHECK(!panel.rowsMoving() && panel.rowsLeaving() == 0);
+    CHECK(panel.rowBounds("m").getY() == panel.rowBounds("a").getY() + step);
+    CHECK(panel.rowBounds("m").getWidth() == 260);
+    // Hidden (not on screen) and not asked to: nothing moves.
+    panel.setMovesWhenHidden(false);
+    state.rows = {a, m, n};
+    panel.setState(state);
+    CHECK(!panel.rowsMoving() && panel.rowComponent("n")->getAlpha() == 1.0f);
+    std::printf("  rows coming and going: ok\n");
+}
 } // namespace
 
 // The list's edge dragged (the user, 2026-11-30: a long name beside
@@ -807,6 +1145,179 @@ void theListWidened()
     CHECK(workspace.getLeftPanelWidth() == 560);
 }
 
+
+// The side panels' slide (motion.md section 3): the shared curve over
+// 300 ms, stepped by frames, turned round from where it is, its end exact;
+// unseen or Reduce Motion, straight to its end.
+void theSidePanelsSliding()
+{
+    const float near = 0.002f;
+    WorkspaceComponent workspace;
+    workspace.setSize(1200, 700);
+    juce::Component list, params;
+    workspace.setLeftPanelWidth(250);
+    workspace.setLeftPanelContent("mixer", "Tracks", &list);
+    workspace.addPanel("parameters", "Parameters", &params);
+    workspace.setSlidesWhenHidden(true);
+
+    workspace.showLeftPanel(true);
+    CHECK(workspace.slidesMoving() && workspace.leftSlideProgress() == 0.0f);
+    workspace.advanceSlides(75.0f); // a quarter of the time
+    CHECK(std::abs(workspace.leftSlideProgress() - motion::ease(0.25f)) < near);
+    CHECK(workspace.leftSlideProgress() > 0.75f); // most of the way: quick away
+    workspace.advanceSlides(224.0f);
+    CHECK(workspace.slidesMoving() && workspace.leftSlideProgress() < 1.0f);
+    workspace.advanceSlides(1.0f);
+    CHECK(!workspace.slidesMoving() && workspace.leftSlideProgress() == 1.0f && workspace.getMainViewX() == 250);
+
+    // Turned round part way: back from where it is, in its share of the time.
+    workspace.showLeftPanel(false);
+    workspace.advanceSlides(60.0f);
+    const float there = workspace.leftSlideProgress();
+    CHECK(there < 0.5f); // (more than a third of the way back to go)
+    workspace.showLeftPanel(true);
+    workspace.advanceSlides(0.5f);
+    CHECK(std::abs(workspace.leftSlideProgress() - there) < 0.02f); // no jump
+    const float rest = (1.0f - there) * 300.0f;
+    workspace.advanceSlides(rest - 2.0f);
+    CHECK(workspace.slidesMoving());
+    workspace.advanceSlides(2.0f);
+    CHECK(!workspace.slidesMoving() && workspace.leftSlideProgress() == 1.0f);
+
+    // Both sides at once; the right one shut, its container gone.
+    workspace.showPanel("parameters", true);
+    workspace.showLeftPanel(false);
+    workspace.advanceSlides(150.0f);
+    CHECK(std::abs(workspace.rightSlideProgress() - motion::ease(0.5f)) < near);
+    CHECK(std::abs(workspace.leftSlideProgress() - (1.0f - motion::ease(0.5f))) < near);
+    workspace.advanceSlides(150.0f);
+    CHECK(workspace.rightSlideProgress() == 1.0f && workspace.leftSlideProgress() == 0.0f);
+    CHECK(workspace.getMainViewX() == 0 && workspace.getMainViewRight() == 1200 - 250);
+    workspace.showPanel("parameters", false);
+    workspace.advanceSlides(300.0f);
+    CHECK(!workspace.getPanelContainer().isVisible() && workspace.getMainViewRight() == 1200);
+
+    // Unseen: at its end at once.
+    workspace.setSlidesWhenHidden(false);
+    workspace.showLeftPanel(true);
+    CHECK(!workspace.slidesMoving() && workspace.leftSlideProgress() == 1.0f);
+    // Reduce Motion: no slide either.
+    workspace.setSlidesWhenHidden(true);
+    motion::stillWanted() = [] { return true; };
+    workspace.showLeftPanel(false);
+    CHECK(!workspace.slidesMoving() && workspace.leftSlideProgress() == 0.0f && workspace.getMainViewX() == 0);
+    motion::stillWanted() = [] { return false; };
+    std::printf("  side panels sliding: ok\n");
+}
+
+
+// The overview under the piano roll (motion.md section 3): up and back on
+// the shared curve over 300 ms, turned round from where it is, its end
+// exact; unseen or Reduce Motion, there at once.
+void theOverviewSliding()
+{
+    const float near = 0.002f;
+    PianoRollComponent roll;
+    PianoRollWorkspaceView view(roll);
+    view.setSize(1000, 600);
+    const auto rollBottom = [&] { return view.getLocalArea(&roll, roll.getLocalBounds()).getBottom(); };
+    const int full = rollBottom();
+    view.setOverviewSlidesWhenHidden(true);
+    std::vector<bool> said;
+    view.onOverviewVisibilityChanged = [&](bool shown) { said.push_back(shown); };
+
+    view.showOverview(true);
+    CHECK(view.overviewMoving() && view.overviewProgress() == 0.0f && said == std::vector<bool>({true}));
+    view.advanceOverview(75.0f);
+    CHECK(std::abs(view.overviewProgress() - motion::ease(0.25f)) < near);
+    CHECK(rollBottom() < full);
+    view.advanceOverview(224.0f);
+    CHECK(view.overviewMoving());
+    view.advanceOverview(1.0f);
+    CHECK(!view.overviewMoving() && view.overviewProgress() == 1.0f);
+    const int opened = rollBottom();
+    CHECK(full - opened == 84 + 6); // its height and the gap
+
+    // Turned round part way: from where it is, in its share of the time.
+    view.showOverview(false);
+    view.advanceOverview(60.0f);
+    const float there = view.overviewProgress();
+    CHECK(there < 0.5f);
+    view.showOverview(true);
+    view.advanceOverview(0.5f);
+    CHECK(std::abs(view.overviewProgress() - there) < 0.02f);
+    view.advanceOverview((1.0f - there) * 300.0f - 2.0f);
+    CHECK(view.overviewMoving());
+    view.advanceOverview(2.0f);
+    CHECK(!view.overviewMoving() && view.overviewProgress() == 1.0f && rollBottom() == opened);
+
+    // Shut: gone at the end.
+    view.showOverview(false);
+    view.advanceOverview(300.0f);
+    CHECK(view.overviewProgress() == 0.0f && rollBottom() == full);
+
+    // The roll's content (what the waveform is centred in) only ever goes
+    // one way: no step back when the scroll bar comes or goes at an end
+    // (the user, 2026-12-07).
+    const int tallest = roll.getVisibleContentHeight();
+    for (const bool shown : {true, false})
+    {
+        std::vector<int> heights{roll.getVisibleContentHeight()};
+        view.showOverview(shown);
+        heights.push_back(roll.getVisibleContentHeight());
+        for (int i = 0; i < 40 && view.overviewMoving(); ++i)
+        {
+            view.advanceOverview(10.0f);
+            heights.push_back(roll.getVisibleContentHeight());
+        }
+        for (size_t i = 1; i < heights.size(); ++i)
+            CHECK(shown ? heights[i] <= heights[i - 1] : heights[i] >= heights[i - 1]);
+        CHECK(heights.back() == (shown ? tallest - (84 + 6) + 8 : tallest));
+    }
+    // The floating controls where they were at each end.
+    {
+        const auto button = [&] {
+            for (auto* child : view.getChildren())
+                if (dynamic_cast<juce::Button*>(child) != nullptr && child->isVisible())
+                    return child->getBottom();
+            return -1;
+        };
+        const int closedAt = button();
+        view.showOverview(true);
+        CHECK(button() == closedAt); // not moved before it starts
+        view.advanceOverview(30.0f);
+        {
+            const float p = view.overviewProgress();
+            CHECK(closedAt - button() == juce::roundToInt(90.0f * p));
+            // The overview card follows the roll's card, the gap growing with it.
+            std::vector<juce::Rectangle<int>> cards;
+            for (auto* child : view.getChildren())
+                if (dynamic_cast<RoundedCard*>(child) != nullptr && child->isVisible())
+                    cards.push_back(child->getBounds());
+            CHECK(cards.size() == 2);
+            std::sort(cards.begin(), cards.end(), [](auto a, auto b) { return a.getY() < b.getY(); });
+            CHECK(cards[1].getY() - cards[0].getBottom() == juce::roundToInt(6.0f * p));
+        }
+        view.advanceOverview(300.0f);
+        CHECK(closedAt - button() == 84 + 6);
+        view.showOverview(false);
+        view.advanceOverview(300.0f);
+        CHECK(button() == closedAt);
+    }
+
+    // Unseen: at once.
+    view.setOverviewSlidesWhenHidden(false);
+    view.showOverview(true);
+    CHECK(!view.overviewMoving() && view.overviewProgress() == 1.0f && rollBottom() == opened);
+    // Reduce Motion: no slide either.
+    view.setOverviewSlidesWhenHidden(true);
+    motion::stillWanted() = [] { return true; };
+    view.showOverview(false);
+    CHECK(!view.overviewMoving() && view.overviewProgress() == 0.0f && rollBottom() == full);
+    motion::stillWanted() = [] { return false; };
+    std::printf("  the overview sliding: ok\n");
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI juce;
@@ -818,6 +1329,11 @@ int main()
     severalLeads();
     coloursAndTheAccompaniment();
     theLevelByHand();
+    theEditingTagMoving();
+    theFrameMoving();
+    theRowsMoving();
+    theSidePanelsSliding();
+    theOverviewSliding();
     std::printf("MixerPanelTests: all passed\n");
     return 0;
 }

@@ -25,6 +25,8 @@ public:
 
         const auto name = action->getName();
         undoStack.push_back(std::move(action));
+        if (onSoundStepAdded)
+            onSoundStepAdded(*undoStack.back());
         if (onHistoryEvent)
             onHistoryEvent("apply", name);
 
@@ -56,6 +58,19 @@ public:
             onHistoryChanged();
     }
     
+    /** The step undo would take back (0), the one under it (1)...; nullptr past the end. */
+    UndoableAction* undoAt(size_t fromTop) const
+    {
+        return fromTop < undoStack.size() ? undoStack[undoStack.size() - 1 - fromTop].get() : nullptr;
+    }
+    /** The step redo would do again (0), the one after it (1)...; nullptr past the end. */
+    UndoableAction* redoAt(size_t fromTop) const
+    {
+        return fromTop < redoStack.size() ? redoStack[redoStack.size() - 1 - fromTop].get() : nullptr;
+    }
+    size_t undoCount() const { return undoStack.size(); }
+    size_t redoCount() const { return redoStack.size(); }
+
     bool canUndo() const { return !undoStack.empty(); }
     bool canRedo() const { return !redoStack.empty(); }
     
@@ -138,6 +153,8 @@ public:
     // Each step as it happens - "apply" (an action added, already done),
     // "undo" or "redo" - with the action's name (the debug recording).
     std::function<void(const juce::String& kind, const juce::String& name)> onHistoryEvent;
+    // A step added, after it is on the stack (the sound history, SoundHistory.h).
+    std::function<void(UndoableAction&)> onSoundStepAdded;
     
 private:
     std::vector<std::unique_ptr<UndoableAction>> undoStack;

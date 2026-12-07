@@ -477,6 +477,7 @@ void MainComponent::requestActivate(const juce::String &id) {
   if (isPlaying)
     pause(); // stays paused where it was
   LOG("leads: edit " + track->name);
+  veilTheLeadSwitch(); // (before: the picture is of the lead left)
   leadTracks.activate(id);
   refreshMixerPanel();
 }
@@ -589,6 +590,60 @@ void MainComponent::runLeadScript() {
   if (text.isEmpty())
     return;
   script.replaceWithText({});
+  // "remove N": the Nth lead taken away as the menu does, without asking;
+  // "undo", "redo": a step of the history (the tests of rows coming and going).
+  if (text.startsWith("remove ")) {
+    const auto ids = session.editableIds();
+    const int index = text.fromFirstOccurrenceOf(" ", false, false).getIntValue() - 1;
+    if (index >= 0 && index < static_cast<int>(ids.size()) && session.editableCount() > 1 && !isLoadingAudio.load()) {
+      leadTracks.removeAsStep(ids[static_cast<size_t>(index)], TR("mixer.delete_track"));
+      refreshMixerPanel();
+    }
+    return;
+  }
+  if (text == "undo" || text == "redo") {
+    historyStep(text == "undo");
+    return;
+  }
+  // "left", "right": the left or right panel opened or closed (as the
+  // toolbar's buttons do; the tests of their sliding).
+  // "full": Shift+F; "notes": Shift+S with the notes within 2 s of the
+  // view's middle selected first (the tests of the view gliding).
+  // "overview": the overview under the piano roll opened or closed.
+  if (text == "overview") {
+    pianoRollView.showOverview(!pianoRollView.isOverviewShown());
+    return;
+  }
+  if (text == "full") {
+    pianoRoll.glideToFullLength();
+    return;
+  }
+  if (text == "notes") {
+    if (auto *project = getProject()) {
+      const double middle = (pianoRoll.getScrollX() + pianoRoll.getVisibleContentWidth() * 0.5) /
+                            pianoRoll.getPixelsPerSecond();
+      for (auto &note : project->getNotes()) {
+        const double at = note.getStartFrame() * static_cast<double>(HOP_SIZE) / SAMPLE_RATE;
+        note.setSelected(!note.isRest() && std::abs(at - middle) < 2.0);
+      }
+    }
+    pianoRoll.glideToNotes();
+    return;
+  }
+  // "macro": the pitch macro popup opened, or (open) cancelled, as the
+  // toolbar's button does (the tests of its sliding).
+  if (text == "macro") {
+    pianoRollView.togglePitchCenterPopup();
+    return;
+  }
+  if (text == "left" || text == "right") {
+    if (text == "left") {
+      workspace.showLeftPanel(!workspace.isLeftPanelVisible());
+      toolbar.setLeftPanelVisible(workspace.isLeftPanelVisible());
+    } else
+      workspace.showPanel("parameters", !workspace.isPanelVisible("parameters"));
+    return;
+  }
   const auto ids = session.editableIds();
   const int number = text.getIntValue();
   if (number >= 1 && number <= static_cast<int>(ids.size()))

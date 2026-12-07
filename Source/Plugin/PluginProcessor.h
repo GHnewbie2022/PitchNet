@@ -107,6 +107,9 @@ public:
     }
   }
   PitchUndoManager* getTrackUndoManager(const juce::String& key);
+  /// A render of the canvas running or waiting (the sound history settles
+  /// only when none is, SoundHistory.h).
+  bool isCanvasRenderBusy() const;
   std::function<PitchUndoManager*(const juce::String&)> onAraUndoManagerRequested;
   void bindAraUndoManager(PitchUndoManager* fallback);
   void requestPluginProjectRender(const Project &project,

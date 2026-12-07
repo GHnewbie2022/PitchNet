@@ -7,6 +7,7 @@
 #include "Buttons.h"
 #include "ScaleSelectionControl.h"
 #include "NoteColourControl.h"
+#include "Components/MetronomeControl.h"
 #include <optional>
 
 // Forward declaration - EditMode is defined in PianoRollComponent.h
@@ -120,6 +121,16 @@ public:
     juce::Rectangle<int> snapButtonBounds() const { return snapButton.getBounds(); }
     void setZoom(float pixelsPerSecond); // Update zoom slider without triggering callback
     void setLoopEnabled(bool enabled);
+    // The metronome (the standalone; spec editing-ui.md): its button after
+    // the loop's, hidden until shown. A click: onToggleMetronome; a
+    // right-click: onMetronomeVolumeRequested with the button's place on
+    // the screen.
+    void setMetronomeShown(bool shown);
+    void setMetronomeOn(bool on);
+    bool isMetronomeOn() const;
+    bool isMetronomeFolded() const { return metronomeShown && metronomeFolded; }
+    std::function<void(bool)> onToggleMetronome;
+    std::function<void(juce::Rectangle<int>)> onMetronomeVolumeRequested;
     void setAuditionEnabled(bool enabled);
     void setFollowPlayback(bool follow);
     void setParametersVisible(bool visible);
@@ -203,6 +214,9 @@ private:
     ToggleButton playButton;
     Button stopButton;
     ToggleButton loopButton;
+    MetronomeButton metronomeButton;
+    bool metronomeShown = false;
+    bool metronomeFolded = false; // in the "more" menu (the last stage of folding)
     juce::Image logoImage;
     juce::Rectangle<int> getLogoBounds() const;
 
@@ -236,6 +250,7 @@ private:
     Button moreButton;
     int logoWidth() const;
     int leftSideRight() const;
+    int leftSideRight(bool withoutMetronome) const;
     bool compactLogo = false; // the logo's mark alone (a narrow window)
     static constexpr int kLogoMarkPixels = 38; // logo.png's mark, before "PitchNet" (at 2x)
     static constexpr int kToolsGap = 12;
