@@ -4,6 +4,7 @@
 #include "../JuceHeader.h"
 #include "../Models/Project.h"
 #include "OutputLimiter.h"
+#include "../Utils/BlockResampler.h"
 #include "Metronome.h"
 #include <atomic>
 #include <cmath>
@@ -230,6 +231,11 @@ private:
   // The device changed rate: convert the last waveform again.
   void handleAsyncUpdate() override;
   juce::AudioBuffer<float> deviceSourceWaveform; // last loadWaveform, as given
+  // The project's audio to the device rate, block by block, the blocks an
+  // edit did not reach taken from the last time (BlockResampler.h): whole,
+  // it held the message thread 0.3 s after every edit (48 kHz recording,
+  // 44.1 kHz device, 2026-12-07).
+  BlockResampler waveformToDevice;
   int deviceSourceSampleRate = 0;
 
   /// Audio-thread side of the handoff: installs pendingWaveform and blends the

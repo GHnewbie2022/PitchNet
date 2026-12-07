@@ -1,4 +1,5 @@
 #include "ToolbarComponent.h"
+#include "../Utils/EditClock.h"
 #include "../Utils/TimecodeParse.h"
 #include "PianoRollComponent.h" // For EditMode enum
 #include "StyledComponents.h"
@@ -1064,11 +1065,13 @@ void ToolbarComponent::showProgress(const juce::String &message)
 
 void ToolbarComponent::hideProgress()
 {
-    // A wait with a known amount ends drawn full, for a moment, so the bar
-    // is seen to reach the end rather than vanish part way.
-    // It goes 150 ms after the full bar was drawn (a busy message thread
-    // can draw it late: hiding a fixed time after asking hid it before it
-    // was drawn), or after 1.5 s if it is never drawn (the window hidden).
+    // A wait with a known amount ends drawn full, so the bar is seen to
+    // reach the end rather than vanish part way.
+    // It goes once the full bar was drawn, at the next look (16 ms on): a
+    // busy message thread can draw it late, and hiding a fixed time after
+    // asking hid it before it was drawn. Or after 1.5 s if it is never drawn
+    // (the window hidden). It used to stay up 150 ms after being drawn full,
+    // by then the sound long updated (the user, 2026-12-07: "畫滿一格就收").
     if (showingProgress && progressBar.getValue() >= 0.0)
     {
         progressHiding = true;
@@ -1082,7 +1085,7 @@ void ToolbarComponent::hideProgress()
                 return;
             const double t = juce::Time::getMillisecondCounterHiRes();
             const double full = safeThis->progressBar.fullShownAt();
-            if ((full > 0.0 && t - full >= 150.0) || t - asked >= 1500.0)
+            if (full > 0.0 || t - asked >= 1500.0)
             {
                 safeThis->hideProgressNow();
                 return;
@@ -1097,6 +1100,7 @@ void ToolbarComponent::hideProgress()
 
 void ToolbarComponent::hideProgressNow()
 {
+    editclock::finish("bar gone");
     ++progressShown; // a check still waiting to hide it stops
     showingProgress = false;
     progressHiding = false;

@@ -217,10 +217,84 @@ void wholeShiftCopiesAndEndsHold()
   }
   CHECK(splicealign::sample(x, h, 0, {5.5, 0.0}) == x[0]);
 }
+// The Hilbert transform against the ideal one: a cosine at each frequency
+// must come out as the sine, in level and in phase, away from the ends.
+void hilbertMatchesTheIdealOverTheVoice()
+{
+  const int samples = 40000;
+  double worstDb = 0.0, worstDegrees = 0.0;
+  for (const double hz : {30.0, 40.0, 50.0, 60.0, 80.0, 110.0, 196.0, 590.0, 2000.0, 8000.0, 16000.0, 21000.0})
+  {
+    std::vector<float> x(samples);
+    for (int i = 0; i < samples; ++i)
+      x[static_cast<size_t>(i)] = static_cast<float>(std::cos(2 * kPi * hz * i / kRate + 0.3));
+    const auto h = splicealign::hilbert(x);
+    // Project h on sin and cos over whole periods in the middle.
+    const int period = static_cast<int>(std::round(kRate / hz));
+    const int from = 10000, count = std::max(period, (20000 / period) * period);
+    double s = 0.0, c = 0.0, ws = 0.0;
+    for (int i = from; i < from + count; ++i)
+    {
+      const double t = 2 * kPi * hz * i / kRate + 0.3;
+      s += h[static_cast<size_t>(i)] * std::sin(t);
+      c += h[static_cast<size_t>(i)] * std::cos(t);
+      ws += std::sin(t) * std::sin(t);
+    }
+    const double gain = std::hypot(s, c) / ws;
+    const double degrees = std::atan2(c, s) * 180.0 / kPi;
+    worstDb = std::max(worstDb, std::abs(20.0 * std::log10(gain)));
+    worstDegrees = std::max(worstDegrees, std::abs(degrees));
+    std::printf("  hilbert %6.0f Hz: %+.4f dB, %+.3f deg\n", hz, 20.0 * std::log10(gain), degrees);
+  }
+  CHECK(worstDb < 0.005);
+  CHECK(worstDegrees < 0.1);
+}
+
+// Each sample's Hilbert value depends on the samples up to kHilbertReach
+// after it and no further, bit for bit: a render that stops sooner, or
+// goes on differently, leaves everything before that unchanged.
+void hilbertIsLocal()
+{
+  const int samples = 30000;
+  std::vector<float> x(samples);
+  unsigned state = 12345u;
+  for (auto &v : x)
+  {
+    state = state * 1664525u + 1013904223u;
+    v = static_cast<float>(static_cast<int>(state >> 8) % 20001 - 10000) * 1.0e-4f;
+  }
+  const auto whole = splicealign::hilbert(x);
+  int failures = 0;
+  for (const int cut : {9000, 12288, 17001, 25000})
+  {
+    // Shorter: x ends at `cut`.
+    const std::vector<float> shorter(x.begin(), x.begin() + cut);
+    const auto a = splicealign::hilbert(shorter);
+    // Different after `cut`.
+    auto changed = x;
+    for (int i = cut; i < samples; ++i)
+      changed[static_cast<size_t>(i)] = -changed[static_cast<size_t>(i)] * 0.5f + 0.1f;
+    const auto b = splicealign::hilbert(changed);
+    for (int i = 0; i < cut - splicealign::kHilbertReach; ++i)
+      if (a[static_cast<size_t>(i)] != whole[static_cast<size_t>(i)] ||
+          b[static_cast<size_t>(i)] != whole[static_cast<size_t>(i)])
+        ++failures;
+    // And the change does reach back within the taps (the check above is
+    // not passing for want of any effect).
+    double moved = 0.0;
+    for (int i = cut - splicealign::kHilbertHalf / 2; i < cut; ++i)
+      moved = std::max(moved, static_cast<double>(std::abs(b[static_cast<size_t>(i)] - whole[static_cast<size_t>(i)])));
+    CHECK(moved > 1.0e-3);
+  }
+  std::printf("  hilbert locality: %d samples differ before the reach\n", failures);
+  CHECK(failures == 0);
+}
 } // namespace
 
 int main()
 {
+  hilbertMatchesTheIdealOverTheVoice();
+  hilbertIsLocal();
   fractionalShiftKeepsLevelAndTime();
   everyFractionIsFiniteAndExact();
   wholeShiftCopiesAndEndsHold();

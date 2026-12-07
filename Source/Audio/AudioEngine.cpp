@@ -1,6 +1,7 @@
 #include "AudioEngine.h"
 #include "AuditionShape.h"
 #include "../Utils/AppLogger.h"
+#include "../Utils/EditClock.h"
 #include "../Utils/AudioResampler.h"
 #include "SourceAudio.h"
 #include "MetronomeSound.h"
@@ -926,7 +927,9 @@ void AudioEngine::loadProjectAudio(const AudioData &audioData,
     loadWaveform(silence, SAMPLE_RATE, preservePosition);
     return;
   }
+  editclock::mark("playback build start");
   const auto playback = sourceaudio::build(audioData);
+  editclock::mark("playback built");
   loadWaveform(playback.audio, playback.sampleRate, preservePosition);
 }
 
@@ -1120,7 +1123,21 @@ void AudioEngine::loadWaveform(const juce::AudioBuffer<float> &sourceBuffer,
   deviceSourceWaveform.makeCopyOf(sourceBuffer);
   deviceSourceSampleRate = sourceSampleRate;
   int sampleRate = sourceSampleRate;
-  const auto buffer = toDeviceRate(sourceBuffer, sampleRate);
+  const int deviceRate = static_cast<int>(std::lround(currentSampleRate));
+  juce::AudioBuffer<float> buffer;
+  if (deviceRate > 0 && sampleRate > 0 && deviceRate != sampleRate &&
+      sourceBuffer.getNumSamples() > 0) {
+    const auto started = juce::Time::getMillisecondCounterHiRes();
+    buffer = waveformToDevice.convert(sourceBuffer, sampleRate, deviceRate);
+    LOG("AudioEngine: playback " + juce::String(sampleRate) + " -> " + juce::String(deviceRate) +
+        " Hz, " + juce::String(waveformToDevice.lastConverted()) + " blocks converted, " +
+        juce::String(waveformToDevice.lastReused()) + " taken, " +
+        juce::String(juce::Time::getMillisecondCounterHiRes() - started, 1) + " ms");
+    sampleRate = deviceRate;
+  } else {
+    buffer = sourceBuffer;
+  }
+  editclock::mark("new sound in playback");
   const int64_t newLength = buffer.getNumSamples();
   // A handoff crossfades sample for sample, so it needs both buffers at the
   // same rate; a rate change swaps under the lock and keeps the time instead.

@@ -12,9 +12,13 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <cstring>
 
 namespace
 {
+// A float array written as its bits (floatArrayToString); text without it
+// is the values written out, as projects were saved before 2026-12-08.
+constexpr const char* kBinaryFloatsPrefix = "f32:";
 constexpr std::uint32_t kProjectArchiveMagic = 0x504E4152u; // PNAR
 // 11: the warp layer. Archives before it are refused (see FORMAT_VERSION).
 constexpr int kProjectArchiveVersion = 11;
@@ -350,7 +354,7 @@ juce::var ProjectSerializer::toJson(const Project& project,
                 anchors.add(frame);
             curveObject->setProperty("anchors", anchors);
             curveObject->setProperty("underStart", curve.underStart);
-            curveObject->setProperty("underDiff", floatArrayToString(curve.underDiff, 4));
+            curveObject->setProperty("underDiff", floatArrayToString(curve.underDiff));
             curves.add(juce::var(curveObject));
         }
         obj->setProperty("drawnCurves", curves);
@@ -1252,7 +1256,7 @@ juce::var ProjectSerializer::noteToJson(const Note& note,
     obj->setProperty("tiltRight", note.getTiltRight());
     obj->setProperty("tiltPivot", note.getTiltPivot());
     if (!note.getFrozenTilt().empty())
-        obj->setProperty("frozenTilt", floatArrayToString(note.getFrozenTilt(), 4));
+        obj->setProperty("frozenTilt", floatArrayToString(note.getFrozenTilt()));
     // The default (Auto) is not written.
     if (note.getSynthEngine() == Note::SynthEngine::RubberBand)
         obj->setProperty("synthEngine", "rubberband");
@@ -1275,17 +1279,26 @@ juce::var ProjectSerializer::noteToJson(const Note& note,
     obj->setProperty("smoothLeftFrames", note.getSmoothLeftFrames());
     obj->setProperty("smoothRightFrames", note.getSmoothRightFrames());
 
-    // Per-note original delta pitch (pristine curve from analysis)
+    // Per-note original delta pitch (pristine curve from analysis). The
+    // contours are saved as they are (as every float array is,
+    // floatArrayToString): a note is refitted where its contour
+    // is more than 0.0001 semitone off the recording (refitUntouchedCurves),
+    // and kept to 4 places a value within that could reopen past it - 10
+    // notes of a project worked through and saved came back off their fit,
+    // and a drag anywhere refitted them (the user chose this, 2026-12-08,
+    // "存檔改完整精度"; docs/spec/warp-layer.md section 7 item 10.11.9).
+    // deltaPitch is compared with originalDeltaPitch for equality, so the
+    // two are saved alike.
     if (includePitchData && note.hasOriginalDeltaPitch())
-        obj->setProperty("originalDeltaPitch", floatArrayToString(note.getOriginalDeltaPitch(), 4));
+        obj->setProperty("originalDeltaPitch", floatArrayToString(note.getOriginalDeltaPitch()));
     if (includePitchData && note.hasBakedDeltaPitch())
-        obj->setProperty("bakedDeltaPitch", floatArrayToString(note.getBakedDeltaPitch(), 4));
+        obj->setProperty("bakedDeltaPitch", floatArrayToString(note.getBakedDeltaPitch()));
 
     if (includeAnalysisCache) {
         if (note.hasDeltaPitch())
-            obj->setProperty("deltaPitch", floatArrayToString(note.getDeltaPitch(), 4));
+            obj->setProperty("deltaPitch", floatArrayToString(note.getDeltaPitch()));
         if (!note.getF0Values().empty())
-            obj->setProperty("f0Values", floatArrayToString(note.getF0Values(), 2));
+            obj->setProperty("f0Values", floatArrayToString(note.getF0Values()));
     }
 
     // Per-note delta scale/offset
@@ -1436,13 +1449,13 @@ juce::var ProjectSerializer::pitchDataToJson(const AudioData& audioData) {
     auto* obj = new juce::DynamicObject();
 
     // Store as compact strings for efficiency
-    obj->setProperty("f0", floatArrayToString(audioData.f0, 2));
-    obj->setProperty("rawF0", floatArrayToString(audioData.rawF0, 2));
-    obj->setProperty("cleanedF0", floatArrayToString(audioData.cleanedF0, 2));
-    obj->setProperty("denseF0", floatArrayToString(audioData.denseF0, 2));
-    obj->setProperty("baseF0", floatArrayToString(audioData.baseF0, 2));
-    obj->setProperty("basePitch", floatArrayToString(audioData.basePitch, 4));
-    obj->setProperty("deltaPitch", floatArrayToString(audioData.deltaPitch, 4));
+    obj->setProperty("f0", floatArrayToString(audioData.f0));
+    obj->setProperty("rawF0", floatArrayToString(audioData.rawF0));
+    obj->setProperty("cleanedF0", floatArrayToString(audioData.cleanedF0));
+    obj->setProperty("denseF0", floatArrayToString(audioData.denseF0));
+    obj->setProperty("baseF0", floatArrayToString(audioData.baseF0));
+    obj->setProperty("basePitch", floatArrayToString(audioData.basePitch));
+    obj->setProperty("deltaPitch", floatArrayToString(audioData.deltaPitch));
     obj->setProperty("voicedMask", boolArrayToString(audioData.voicedMask));
     obj->setProperty("vadMask", boolArrayToString(audioData.vadMask));
 
@@ -1505,7 +1518,7 @@ juce::var ProjectSerializer::audioBufferToJson(const juce::AudioBuffer<float>& b
             std::copy(buffer.getReadPointer(ch),
                       buffer.getReadPointer(ch) + buffer.getNumSamples(),
                       samples.begin());
-        channelData.add(floatArrayToString(samples, 6));
+        channelData.add(floatArrayToString(samples));
     }
     obj->setProperty("data", channelData);
     return juce::var(obj);
@@ -1552,7 +1565,7 @@ juce::var ProjectSerializer::melSpectrogramToJson(const std::vector<std::vector<
     flat.reserve(total);
     for (const auto& frame : mel)
         flat.insert(flat.end(), frame.begin(), frame.end());
-    obj->setProperty("data", floatArrayToString(flat, 6));
+    obj->setProperty("data", floatArrayToString(flat));
     return juce::var(obj);
 }
 
@@ -1575,23 +1588,46 @@ bool ProjectSerializer::melSpectrogramFromJson(std::vector<std::vector<float>>& 
     return true;
 }
 
-juce::String ProjectSerializer::floatArrayToString(const std::vector<float>& arr, int precision) {
+juce::String ProjectSerializer::floatArrayToString(const std::vector<float>& arr) {
     if (arr.empty())
         return {};
-
-    juce::StringArray parts;
-    parts.ensureStorageAllocated(static_cast<int>(arr.size()));
-
-    for (float v : arr) {
-        parts.add(juce::String(v, precision));
+    // The floats themselves, little-endian, in base 64: read back bit for bit
+    // (the user chose this, 2026-12-08, "乙：二進位編碼"). Written as text to a
+    // few places, a value the App counted as fitted could come back past
+    // 0.0001 semitone and the note off its fit; the recorded pitch kept to
+    // 0.01 Hz changed on the first save after an analysis
+    // (docs/spec/warp-layer.md section 7 item 10.11.9).
+    juce::MemoryBlock block(arr.size() * sizeof(float));
+    auto* bytes = static_cast<char*>(block.getData());
+    for (size_t i = 0; i < arr.size(); ++i) {
+        std::uint32_t bits;
+        std::memcpy(&bits, &arr[i], sizeof bits);
+        bits = juce::ByteOrder::swapIfBigEndian(bits);
+        std::memcpy(bytes + i * sizeof bits, &bits, sizeof bits);
     }
-
-    return parts.joinIntoString(" ");
+    return juce::String(kBinaryFloatsPrefix) + block.toBase64Encoding();
 }
 
 std::vector<float> ProjectSerializer::stringToFloatArray(const juce::String& str) {
     if (str.isEmpty())
         return {};
+
+    if (str.startsWith(kBinaryFloatsPrefix)) {
+        juce::MemoryBlock block;
+        if (!block.fromBase64Encoding(str.substring(juce::String(kBinaryFloatsPrefix).length())))
+            return {};
+        const size_t count = block.getSize() / sizeof(float);
+        std::vector<float> result(count);
+        const auto* bytes = static_cast<const char*>(block.getData());
+        for (size_t i = 0; i < count; ++i) {
+            std::uint32_t bits;
+            std::memcpy(&bits, bytes + i * sizeof bits, sizeof bits);
+            bits = juce::ByteOrder::swapIfBigEndian(bits);
+            std::memcpy(&result[i], &bits, sizeof bits);
+        }
+        return result;
+    }
+    // Projects saved before: the values as text.
 
     juce::StringArray parts;
     parts.addTokens(str, " ", "");

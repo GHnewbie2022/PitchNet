@@ -8,6 +8,8 @@
 #include "../Source/Undo/DragActions.h"
 #include "../Source/Utils/PitchCurveProcessor.h"
 #include "TestAssert.h"
+#include <cstring>
+#include <tuple>
 #include <iostream>
 
 static juce::MouseEvent event(PianoRollComponent& roll, juce::Point<float> point,
@@ -551,6 +553,121 @@ static void dragThenRestoreNeighbourThenUndoAll(PianoRollComponent& roll) {
 // fitted to the recording through the new map (warp::apply), so only the
 // edit is left, measured against the note's own unedited curve and against
 // the recording alike.
+// A warp drag refits only the notes near where the map changed
+// (warp::apply): every note is still at its fit after it. Here a short note
+// right inside the changed frames moves its end, and the base's bend around
+// that end reaches back into the note before the changed frames, which the
+// map leaves where it was (2026-12-08: refitting every note took 25 ms).
+// Four notes on a warp with an anchor at 58 to drag, every note at its fit.
+static void buildFourNotesOnAWarp(Project& proj) {
+  auto& audio = proj.getAudioData();
+  audio.sampleRate = SAMPLE_RATE;
+  audio.melSpectrogram.resize(120);
+  audio.denseF0.assign(120, midiToFreq(57.0f));
+  for (int i = 0; i < 120; ++i)
+    audio.denseF0[size_t(i)] =
+        midiToFreq(57.0f + 0.3f * std::sin(0.5f * float(i)) + (i >= 40 ? 3.0f : 0.0f) +
+                   (i >= 43 ? -5.0f : 0.0f) + (i >= 70 ? 4.0f : 0.0f));
+  audio.f0 = audio.denseF0;
+  audio.voicedMask.assign(120, true);
+  audio.warpMap.setLength(120.0);
+  audio.warpMap.setAnchors({{20.0, 20.0}, {40.0, 40.0}, {58.0, 58.0}, {92.0, 92.0}});
+  for (const auto& [a, b, midi] : std::vector<std::tuple<int, int, float>>{
+           {20, 40, 57.0f}, {40, 43, 60.0f}, {43, 70, 55.0f}, {70, 92, 59.0f}}) {
+    Note n(a, b, midi);
+    n.setSrcStartFrame(a);
+    n.setSrcEndFrame(b);
+    n.setF0Values({audio.denseF0.begin() + a, audio.denseF0.begin() + b});
+    proj.addNote(n);
+  }
+  PitchCurveProcessor::rebuildBaseFromNotes(proj);
+  initWarpedOriginalDelta(proj);
+  for (auto& n : proj.getNotes())
+    n.setAnalysisSpans({{n.getSrcStartFrame(), n.getSrcEndFrame(), n.getOriginalMidiNote(),
+                         n.getOriginalDeltaPitch()}});
+  PitchCurveProcessor::rebuildBaseFromNotes(proj);
+  PitchCurveProcessor::refitUntouchedCurves(proj, 0, 120, true, true);
+  CHECK(PitchCurveProcessor::refitUntouchedCurves(proj, 0, 120, false, true).empty());
+}
+
+static void aWarpDragLeavesEveryNoteAtItsFit() {
+  Project proj;
+  buildFourNotesOnAWarp(proj);
+  auto& audio = proj.getAudioData();
+  for (const double to : {61.0, 64.0, 55.0}) {
+    auto map = audio.warpMap;
+    map.setAnchors({{20.0, 20.0}, {40.0, 40.0}, {to, 58.0}, {92.0, 92.0}});
+    warp::apply(proj, map);
+    const auto off = PitchCurveProcessor::refitUntouchedCurves(proj, 0, 120, false, true);
+    if (!off.empty())
+      std::cerr << "anchor to " << to << ": " << off.size() << " note(s) off their fit, first at "
+                << off.front() << "\n";
+    CHECK(off.empty());
+  }
+}
+
+// A note at its fit is at its fit when the project is opened again: the
+// contours come back from the file as they were. A value within 0.0001
+// semitone of the fit counts as fitted (refitUntouchedCurves); kept to 4
+// places in the file it could come back past that, and the note off its fit
+// (10 notes of a project worked through and saved, 2026-12-08).
+static void aFittedNoteIsFittedWhenOpenedAgain() {
+  Project proj;
+  buildFourNotesOnAWarp(proj);
+  auto map = proj.getAudioData().warpMap;
+  map.setAnchors({{20.0, 20.0}, {40.0, 40.0}, {61.0, 58.0}, {92.0, 92.0}});
+  warp::apply(proj, map);
+  // Edited, as a pitch drag leaves them; one with a baked contour.
+  for (auto& n : proj.getNotes())
+    n.setMidiNote(n.getMidiNote() + 0.5f);
+  // Within the fit, off it by less than 0.0001 as a stretched note's
+  // resampled contour is.
+  for (auto& n : proj.getNotes()) {
+    auto contour = n.getOriginalDeltaPitch();
+    for (size_t i = 0; i < contour.size(); ++i)
+      contour[i] += (i % 2 == 0 ? 0.00009f : -0.00009f);
+    n.setOriginalDeltaPitch(contour);
+    n.setDeltaPitch(contour);
+  }
+  {
+    auto baked = proj.getNotes()[1].getOriginalDeltaPitch();
+    for (auto& v : baked)
+      v = v * 1.37f + 0.123456789f;
+    proj.getNotes()[1].setBakedDeltaPitch(baked);
+  }
+  PitchCurveProcessor::rebuildBaseFromNotes(proj);
+  CHECK(PitchCurveProcessor::refitUntouchedCurves(proj, 0, 120, false, true).empty());
+
+  Project reopened;
+  CHECK(ProjectSerializer::fromJson(
+      reopened, juce::JSON::parse(juce::JSON::toString(ProjectSerializer::toSavedJson(proj)))));
+  // The frames count, and the recorded pitch, as a project that links its
+  // recording has them from the recording's analysis (bit for bit, the
+  // project above). This one embeds them, which keeps the pitch to 0.01 Hz
+  // (pitchDataToJson; reported 2026-12-08).
+  reopened.getAudioData().melSpectrogram.resize(120);
+  reopened.getAudioData().denseF0 = proj.getAudioData().denseF0;
+  PitchCurveProcessor::rebuildBaseFromNotes(reopened); // as the App opens a file
+  CHECK(reopened.getAudioData().basePitch.size() == 120);
+  CHECK(reopened.getNotes().size() == proj.getNotes().size());
+  const auto same = [](const std::vector<float>& a, const std::vector<float>& b) {
+    return a.size() == b.size() &&
+           (a.empty() || std::memcmp(a.data(), b.data(), a.size() * sizeof(float)) == 0);
+  };
+  for (size_t k = 0; k < std::min(proj.getNotes().size(), reopened.getNotes().size()); ++k) {
+    const auto& a = proj.getNotes()[k];
+    const auto& b = reopened.getNotes()[k];
+    CHECK(same(a.getOriginalDeltaPitch(), b.getOriginalDeltaPitch()));
+    CHECK(same(a.getDeltaPitch(), b.getDeltaPitch()));
+    CHECK(same(a.getBakedDeltaPitch(), b.getBakedDeltaPitch()));
+  }
+  const auto off = PitchCurveProcessor::refitUntouchedCurves(reopened, 0, 120, false, true);
+  if (!off.empty())
+    std::cerr << "opened again: " << off.size() << " note(s) off their fit, first at "
+              << off.front() << "\n";
+  CHECK(off.empty());
+}
+
 static void stretchedEditedNoteLeavesOnlyTheEdit() {
   Project proj;
   buildWarpedTrio(proj);
@@ -1691,6 +1808,8 @@ static void edgesRestoredSnappedAndCutWhereThePointerIs(PianoRollComponent& roll
 
 int main() {
   juce::ScopedJuceInitialiser_GUI gui;
+  aWarpDragLeavesEveryNoteAtItsFit();
+  aFittedNoteIsFittedWhenOpenedAgain();
   stretchedEditedNoteLeavesOnlyTheEdit();
   editedNoteShortenedNextToLowNoteFollowsRecording();
   {

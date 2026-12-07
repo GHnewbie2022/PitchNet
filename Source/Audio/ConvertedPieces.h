@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../JuceHeader.h"
+#include "../Utils/LaneHash.h"
 
 #include <cstdint>
 #include <cstring>
@@ -60,18 +61,8 @@ struct ConvertedPieces
     return converted;
   }
 
-  /** FNV-1a over the samples' bits, and how many there were. */
-  static std::uint64_t hashOf(const float *samples, int count)
-  {
-    std::uint64_t h = 1469598103934665603ull;
-    for (int i = 0; i < count; ++i)
-    {
-      std::uint32_t bits = 0;
-      std::memcpy(&bits, samples + i, sizeof(bits));
-      h = (h ^ bits) * 1099511628211ull;
-    }
-    return (h ^ static_cast<std::uint64_t>(count)) * 1099511628211ull;
-  }
+  /** The samples' bits, and how many there were (LaneHash.h). */
+  static std::uint64_t hashOf(const float *samples, int count) { return lanehash::of(samples, count); }
 
 private:
   std::mutex lock;

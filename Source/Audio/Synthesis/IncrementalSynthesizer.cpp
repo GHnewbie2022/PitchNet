@@ -10,6 +10,8 @@
 #include "RubberBandShift.h"
 #include "HarmonicFloor.h"
 #include "HighBandRestore.h"
+#include "RenderReach.h"
+#include "../../Utils/EditClock.h"
 #include "ToneMatch.h"
 #include "../../Utils/FryDetector.h"
 #include "../../Utils/NoteGainCurve.h"
@@ -824,6 +826,17 @@ void IncrementalSynthesizer::runPass(ProgressCallback onProgress, CompleteCallba
   // Compute synthesis range after expanding to complete connected edited-note
   // clusters, then add voiced-segment context and padding.
   auto [startFrame, endFrame] = computeSynthesisRange(dirtyStart, dirtyEnd);
+  // Past the last frame written the render is only read, never written, and
+  // only so far (RenderReach.h): it ends there, not at the end of the voiced
+  // segment and the edited notes joined to it (a drag that wrote 349 frames
+  // rendered 1234, 2026-12-07).
+  {
+    int lastCommitEnd = 0;
+    for (const auto &range : commitFrameRanges)
+      lastCommitEnd = std::max(lastCommitEnd, range.end);
+    const int hop = (vocoder != nullptr && vocoder->isLoaded()) ? vocoder->getHopSize() : HOP_SIZE;
+    endFrame = renderreach::renderEnd(endFrame, lastCommitEnd, hop, audioData.sampleRate);
+  }
   startFrame = std::max(0, startFrame);
   endFrame =
       std::min(static_cast<int>(audioData.melSpectrogram.size()), endFrame);
@@ -1614,6 +1627,8 @@ void IncrementalSynthesizer::runPass(ProgressCallback onProgress, CompleteCallba
             constexpr int kOuterStep = 32;
             constexpr int kOuterGlide = 2048;
             constexpr int kCommitReach = 512 + 128; // the commit fade's reach
+            static_assert(kOuterSearchOut + kOuterHalf + kCommitReach <= renderreach::kR3HandoverSamples,
+                          "the render past the commit must reach this handover (RenderReach.h)");
             const int ramp = std::max(1, formantSampleRate / 100);
             const int total = static_cast<int>(originalSegment.size());
             const std::vector<float> recordedSegment = originalSegment;
@@ -2086,6 +2101,10 @@ void IncrementalSynthesizer::runPass(ProgressCallback onProgress, CompleteCallba
                      f0[static_cast<size_t>(frame)];
             };
             constexpr int kMaxPeriodLag = 320; // half the period of a 70 Hz voice
+            static_assert(kSpliceSearchRadiusSamples + kCommitFadeHalfSamples + kMaxPeriodLag +
+                                  splicealign::kSincTaps / 2 <=
+                              renderreach::kCommitSpliceSamples,
+                          "the render past the commit must reach this splice (RenderReach.h)");
             auto maxLagAt = [&](int centre) {
               const double period = periodAt(centre);
               return period > 0.0
@@ -2538,6 +2557,7 @@ void IncrementalSynthesizer::runPass(ProgressCallback onProgress, CompleteCallba
                 bar->end();
                 bar->finish();
                 LOG("synthesizeRegion: bar " + juce::String(bar->timeline()));
+                editclock::mark("render done");
                 capturedProject->clearAllDirty();
                 if (onComplete) onComplete(true);
               });

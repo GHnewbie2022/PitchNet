@@ -78,11 +78,46 @@ bool compositeLagsMap(const AudioData &audioData)
          !audioData.compositeMap.sameMappingAs(audioData.warpMap);
 }
 
+namespace
+{
+/** Timeline frames [first, last) where `now` reads another place of the
+ *  recording than `previous` (both are straight between their points, so an
+ *  interval whose ends read the same reads the same all through); {0, 0}
+ *  where nowhere. */
+std::pair<double, double> changedFrames(const WarpMap &previous, const WarpMap &now)
+{
+  std::vector<double> breaks;
+  for (const auto &p : previous.points())
+    breaks.push_back(p.destination);
+  for (const auto &p : now.points())
+    breaks.push_back(p.destination);
+  std::sort(breaks.begin(), breaks.end());
+  const auto same = [&](double d) { return std::abs(previous.sourceAt(d) - now.sourceAt(d)) < 1.0e-9; };
+  double first = 0.0, last = 0.0;
+  bool any = false;
+  for (size_t i = 0; i + 1 < breaks.size(); ++i)
+  {
+    const double d0 = breaks[i], d1 = breaks[i + 1];
+    if (!(d1 > d0) || (same(d0) && same(d1)))
+      continue;
+    first = any ? std::min(first, d0) : d0;
+    last = any ? std::max(last, d1) : d1;
+    any = true;
+  }
+  return {first, last};
+}
+
+/** Frames either side of where the map changed that the base pitch's
+ *  smoothing reaches (NoteSplitter.cpp kBoundaryReach). */
+constexpr int kBaseReachFrames = 12;
+} // namespace
+
 void apply(Project &project, const WarpMap &map)
 {
   auto &audioData = project.getAudioData();
   rememberCompositeMap(audioData);
   const bool soundChanges = !audioData.warpMap.sameMappingAs(map);
+  const WarpMap before = audioData.warpMap;
   audioData.warpMap = map;
   fitToProject(audioData);
   syncNotes(project);
@@ -91,12 +126,20 @@ void apply(Project &project, const WarpMap &map)
   // plays changes nothing audible: nothing to lay out again.
   if (!soundChanges)
     return;
+  // Only the notes where the map reads another place now, and those the
+  // base's bend reaches from there: elsewhere every note sits where it did
+  // on the same recorded frames against the same base, and its fit comes out
+  // as it is. Refitting all of them took 25 ms on the message thread after
+  // every drag (煙幕, 630 notes; the user asked to look at it, 2026-12-08,
+  // "查").
+  const auto changed = changedFrames(before, audioData.warpMap);
   PitchCurveProcessor::rebuildBaseFromNotes(project);
   // Stretched notes keep their curve per timeline frame: fit them to the
   // recording through the new map, or their contour slides. Edited notes
   // too: the contour their edits sit on is the recorded one.
-  PitchCurveProcessor::refitUntouchedCurves(project, 0, audioData.getNumFrames(),
-                                            true, true);
+  PitchCurveProcessor::refitUntouchedCurves(
+      project, static_cast<int>(std::floor(changed.first)) - kBaseReachFrames,
+      static_cast<int>(std::ceil(changed.second)) + kBaseReachFrames, true, true);
   audioData.warpLayoutPending = true;
 }
 
@@ -108,6 +151,35 @@ const juce::AudioBuffer<float> &reference(const AudioData &audioData)
     return audioData.originalWaveform;
   return audioData.waveform;
 }
+
+namespace
+{
+/** The first sample at or after `from` (and before `to`) where a channel of
+ *  `a` differs from `b`'s (as floats compare), or `to`. Blocks the same bit
+ *  for bit are skipped whole (memcmp): an edit changes a few seconds of a
+ *  track, and a sample-by-sample look at the rest took 10 ms after every
+ *  drag (the user chose to do away with it, 2026-12-07, "做 A3 然後 A1"). */
+int firstDifference(const juce::AudioBuffer<float> &a, const juce::AudioBuffer<float> &b,
+                    int channels, int from, int to)
+{
+  constexpr int kBlock = 4096;
+  for (int start = from; start < to; start += kBlock)
+  {
+    const int end = std::min(to, start + kBlock);
+    bool same = true;
+    for (int c = 0; c < channels && same; ++c)
+      same = std::memcmp(a.getReadPointer(c, start), b.getReadPointer(c, start),
+                         sizeof(float) * static_cast<size_t>(end - start)) == 0;
+    if (same)
+      continue;
+    for (int i = start; i < end; ++i)
+      for (int c = 0; c < channels; ++c)
+        if (a.getSample(c, i) != b.getSample(c, i))
+          return i;
+  }
+  return to;
+}
+} // namespace
 
 bool convertAgainWhereChanged(AudioData &audioData, const juce::AudioBuffer<float> &convertedFrom)
 {
@@ -140,16 +212,9 @@ bool convertAgainWhereChanged(const juce::AudioBuffer<float> &now,
   const long long pad = ((8192 + periodIn - 1) / periodIn) * periodIn;
 
   std::vector<std::pair<int, int>> changed;
-  for (int i = 0; i < samples;)
+  for (int i = firstDifference(now, convertedFrom, now.getNumChannels(), 0, samples); i < samples;
+       i = firstDifference(now, convertedFrom, now.getNumChannels(), i, samples))
   {
-    bool differs = false;
-    for (int c = 0; c < now.getNumChannels() && !differs; ++c)
-      differs = now.getSample(c, i) != convertedFrom.getSample(c, i);
-    if (!differs)
-    {
-      ++i;
-      continue;
-    }
     int end = i + 1;
     // A run ends where nothing changes for twice the padding.
     for (int quietFor = 0; end < samples && quietFor < 2 * pad; ++end)
@@ -381,7 +446,8 @@ void rebuildReference(AudioData &audioData)
 std::vector<std::uint8_t> relayoutMask(const juce::AudioBuffer<float> &composite,
                                        const juce::AudioBuffer<float> &before,
                                        const juce::AudioBuffer<float> &after,
-                                       const std::vector<float> &gain, const WarpMap &previous,
+                                       const std::function<float(int)> &gainAt,
+                                       const WarpMap &previous,
                                        const WarpMap &now, int dirtyStartFrame, int dirtyEndFrame,
                                        int hop)
 {
@@ -409,9 +475,17 @@ std::vector<std::uint8_t> relayoutMask(const juce::AudioBuffer<float> &composite
   {
     const float *x = before.getReadPointer(c);
     const float *y = after.getReadPointer(c);
-    for (int i = 0; i < samples; ++i)
-      if (x[i] != y[i])
-        mask[static_cast<size_t>(i)] = 1;
+    for (int i = 0; i < samples;)
+    {
+      // Skipped where the channel is the same bit for bit (firstDifference).
+      constexpr int kBlock = 4096;
+      const int end = std::min(samples, i + kBlock);
+      if (std::memcmp(x + i, y + i, sizeof(float) * static_cast<size_t>(end - i)) != 0)
+        for (int k = i; k < end; ++k)
+          if (x[k] != y[k])
+            mask[static_cast<size_t>(k)] = 1;
+      i = end;
+    }
   }
 
   // 2. Where the map reads another place of the recording: notes, pitch and
@@ -443,7 +517,7 @@ std::vector<std::uint8_t> relayoutMask(const juce::AudioBuffer<float> &composite
   // reference laid in from there meets the composite kept with no seam.
   constexpr int kQuiet = 441; // 10 ms at 44.1 kHz
   const auto plain = [&](int i) {
-    const float g = gain.empty() ? 1.0f : gain[static_cast<size_t>(i)];
+    const float g = gainAt ? gainAt(i) : 1.0f;
     for (int c = 0; c < composite.getNumChannels(); ++c)
     {
       const float *from = before.getReadPointer(std::min(c, before.getNumChannels() - 1));
@@ -553,25 +627,15 @@ void computeLayout(LayoutJob &job, const std::function<void(double)> &progress)
   job.compositeBuilt = false;
   if (samples <= 0 || after == nullptr || after->getNumChannels() <= 0)
     return;
-  const auto gain = NoteGainCurve::build(job.gainRegions, 0, samples, samples, HOP_SIZE);
+  // Built only where read (the curve was built for the whole track after
+  // every drag, 11 to 15 ms; the user chose to do away with it, 2026-12-07,
+  // "做 A3 然後 A1").
+  NoteGainCurve::Lazy gain(job.gainRegions, samples, HOP_SIZE);
   std::vector<std::uint8_t> redo(static_cast<size_t>(samples), 1);
   if (job.known)
-    redo = relayoutMask(job.compositeIn, before, *after, gain, job.previous, job.map,
+    redo = relayoutMask(job.compositeIn, before, *after, [&gain](int i) { return gain.at(i); },
+                        job.previous, job.map,
                         job.dirty.first, job.dirty.second, HOP_SIZE);
-  job.composite.makeCopyOf(job.compositeIn);
-  for (int channel = 0; channel < job.composite.getNumChannels(); ++channel)
-  {
-    const float *from = after->getReadPointer(std::min(channel, after->getNumChannels() - 1));
-    float *to = job.composite.getWritePointer(channel);
-    const int count = std::min(samples, after->getNumSamples());
-    for (int i = 0; i < count; ++i)
-      if (redo[static_cast<size_t>(i)] != 0)
-        to[i] = from[i] * (gain.empty() ? 1.0f : gain[static_cast<size_t>(i)]);
-    for (int i = count; i < samples; ++i)
-      if (redo[static_cast<size_t>(i)] != 0)
-        to[i] = 0.0f;
-  }
-  job.compositeBuilt = true;
   job.everything = false;
   for (int i = 0; i < samples;)
   {
@@ -586,6 +650,23 @@ void computeLayout(LayoutJob &job, const std::function<void(double)> &progress)
     job.redo.push_back({i, end});
     i = end;
   }
+  // Laid in again only over what is redone.
+  job.composite.makeCopyOf(job.compositeIn);
+  for (int channel = 0; channel < job.composite.getNumChannels(); ++channel)
+  {
+    const float *from = after->getReadPointer(std::min(channel, after->getNumChannels() - 1));
+    float *to = job.composite.getWritePointer(channel);
+    const int count = std::min(samples, after->getNumSamples());
+    for (const auto &[a, b] : job.redo)
+    {
+      const auto g = a < std::min(b, count) ? gain.span(a, std::min(b, count) - a) : std::vector<float>();
+      for (int i = a; i < std::min(b, count); ++i)
+        to[i] = from[i] * g[static_cast<size_t>(i - a)];
+      for (int i = std::max(a, count); i < b; ++i)
+        to[i] = 0.0f;
+    }
+  }
+  job.compositeBuilt = true;
 }
 
 bool commitLayout(Project &project, LayoutJob &job)

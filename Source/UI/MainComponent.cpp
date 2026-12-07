@@ -2,6 +2,7 @@
 #include "../Audio/AuditionShape.h"
 #include "../Audio/TailPad.h"
 #include "MainComponent.h"
+#include "../Utils/EditClock.h"
 #include "../Models/BarOne.h"
 #include "PianoRoll/VisualWaveformEnvelope.h"
 #include "PianoRoll/States/SelectHandler.h"
@@ -4231,6 +4232,7 @@ void MainComponent::resynthesizeIncremental()
     return;
   }
 
+  editclock::mark("render asked");
   // Filled as the render comes on (onRenderFraction); on from where it is
   // if an earlier render's bar is still up.
   toolbar.beginRenderWait();

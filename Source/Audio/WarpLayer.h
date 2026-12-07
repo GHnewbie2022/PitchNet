@@ -142,14 +142,15 @@ bool commitLayout(Project &project, LayoutJob &job);
  * keeps (0): where the reference changed (`before` -> `after`), where the
  * map reads another place of the recording (`previous` -> `now`), and the
  * edit's dirty frames; each such stretch widened to where the composite is
- * the old reference (with `gain`) for 10 ms, so the kept composite and the
+ * the old reference (with the gain `gainAt` gives a sample; none: 1) for 10 ms, so the kept composite and the
  * reference laid in meet with no seam. Everything when the references do
  * not match in shape.
  */
 std::vector<std::uint8_t> relayoutMask(const juce::AudioBuffer<float> &composite,
                                        const juce::AudioBuffer<float> &before,
                                        const juce::AudioBuffer<float> &after,
-                                       const std::vector<float> &gain, const WarpMap &previous,
+                                       const std::function<float(int)> &gainAt,
+                                       const WarpMap &previous,
                                        const WarpMap &now, int dirtyStartFrame, int dirtyEndFrame,
                                        int hop);
 

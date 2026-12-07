@@ -1,4 +1,5 @@
 #include "WarpHandler.h"
+#include "../../../Utils/EditClock.h"
 
 #include "../../PianoRollComponent.h"
 #include "TimingHandler.h"
@@ -415,6 +416,7 @@ bool WarpHandler::mouseUp(const juce::MouseEvent &e, float worldX,
   if (!dragging || !owner_.project)
     return false;
   dragging = false;
+  editclock::letGo();
   const auto after = owner_.project->getAudioData().warpMap;
   const bool added = after.anchors().size() > beforeMap.anchors().size();
   commit(beforeMap, after,

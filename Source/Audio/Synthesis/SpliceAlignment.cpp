@@ -12,77 +12,152 @@
 
 namespace splicealign
 {
+namespace
+{
+constexpr int kHilbertFftOrder = 13;
+constexpr int kHilbertFft = 1 << kHilbertFftOrder; // a block and the taps either side
+static_assert(kHilbertBlock + 2 * kHilbertHalf <= kHilbertFft,
+              "a block and its taps must fit one transform, or it wraps");
+
+double hilbertBesselI0(double x)
+{
+  double sum = 1.0, term = 1.0;
+  for (int k = 1; k < 64; ++k)
+  {
+    term *= (x / (2.0 * k)) * (x / (2.0 * k));
+    sum += term;
+    if (term < sum * 1.0e-17)
+      break;
+  }
+  return sum;
+}
+
+/** One complex transform of kHilbertFft points, forward or back (back
+ *  unscaled), on separate real and imaginary arrays. */
+class HilbertFft
+{
+public:
+  HilbertFft()
+  {
+#if defined(__APPLE__)
+    forward = vDSP_DFT_zop_CreateSetup(nullptr, kHilbertFft, vDSP_DFT_FORWARD);
+    inverse = vDSP_DFT_zop_CreateSetup(forward, kHilbertFft, vDSP_DFT_INVERSE);
+#endif
+  }
+  ~HilbertFft()
+  {
+#if defined(__APPLE__)
+    if (inverse != nullptr)
+      vDSP_DFT_DestroySetup(inverse);
+    if (forward != nullptr)
+      vDSP_DFT_DestroySetup(forward);
+#endif
+  }
+  bool ready() const
+  {
+#if defined(__APPLE__)
+    return forward != nullptr && inverse != nullptr;
+#else
+    return true;
+#endif
+  }
+  void run(bool back, const float *inReal, const float *inImag, float *outReal, float *outImag) const
+  {
+#if defined(__APPLE__)
+    vDSP_DFT_Execute(back ? inverse : forward, inReal, inImag, outReal, outImag);
+#else
+    std::vector<juce::dsp::Complex<float>> in(static_cast<size_t>(kHilbertFft)), out(in.size());
+    for (size_t i = 0; i < in.size(); ++i)
+      in[i] = {inReal[i], inImag[i]};
+    fft.perform(in.data(), out.data(), back);
+    // juce scales the inverse by 1/N; undo it, so both paths are unscaled.
+    const float scale = back ? static_cast<float>(kHilbertFft) : 1.0f;
+    for (size_t i = 0; i < out.size(); ++i)
+    {
+      outReal[i] = out[i].real() * scale;
+      outImag[i] = out[i].imag() * scale;
+    }
+#endif
+  }
+
+private:
+#if defined(__APPLE__)
+  vDSP_DFT_Setup forward = nullptr, inverse = nullptr;
+#else
+  juce::dsp::FFT fft{kHilbertFftOrder};
+#endif
+};
+
+/** The transform and the FIR's spectrum, scaled by 1 / kHilbertFft so a
+ *  forward and an unscaled back transform give the convolution. Built once;
+ *  read-only after, so any thread may use it. */
+struct HilbertKernel
+{
+  HilbertFft fft;
+  std::vector<float> real, imag;
+  HilbertKernel() : real(static_cast<size_t>(kHilbertFft), 0.0f), imag(real.size(), 0.0f)
+  {
+    constexpr double pi = 3.14159265358979323846;
+    std::vector<float> taps(real.size(), 0.0f), zeros(real.size(), 0.0f);
+    const double norm = hilbertBesselI0(8.0);
+    // h[m] = 2 / (pi m) for odd m, 0 for even; tap m at (m mod N).
+    for (int m = -kHilbertHalf; m <= kHilbertHalf; ++m)
+    {
+      if ((m & 1) == 0)
+        continue;
+      const double r = static_cast<double>(m) / kHilbertHalf;
+      const double window = hilbertBesselI0(8.0 * std::sqrt(std::max(0.0, 1.0 - r * r))) / norm;
+      taps[static_cast<size_t>((m + kHilbertFft) % kHilbertFft)] =
+          static_cast<float>(2.0 / (pi * m) * window / kHilbertFft);
+    }
+    if (fft.ready())
+      fft.run(false, taps.data(), zeros.data(), real.data(), imag.data());
+  }
+};
+
+const HilbertKernel &hilbertKernel()
+{
+  static const HilbertKernel kernel;
+  return kernel;
+}
+} // namespace
+
 std::vector<float> hilbert(const std::vector<float> &x)
 {
   const int n = static_cast<int>(x.size());
   std::vector<float> result(x.size(), 0.0f);
-  if (n < 2)
+  const auto &kernel = hilbertKernel();
+  if (n < 2 || !kernel.fft.ready())
     return result;
 
-  int order = 1;
-  while ((1 << order) < n)
-    ++order;
-#if defined(__APPLE__)
-  // vDSP's DFT interface, not juce::dsp::FFT: JUCE sets up the older
-  // vDSP_create_fftsetup, which for a whole-song span (2^24 points) took 24 s
-  // and 7.5 GB each time; this one takes 0.2 s and a few hundred MB for the
-  // same transform (results agree to about -126 dBFS). It needs 8 points or
-  // more.
-  order = std::max(order, 3);
-  const size_t size = static_cast<size_t>(1) << order;
-  const vDSP_DFT_Setup forward =
-      vDSP_DFT_zop_CreateSetup(nullptr, size, vDSP_DFT_FORWARD);
-  const vDSP_DFT_Setup inverse =
-      vDSP_DFT_zop_CreateSetup(forward, size, vDSP_DFT_INVERSE);
-  if (forward == nullptr || inverse == nullptr)
+  const auto size = static_cast<size_t>(kHilbertFft);
+  std::vector<float> timeReal(size), timeImag(size), spectrumReal(size), spectrumImag(size);
+  // Block b writes samples [b L, b L + L) from x over [b L - K, b L + L + K):
+  // buffer index t holds x[b L - K + t], and output t = K .. K + L - 1 is
+  // sample b L + t - K, untouched by the circular wrap (the taps reach K
+  // either way). Each block is computed from its own inputs alone.
+  for (int blockStart = 0; blockStart < n; blockStart += kHilbertBlock)
   {
-    if (forward != nullptr)
-      vDSP_DFT_DestroySetup(forward);
-    if (inverse != nullptr)
-      vDSP_DFT_DestroySetup(inverse);
-    return result;
+    const int from = blockStart - kHilbertHalf;
+    for (int t = 0; t < kHilbertFft; ++t)
+    {
+      const int at = from + t;
+      timeReal[static_cast<size_t>(t)] = at >= 0 && at < n ? x[static_cast<size_t>(at)] : 0.0f;
+      timeImag[static_cast<size_t>(t)] = 0.0f;
+    }
+    kernel.fft.run(false, timeReal.data(), timeImag.data(), spectrumReal.data(), spectrumImag.data());
+    for (size_t k = 0; k < size; ++k)
+    {
+      const float re = spectrumReal[k] * kernel.real[k] - spectrumImag[k] * kernel.imag[k];
+      const float im = spectrumReal[k] * kernel.imag[k] + spectrumImag[k] * kernel.real[k];
+      spectrumReal[k] = re;
+      spectrumImag[k] = im;
+    }
+    kernel.fft.run(true, spectrumReal.data(), spectrumImag.data(), timeReal.data(), timeImag.data());
+    const int count = std::min(kHilbertBlock, n - blockStart);
+    for (int j = 0; j < count; ++j)
+      result[static_cast<size_t>(blockStart + j)] = timeReal[static_cast<size_t>(kHilbertHalf + j)];
   }
-  std::vector<float> timeReal(size, 0.0f), timeImag(size, 0.0f),
-      spectrumReal(size), spectrumImag(size);
-  std::memcpy(timeReal.data(), x.data(), x.size() * sizeof(float));
-  vDSP_DFT_Execute(forward, timeReal.data(), timeImag.data(),
-                   spectrumReal.data(), spectrumImag.data());
-
-  // Analytic signal: keep DC and Nyquist, double the positive frequencies,
-  // drop the negative ones.
-  for (size_t k = 1; k < size / 2; ++k)
-  {
-    spectrumReal[k] *= 2.0f;
-    spectrumImag[k] *= 2.0f;
-  }
-  for (size_t k = size / 2 + 1; k < size; ++k)
-    spectrumReal[k] = spectrumImag[k] = 0.0f;
-  vDSP_DFT_Execute(inverse, spectrumReal.data(), spectrumImag.data(),
-                   timeReal.data(), timeImag.data());
-  const float scale = 1.0f / static_cast<float>(size);
-  for (int i = 0; i < n; ++i)
-    result[static_cast<size_t>(i)] = timeImag[static_cast<size_t>(i)] * scale;
-  vDSP_DFT_DestroySetup(forward);
-  vDSP_DFT_DestroySetup(inverse);
-#else
-  const int size = 1 << order;
-  juce::dsp::FFT fft(order);
-  std::vector<juce::dsp::Complex<float>> time(static_cast<size_t>(size)),
-      spectrum(static_cast<size_t>(size));
-  for (int i = 0; i < n; ++i)
-    time[static_cast<size_t>(i)] = {x[static_cast<size_t>(i)], 0.0f};
-  fft.perform(time.data(), spectrum.data(), false);
-
-  // Analytic signal: keep DC and Nyquist, double the positive frequencies,
-  // drop the negative ones.
-  for (int k = 1; k < size / 2; ++k)
-    spectrum[static_cast<size_t>(k)] *= 2.0f;
-  for (int k = size / 2 + 1; k < size; ++k)
-    spectrum[static_cast<size_t>(k)] = {0.0f, 0.0f};
-  fft.perform(spectrum.data(), time.data(), true);
-  for (int i = 0; i < n; ++i)
-    result[static_cast<size_t>(i)] = time[static_cast<size_t>(i)].imag();
-#endif
   return result;
 }
 

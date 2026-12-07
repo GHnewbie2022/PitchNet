@@ -1,3 +1,4 @@
+#include "../../Utils/LaneHash.h"
 #include "WarpedSource.h"
 
 #include "NoiseStretch.h"
@@ -401,18 +402,8 @@ std::vector<std::pair<double, double>> quietStretches(const float *source, int s
   return stretches;
 }
 
-// What a cached run must match: the hash of the recording.
-std::uint64_t hashOf(const float *source, int sourceSamples)
-{
-  std::uint64_t h = 1469598103934665603ull ^ static_cast<std::uint64_t>(sourceSamples);
-  for (int i = 0; i < sourceSamples; ++i)
-  {
-    std::uint32_t bits;
-    std::memcpy(&bits, source + i, sizeof bits);
-    h = (h ^ bits) * 1099511628211ull;
-  }
-  return h;
-}
+// What a cached run must match: the hash of the recording (LaneHash.h).
+std::uint64_t hashOf(const float *source, int sourceSamples) { return lanehash::of(source, sourceSamples); }
 
 std::vector<double> fingerprint(const WarpedSourceSettings &s)
 {
@@ -522,6 +513,8 @@ std::vector<StretchedRun> renderWarpedSource(const float *source,
     const auto hash = hashOf(source, sourceSamples);
     const auto shape = fingerprint(settings);
     const bool hasKinds = settings.kinds != nullptr && !settings.kinds->empty();
+    if (cache.source != hash)
+      cache.quietHop = -1.0;
     if (cache.source != hash || cache.settings != shape || cache.hasKinds != hasKinds ||
         (hasKinds && cache.kinds != *settings.kinds))
       cache.entries.clear();
@@ -532,7 +525,18 @@ std::vector<StretchedRun> renderWarpedSource(const float *source,
     cache.reused = 0;
     cache.rendered = 0;
   }
-  const auto quiet = quietStretches(source, sourceSamples, hop);
+  std::vector<std::pair<double, double>> quiet;
+  if (settings.cache != nullptr && settings.cache->quietHop == hop)
+    quiet = settings.cache->quiet;
+  else
+  {
+    quiet = quietStretches(source, sourceSamples, hop);
+    if (settings.cache != nullptr)
+    {
+      settings.cache->quiet = quiet;
+      settings.cache->quietHop = hop;
+    }
+  }
   // Every run's blocks are looked up first, and the ones to render are then
   // rendered together, side by side: how much is left is known from the
   // start (settings.progress), and the threads stay busy across runs.
@@ -717,18 +721,34 @@ std::vector<StretchedRun> renderWarpedSource(const float *source,
       const int blockFirst = k == 0 ? first : cuts[k - 1].from;
       const int blockLast = k == cuts.size() ? last : cuts[k].to;
       const auto &block = blocks[k];
-      for (int n = blockFirst; n < blockLast; ++n)
+      const auto add = [&](int from, int to) {
+        for (int n = from; n < to; ++n)
+        {
+          // Through the silence before it, this block comes in as the last
+          // one goes.
+          double weight = 1.0;
+          if (k > 0 && n < cuts[k - 1].to)
+            weight = (n - cuts[k - 1].from + 0.5) / (cuts[k - 1].to - cuts[k - 1].from);
+          if (k < cuts.size() && n >= cuts[k].from)
+            weight = 1.0 - (n - cuts[k].from + 0.5) / (cuts[k].to - cuts[k].from);
+          rendered[static_cast<size_t>(n - first)] +=
+              static_cast<float>(weight * block[static_cast<size_t>(n - blockFirst)]);
+        }
+      };
+      // Between the silences the weight is 1, and a float times 1 is
+      // itself: added as it is, in a loop that runs wide (the whole track
+      // went through the one above after every drag; the user chose to make
+      // it cheaper, 2026-12-07, "做 A3 然後 A1").
+      const int plainFrom = std::min(blockLast, k > 0 ? std::max(blockFirst, cuts[k - 1].to) : blockFirst);
+      const int plainTo = std::max(plainFrom, k < cuts.size() ? std::min(blockLast, cuts[k].from) : blockLast);
+      add(blockFirst, plainFrom);
       {
-        // Through the silence before it, this block comes in as the last
-        // one goes.
-        double weight = 1.0;
-        if (k > 0 && n < cuts[k - 1].to)
-          weight = (n - cuts[k - 1].from + 0.5) / (cuts[k - 1].to - cuts[k - 1].from);
-        if (k < cuts.size() && n >= cuts[k].from)
-          weight = 1.0 - (n - cuts[k].from + 0.5) / (cuts[k].to - cuts[k].from);
-        rendered[static_cast<size_t>(n - first)] +=
-            static_cast<float>(weight * block[static_cast<size_t>(n - blockFirst)]);
+        float *to = rendered.data() + (plainFrom - first);
+        const float *from = block.data() + (plainFrom - blockFirst);
+        for (int n = 0; n < plainTo - plainFrom; ++n)
+          to[n] += from[n];
       }
+      add(plainTo, blockLast);
     }
     // Two blocks stretch the silence each from its own start, so they are
     // not the same there: added, they keep their level only as far as they
@@ -763,11 +783,24 @@ std::vector<StretchedRun> renderWarpedSource(const float *source,
     };
     const double likeIn = fadeIn ? likenessAcross(inStart) : 1.0;
     const double likeOut = fadeOut ? likenessAcross(outStart) : 1.0;
-    for (int sample = inStart; sample < (fadeOut ? outStart + fade : last);
-         ++sample)
+    const int writeEnd = std::min(outputSamples, fadeOut ? outStart + fade : last);
+    // Between the fades the run is written whole (amount 1: the copy plus
+    // the difference, as below), in a loop that runs wide.
+    const int wholeFrom = std::min(writeEnd, fadeIn ? std::max(inStart, inStart + fade) : inStart);
+    const int wholeTo = std::max(wholeFrom, std::min(writeEnd, fadeOut ? outStart : writeEnd));
     {
-      if (sample >= outputSamples)
-        break;
+      float *to = output + wholeFrom;
+      const float *from = rendered.data() + (wholeFrom - first);
+      for (int n = 0; n < wholeTo - wholeFrom; ++n)
+        to[n] += from[n] - to[n];
+    }
+    for (int sample = inStart; sample < writeEnd; ++sample)
+    {
+      if (sample == wholeFrom && wholeTo > wholeFrom)
+      {
+        sample = wholeTo - 1;
+        continue;
+      }
       float amount = 1.0f;
       double like = 1.0;
       if (fadeIn && sample < inStart + fade)

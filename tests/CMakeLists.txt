@@ -59,6 +59,8 @@ set(PITCHNET_TEST_SOURCES
     UndoNoteRefTests.cpp
     SourceAudioTests.cpp
     SpliceAlignmentTests.cpp
+    RenderReachTests.cpp
+    BlockResamplerTests.cpp
     VisualWaveformEnvelopeTests.cpp
     PlayheadClockTests.cpp
     BasePitchCurveTests.cpp
@@ -122,6 +124,11 @@ add_executable(KeptRangeTests KeptRangeTests.cpp)
 target_link_libraries(KeptRangeTests PRIVATE pitchnet_ui)
 target_compile_features(KeptRangeTests PRIVATE cxx_std_17)
 add_test(NAME KeptRangeTests COMMAND KeptRangeTests)
+
+add_executable(SavedFloatsTests SavedFloatsTests.cpp)
+target_link_libraries(SavedFloatsTests PRIVATE pitchnet_ui)
+target_compile_features(SavedFloatsTests PRIVATE cxx_std_17)
+add_test(NAME SavedFloatsTests COMMAND SavedFloatsTests)
 
 add_executable(HeldAuditionTests HeldAuditionTests.cpp)
 target_link_libraries(HeldAuditionTests PRIVATE pitchnet_ui)

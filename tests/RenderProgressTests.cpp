@@ -219,8 +219,8 @@ void lineKeepsUpWhileTold()
   CHECK(shown > 0.35); // some 40 ms behind, at most
 }
 
-// The toolbar: a render's bar goes only after it was drawn full, at least
-// 150 ms later. A drag during a render asks for one render more with the bar
+// The toolbar: a render's bar goes only after it was drawn full, and then
+// at once (the user, 2026-12-07: "畫滿一格就收"). A drag during a render asks for one render more with the bar
 // still up: what is left of the bar is shared by the running render's rest
 // and a whole render after it; that render starts its reports from 0 and
 // fills the rest. Drags before it starts all go into it: one render after.
@@ -253,9 +253,7 @@ void toolbarEndsWhereItShould()
   CHECK(toolbar.isShowingProgress());
   toolbar.createComponentSnapshot(toolbar.getLocalBounds()); // drawn full now
   pump(60);
-  CHECK(toolbar.isShowingProgress()); // less than 150 ms ago
-  pump(300);
-  CHECK(!toolbar.isShowingProgress());
+  CHECK(!toolbar.isShowingProgress()); // gone at the next look
   toolbar.beginRenderWait(); // the next wait starts from 0
   pump(50);
   CHECK(toolbar.isShowingProgress() && toolbar.getProgress() < 0.01);

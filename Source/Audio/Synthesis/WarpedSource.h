@@ -93,6 +93,10 @@ struct RunCache
   std::vector<std::uint8_t> kinds;
   bool hasKinds = false;
   std::vector<Entry> entries;
+  // The recording's quiet stretches (timeline samples) at `quietHop`, found
+  // for the recording `source` hashes: kept, as they depend on nothing else.
+  std::vector<std::pair<double, double>> quiet;
+  double quietHop = -1.0;
   // The last call: blocks taken from here, and rendered.
   int reused = 0;
   int rendered = 0;

@@ -7,6 +7,7 @@
 #include "../Source/Audio/Synthesis/WarpedSource.h"
 #include "../Source/Audio/WarpMap.h"
 
+#include <cstring>
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -206,6 +207,40 @@ void piecesJoinWithoutASeam()
     CHECK(db < -50.0);
   }
 }
+// A chunk's frames spread over any number of threads: the same bits as on
+// one (the frames are added up in their order whatever thread made them).
+// Frames at ratio 1 (before 1 s) and stretched ones both.
+void anyNumberOfThreadsGivesTheSameBits()
+{
+  const auto source = vibratoVoice(static_cast<int>(6.0 * kRate));
+  const double second = kRate / kHop;
+  warp::WarpMap map(static_cast<double>(source.size()) / kHop);
+  map.addAnchorAtSource(1.0 * second);
+  const int k = map.addAnchorAtSource(4.0 * second);
+  map.moveAnchor(k, 4.6 * second);
+  const int count = static_cast<int>(6.0 * kRate);
+  const auto rendered = render(source, map, 0, count);
+  const auto inputAt = [&map](double n) { return map.sourceAt(n / kHop) * kHop; };
+  const stretchconsistency::detail::Frames f(stretchconsistency::orderFor(kRate));
+  const auto onThreads = [&](int threads) {
+    juce::dsp::FFT fft(f.order);
+    const auto started = std::chrono::steady_clock::now();
+    auto out = stretchconsistency::detail::chunk(
+        rendered.data(), 0, count, source.data(), static_cast<int>(source.size()), inputAt,
+        static_cast<int>(0.5 * kRate), static_cast<int>(3.0 * kRate), 8, f, fft, {}, threads);
+    std::printf("  %d thread(s): %.1f ms\n", threads,
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count());
+    return out;
+  };
+  const auto one = onThreads(1);
+  for (const int threads : {2, 3, 4, 7})
+  {
+    const auto many = onThreads(threads);
+    CHECK(many.size() == one.size());
+    CHECK(std::memcmp(many.data(), one.data(), one.size() * sizeof(float)) == 0);
+  }
+}
+
 // The pieces restore() cuts a run into stay inside it, whatever its length
 // - also when the last one is shorter than the overlap, where the one before
 // it used to keep, and read, past the end (2026-12-07: two blocks restored
@@ -242,6 +277,7 @@ void piecesStayInsideTheRun()
 int main()
 {
   piecesStayInsideTheRun();
+  anyNumberOfThreadsGivesTheSameBits();
   stretchedVoiceKeepsItsHighBand();
   unstretchedFramesAreTheRecording();
   noRoundsLeavesTheRenderAsItIs();

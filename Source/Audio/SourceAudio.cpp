@@ -305,8 +305,27 @@ Playback build(const AudioData &audioData,
     const bool fadeIn = start > 0;
     const bool fadeOut = end < compositeSamples;
     const float *edit = converted.getReadPointer(0);
+    // Between the fades the edit is written whole (amount 1: the recording
+    // plus the difference, as below), in a loop that runs wide: the edited
+    // ranges are most of a tuned song, and the loop below took 12 ms of
+    // them after every drag (the user asked to look at it, 2026-12-08).
+    const int wholeFrom = std::max({0, from, offset, fadeIn ? from + fade : from});
+    const int wholeTo = std::min({to, offset + converted.getNumSamples(), fadeOut ? to - fade : to});
+    if (wholeTo > wholeFrom)
+      for (int channel = 0; channel < result.audio.getNumChannels(); ++channel)
+      {
+        float *out = result.audio.getWritePointer(channel) + wholeFrom;
+        const float *in = edit + (wholeFrom - offset);
+        for (int n = 0; n < wholeTo - wholeFrom; ++n)
+          out[n] += in[n] - out[n];
+      }
     for (int sample = std::max(0, from); sample < to; ++sample)
     {
+      if (sample == wholeFrom && wholeTo > wholeFrom)
+      {
+        sample = wholeTo - 1;
+        continue;
+      }
       const int index = sample - offset;
       if (index < 0 || index >= converted.getNumSamples())
         continue;

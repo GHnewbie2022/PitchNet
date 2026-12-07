@@ -41,7 +41,32 @@ struct Alignment
   double angle = 0.0; // radians
 };
 
-/** The imaginary part of the analytic signal of `x` (an FFT Hilbert transform). */
+/**
+ * The Hilbert transform of `x` (the imaginary part of its analytic signal:
+ * sin for cos, -cos for sin), each sample from the kHilbertHalf samples on
+ * either side of it only: a Kaiser-windowed FIR (beta 8, 2 kHilbertHalf + 1
+ * taps), run as overlap-save in blocks of kHilbertBlock samples counted from
+ * the start of `x`.
+ *
+ * Local so the write-back after a render does not depend on how far the
+ * render reaches past what it writes: one FFT over the whole range (as it
+ * was until 2026-12-07) made every sample depend on every other and on the
+ * range's length, so a render ending 16 frames after its commit instead of
+ * at the end of the voiced segment wrote audio differing by -46 to -82 dB
+ * (the user chose to trim the render, 2026-12-07; docs/spec/warp-layer.md
+ * section 7 item 10.8). A sample's result depends only on x up to
+ * kHilbertReach samples after it (its block's end plus the taps), and is the
+ * same bit for bit for any x that agrees that far.
+ *
+ * Accuracy (SpliceAlignmentTests): within 0.002 dB and 0.03 degrees of
+ * the ideal transform from 30 Hz to 21 kHz; 0.24 dB low at 20 Hz, falling
+ * off below (the taps span 93 ms), which only the rotation of rumble at a
+ * splice would see. Within kHilbertHalf of either end of `x` it reads zeros
+ * past the end.
+ */
+constexpr int kHilbertHalf = 2048;
+constexpr int kHilbertBlock = 4096;
+constexpr int kHilbertReach = kHilbertBlock + kHilbertHalf;
 std::vector<float> hilbert(const std::vector<float> &x);
 
 /**

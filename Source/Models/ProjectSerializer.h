@@ -155,7 +155,9 @@ private:
     static bool melSpectrogramFromJson(std::vector<std::vector<float>>& mel, const juce::var& json);
 
     // Array helpers (compact string format)
-    static juce::String floatArrayToString(const std::vector<float>& arr, int precision = 4);
+    // Every value as it is (its bits, base 64), read back bit for bit; the
+    // reader also takes the values as text, as projects were saved before.
+    static juce::String floatArrayToString(const std::vector<float>& arr);
     static std::vector<float> stringToFloatArray(const juce::String& str);
     static juce::String boolArrayToString(const std::vector<bool>& arr);
     static std::vector<bool> stringToBoolArray(const juce::String& str);

@@ -3675,6 +3675,279 @@ int main(int argc, char **argv)
     std::printf("probe [%d,%d) -> %zu samples\n", start, end, wave.size());
     return 0;
   }
+  // WarpRender <in.pitchnet> <ignored> --vocoder-phase-test <start> <end>
+  // <cut> <lead>...: can a render that starts later be the same as one that
+  // started at `start`? The model (pc_nsf_hifigan, model.mil) makes its sine
+  // source from one cumulative sum of each frame's phase step, from its
+  // first frame, with no other input for the phase. A render of
+  // [cut - lead, end) has its first frame's F0 chosen so the phase it
+  // carries into the next frame is the one the render from `start` has
+  // there; the frames after it are the real ones. Prints how far it is from
+  // the render of [start, end), frame by frame after `cut`, and the same
+  // without the chosen F0.
+  if (argc >= 8 && juce::String::fromUTF8(argv[3]) == "--vocoder-phase-test")
+  {
+    Project loaded;
+    if (!ProjectSerializer::loadFromFile(loaded, input))
+      return 1;
+    sourceaudio::attachRecording(loaded, input);
+    juce::String ortError;
+    if (!OnnxRuntime::initialise(&ortError))
+      return 1;
+    EditorController controller(false);
+    controller.setProject(std::make_unique<Project>(loaded));
+    auto &p = *controller.getProject();
+    auto &data = p.getAudioData();
+    if (data.melSpectrogram.empty())
+    {
+      MelSpectrogram mel(data.sampleRate, N_FFT, HOP_SIZE, NUM_MELS, FMIN, FMAX);
+      data.melSpectrogram = mel.compute(data.originalWaveform.getReadPointer(0),
+                                        data.originalWaveform.getNumSamples());
+    }
+    PitchCurveProcessor::rebuildBaseFromNotes(p);
+    const int start = juce::String::fromUTF8(argv[4]).getIntValue();
+    const int end = juce::String::fromUTF8(argv[5]).getIntValue();
+    const int cut = juce::String::fromUTF8(argv[6]).getIntValue();
+    auto *vocoder = controller.getVocoder();
+    if (vocoder != nullptr && !vocoder->isLoaded())
+      vocoder->loadModel(PlatformPaths::getVocoderModelFile());
+    if (vocoder == nullptr || !vocoder->isLoaded())
+      return 1;
+    const int hop = vocoder->getHopSize();
+    const auto f0 = p.getAdjustedF0ForRange(start, end);
+    const auto melOf = [&data](int a, int b) {
+      return std::vector<std::vector<float>>(data.melSpectrogram.begin() + a, data.melSpectrogram.begin() + b);
+    };
+    // The model's phase step over a frame, in cycles (model.mil: s0 = f0 *
+    // 8/44100 a sub-step, 64 sub-steps, the step's change spread linearly
+    // to the next frame's; fp16 where the model is fp16), wrapped to
+    // [-0.5, 0.5).
+    const float k = 0x1.7c6f8cp-13f;
+    const auto stepOf = [k](float f0Here, float f0Next) {
+      const float s0 = f0Here * k, s1 = f0Next * k;
+      const _Float16 a = static_cast<_Float16>(s0 * 64.0f);
+      const _Float16 b = static_cast<_Float16>((s1 - s0) * 0.5f * 64.0f * 63.0f * 0x1p-6f);
+      const _Float16 last = static_cast<_Float16>(a + b);
+      const _Float16 x1 = static_cast<_Float16>(last + static_cast<_Float16>(0.5f));
+      const float x = static_cast<float>(x1);
+      return (x - std::floor(x)) - 0.5f;
+    };
+    for (int length : {16, 50, 100, 200, 400, end - start})
+    {
+      const std::vector<float> f0Part(f0.begin(), f0.begin() + length);
+      double best = 1e9;
+      for (int t = 0; t < 4; ++t)
+      {
+        const auto t0 = juce::Time::getMillisecondCounterHiRes();
+        vocoder->infer(melOf(start, start + length), f0Part);
+        best = std::min(best, juce::Time::getMillisecondCounterHiRes() - t0);
+      }
+      std::printf("time: %d frames %.1f ms (best of 4)\n", length, best);
+    }
+    if (std::getenv("PITCHNET_TIME_ONLY"))
+      return 0;
+    const auto fullWave = vocoder->infer(melOf(start, end), f0);
+    // PITCHNET_RIGHT_CONTEXT: renders that end `n` frames after `cut`,
+    // against the full one over the 8 frames before `cut` - how many frames
+    // after the last kept one a render needs.
+    if (std::getenv("PITCHNET_RIGHT_CONTEXT"))
+    {
+      for (int n : {0, 1, 2, 4, 6, 8, 12, 16, 24})
+      {
+        const std::vector<float> f0Short(f0.begin(), f0.begin() + (cut + n - start));
+        const auto shorter = vocoder->infer(melOf(start, cut + n), f0Short);
+        double sig = 0.0, err = 0.0;
+        for (int i = (cut - 8 - start) * hop; i < (cut - start) * hop; ++i)
+        {
+          sig += fullWave[(size_t)i] * fullWave[(size_t)i];
+          const double d = shorter[(size_t)i] - fullWave[(size_t)i];
+          err += d * d;
+        }
+        double worst = 0.0;
+        int worstFrame = -1, differing = 0;
+        for (int i = 0; i < (cut - start) * hop; ++i)
+          if (shorter[(size_t)i] != fullWave[(size_t)i])
+          {
+            ++differing;
+            const double d = std::abs(shorter[(size_t)i] - fullWave[(size_t)i]);
+            if (d > worst)
+            {
+              worst = d;
+              worstFrame = start + i / hop;
+            }
+          }
+        std::printf("right context %2d frames: last 8 kept frames differ %.1f dB; before the cut %d samples differ, most %.2e at frame %d\n", n,
+                    10.0 * std::log10((err + 1e-20) / (sig + 1e-20)), differing, worst, worstFrame);
+      }
+      return 0;
+    }
+    std::printf("full [%d,%d): %zu samples\n", start, end, fullWave.size());
+    // Controls: the same render again, and renders that differ only in
+    // where they end or start with the same F0 (no phase change at the
+    // start when the start is kept).
+    const auto diffOver = [&](const std::vector<float> &other, int otherStart, int f1, int f2) {
+      double sig = 0.0, err = 0.0;
+      for (int f = f1; f < f2; ++f)
+        for (int i = (f - start) * hop; i < (f + 1 - start) * hop; ++i)
+        {
+          const int j = i - (otherStart - start) * hop;
+          if (i < 0 || i >= (int)fullWave.size() || j < 0 || j >= (int)other.size())
+            continue;
+          sig += fullWave[(size_t)i] * fullWave[(size_t)i];
+          const double d = other[(size_t)j] - fullWave[(size_t)i];
+          err += d * d;
+        }
+      return 10.0 * std::log10((err + 1e-20) / (sig + 1e-20));
+    };
+    {
+      const auto again = vocoder->infer(melOf(start, end), f0);
+      std::printf("control: the same render again %.1f dB\n", diffOver(again, start, cut + 8, end));
+      const std::vector<float> f0Short(f0.begin(), f0.end() - 100);
+      const auto shorter = vocoder->infer(melOf(start, end - 100), f0Short);
+      std::printf("control: ends 100 frames sooner, frames cut+8..end-164 %.1f dB, frames start+64..cut %.1f dB\n",
+                  diffOver(shorter, start, cut + 8, end - 164), diffOver(shorter, start, start + 64, cut));
+    }
+    // PITCHNET_PHASE_SCAN=<lead>: the first frame's step set to the
+    // predicted phase plus delta, delta over a grid - is the prediction off
+    // by a constant, or is no phase right?
+    if (const char *scan = std::getenv("PITCHNET_PHASE_SCAN"))
+    {
+      const int lead = std::atoi(scan);
+      const int from = cut - lead;
+      double carried = 0.0;
+      for (int f = start; f <= from; ++f)
+        carried += stepOf(f0[(size_t)(f - start)], f + 1 < end ? f0[(size_t)(f + 1 - start)] : 0.0f);
+      {
+        // The same sum as the model would make it in fp16, step by step.
+        _Float16 half = 0;
+        double plain = 0.0, worstMag = 0.0;
+        for (int f = start; f <= from; ++f)
+        {
+          const float st = stepOf(f0[(size_t)(f - start)], f + 1 < end ? f0[(size_t)(f + 1 - start)] : 0.0f);
+          half = static_cast<_Float16>(half + static_cast<_Float16>(st));
+          plain += st;
+          worstMag = std::max(worstMag, std::abs(plain));
+        }
+        std::printf("sum to %d: plain %.5f, fp16 %.5f, fp16 - plain %+.4f cycles, largest |sum| %.2f\n", from, plain,
+                    (double)half, (double)half - plain, worstMag);
+      }
+      std::vector<float> partF0(f0.begin() + (from - start), f0.end());
+      const float next = partF0[1];
+      const double scanStep = std::getenv("PITCHNET_PHASE_STEP") ? std::atof(std::getenv("PITCHNET_PHASE_STEP")) : 0.05;
+      const double scanMid = std::getenv("PITCHNET_PHASE_MID") ? std::atof(std::getenv("PITCHNET_PHASE_MID")) : 0.0;
+      for (int di = -10; di < 10; ++di)
+      {
+        const double target = carried + scanMid + di * scanStep;
+        float best = 0.0f;
+        double bestError = 1.0;
+        for (int n = 0; n < 200 && best == 0.0f; ++n)
+        {
+          const double x = (target - std::floor(target) + n - 31.5 * next * k) / 32.5;
+          if (x / k >= 80.0)
+            best = static_cast<float>(x / k);
+        }
+        const float rough = best;
+        for (int d = -2000; d <= 2000; ++d)
+        {
+          const float c = rough * (1.0f + d * 1.0e-6f);
+          double e = stepOf(c, next) - target;
+          e -= std::round(e);
+          if (std::abs(e) < bestError)
+          {
+            bestError = std::abs(e);
+            best = c;
+          }
+        }
+        partF0[0] = best;
+        const auto part = vocoder->infer(melOf(from, end), partF0);
+        std::printf("scan lead %d delta %+.4f: just after from %.1f dB, cut+8..end %.1f dB\n", lead, scanMid + di * scanStep,
+                    diffOver(part, from, from + 2, from + 10), diffOver(part, from, cut + 8, end));
+      }
+      return 0;
+    }
+    for (int a = 7; a < argc; ++a)
+    {
+      const int lead = juce::String::fromUTF8(argv[a]).getIntValue();
+      const int from = cut - lead;
+      if (from <= start)
+        continue;
+      // The phase the full render carries into frame from + 1.
+      double carried = 0.0;
+      for (int f = start; f <= from; ++f)
+        carried += stepOf(f0[(size_t)(f - start)], f + 1 < end ? f0[(size_t)(f + 1 - start)] : 0.0f);
+      const double target = carried - std::floor(carried);
+      std::vector<float> partF0(f0.begin() + (from - start), f0.end());
+      const float next = partF0.size() > 1 ? partF0[1] : 0.0f;
+      // 32.5 s0 + 31.5 s1 is the step: the first F0 above 80 Hz giving it.
+      float chosen = 0.0f;
+      for (int n = 0; n < 200; ++n)
+      {
+        const double x = (target + n - 31.5 * next * k) / 32.5;
+        if (x / k >= 80.0)
+        {
+          chosen = static_cast<float>(x / k);
+          break;
+        }
+      }
+      // Fine-tuned through the fp16 steps, as the model rounds them.
+      float best = chosen;
+      double bestError = 1.0;
+      for (int d = -2000; d <= 2000; ++d)
+      {
+        const float candidate = chosen * (1.0f + d * 1.0e-6f);
+        double e = stepOf(candidate, next) - target;
+        e -= std::round(e);
+        if (std::abs(e) < bestError)
+        {
+          bestError = std::abs(e);
+          best = candidate;
+        }
+      }
+      for (int corrected = 0; corrected < 2; ++corrected)
+      {
+        auto useF0 = partF0;
+        if (corrected == 1)
+          useF0[0] = best;
+        const auto part = vocoder->infer(melOf(from, end), useF0);
+        juce::String line;
+        double worst = 0.0;
+        for (int w = 0; w < 8; ++w)
+        {
+          const int f1 = cut + w * 4, f2 = f1 + 4; // 4-frame windows after the cut
+          double sig = 0.0, err = 0.0;
+          for (int i = (f1 - start) * hop; i < (f2 - start) * hop && i < (int)fullWave.size(); ++i)
+          {
+            const int j = i - (from - start) * hop;
+            if (j < 0 || j >= (int)part.size())
+              continue;
+            sig += fullWave[(size_t)i] * fullWave[(size_t)i];
+            const double d = part[(size_t)j] - fullWave[(size_t)i];
+            err += d * d;
+          }
+          const double db = 10.0 * std::log10((err + 1e-20) / (sig + 1e-20));
+          line << juce::String(db, 1) << " ";
+          if (w >= 2)
+            worst = std::max(worst, db);
+        }
+        // From 8 frames after the cut to the end.
+        double sig = 0.0, err = 0.0;
+        for (int i = (cut + 8 - start) * hop; i < (int)fullWave.size(); ++i)
+        {
+          const int j = i - (from - start) * hop;
+          if (j < 0 || j >= (int)part.size())
+            continue;
+          sig += fullWave[(size_t)i] * fullWave[(size_t)i];
+          const double d = part[(size_t)j] - fullWave[(size_t)i];
+          err += d * d;
+        }
+        std::printf("lead %3d %s: difference by 4 frames after the cut (dB): %s| from 8 frames to the end %.1f dB%s\n",
+                    lead, corrected ? "phase set " : "as it is  ", line.toRawUTF8(),
+                    10.0 * std::log10((err + 1e-20) / (sig + 1e-20)),
+                    corrected ? juce::String::formatted(" (first F0 %.1f Hz, phase off by %.5f cycles)", best, bestError).toRawUTF8() : "");
+      }
+    }
+    return 0;
+  }
   // WarpRender <in.pitchnet> <ignored> --labels <start> <end>: the breath /
   // sibilance label and voiced flag of each frame, as a load computes them.
   if (argc >= 6 && juce::String::fromUTF8(argv[3]) == "--labels")
@@ -4719,6 +4992,24 @@ int main(int argc, char **argv)
     if (!ProjectSerializer::loadFromFile(loaded, input))
       return 1;
     sourceaudio::attachRecording(loaded, input);
+    // PITCHNET_REOPEN_FIRST=1: the project saved and opened again first, as
+    // the App saves and opens it, so that what follows runs on what the file
+    // gives back (to compare with a run without: a file that keeps every
+    // value gives the same, bit for bit).
+    if (std::getenv("PITCHNET_REOPEN_FIRST") != nullptr)
+    {
+      const auto saved = juce::File::createTempFile(".pitchnet");
+      if (!ProjectSerializer::saveToFile(loaded, saved))
+        return 1;
+      Project reopened;
+      const bool opened = ProjectSerializer::loadFromFile(reopened, saved);
+      saved.deleteFile();
+      if (!opened)
+        return 1;
+      sourceaudio::attachRecording(reopened, input);
+      loaded = std::move(reopened);
+      std::printf("saved and opened again first\n");
+    }
     juce::String ortError;
     if (!OnnxRuntime::initialise(&ortError))
       return 1;
@@ -4736,8 +5027,20 @@ int main(int argc, char **argv)
     for (const auto &e : cache.entries)
       std::printf("  run %.2f - %.2f s (%.2f s)\n", e.first / (double)data.sourceSampleRate,
                   e.last / (double)data.sourceSampleRate, (e.last - e.first) / (double)data.sourceSampleRate);
-    const int index = juce::String::fromUTF8(argv[4]).getIntValue();
+    int index = juce::String::fromUTF8(argv[4]).getIntValue();
     auto map = data.warpMap;
+    // A project saved with no anchors (or fewer): <anchor> is a time in
+    // seconds instead, anchors put at it and 1.5 s either side, the middle
+    // one moved - as a first drag with the warp tool lays them.
+    if (index < 0 || index >= static_cast<int>(map.anchors().size()))
+    {
+      const double seconds = juce::String::fromUTF8(argv[4]).getDoubleValue();
+      const double frame = seconds * SAMPLE_RATE / HOP_SIZE, side = 1.5 * SAMPLE_RATE / HOP_SIZE;
+      map.addAnchorAtDestination(frame - side);
+      map.addAnchorAtDestination(frame + side);
+      index = map.addAnchorAtDestination(frame);
+      std::printf("no anchor %s: anchors put at %.2f s and 1.5 s either side\n", argv[4], seconds);
+    }
     const double at = map.anchors()[static_cast<size_t>(index)].destination;
     map.moveAnchor(index, at + juce::String::fromUTF8(argv[5]).getDoubleValue());
     std::printf("anchor %d at %.2f s moved\n", index, at * HOP_SIZE / SAMPLE_RATE);
@@ -4772,6 +5075,13 @@ int main(int argc, char **argv)
     }
     warp::apply(p, map);
     const auto hashOfComposite = [&data]() {
+      // PITCHNET_DUMP_COMPOSITE=<file>: channel 0 as raw float32, to compare.
+      if (const char *dump = std::getenv("PITCHNET_DUMP_COMPOSITE"))
+        if (FILE *out = std::fopen(dump, "wb"))
+        {
+          std::fwrite(data.waveform.getReadPointer(0), sizeof(float), (size_t)data.waveform.getNumSamples(), out);
+          std::fclose(out);
+        }
       std::uint64_t h = 1469598103934665603ull;
       for (int c = 0; c < data.waveform.getNumChannels(); ++c)
         for (int i = 0; i < data.waveform.getNumSamples(); ++i)
@@ -4928,6 +5238,12 @@ int main(int argc, char **argv)
           same = std::memcmp(fromNothing.audio.getReadPointer(c), playback.audio.getReadPointer(c),
                              sizeof(float) * static_cast<size_t>(playback.audio.getNumSamples())) == 0;
         std::printf("playback the same as built from nothing: %s\n", same ? "yes, bit for bit" : "NO");
+        // PITCHNET_EXPORT_PLAYBACK=<file.wav>: what is heard after the drag,
+        // 32-bit float, to null against another run in RX.
+        if (const char *exportTo = std::getenv("PITCHNET_EXPORT_PLAYBACK"))
+          std::printf("playback written to %s: %s\n", exportTo,
+                      writeWav(juce::File(juce::String::fromUTF8(exportTo)), playback.audio, playback.sampleRate, 32)
+                          ? "ok" : "FAILED");
       }
       std::printf("composite hash %016llx\n", static_cast<unsigned long long>(hashOfComposite()));
       controller.requestShutdown();

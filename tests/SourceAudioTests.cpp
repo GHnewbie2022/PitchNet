@@ -6,6 +6,7 @@
 #include "../Source/Audio/SourceAudio.h"
 #include "../Source/Audio/Synthesis/SourceKinds.h"
 #include "../Source/Audio/Synthesis/WarpedSource.h"
+#include "../Source/Audio/ProjectGain.h"
 #include "../Source/Audio/WarpLayer.h"
 #include "../Source/Audio/WarpMap.h"
 #include "../Source/Models/ProjectSerializer.h"
@@ -97,6 +98,20 @@ void onlyTheEditedRangeIsReplaced()
         ++untouched;
       }
   CHECK(untouched > 0);
+
+  // The edit comes in and goes out through the fades: no sample steps from
+  // the one before by more than the tones themselves do (at most about
+  // 0.035), where a switch without a fade jumps by up to 0.65.
+  for (int channel = 0; channel < 2; ++channel)
+  {
+    double biggestStep = 0.0;
+    for (int i = 1; i < playback.audio.getNumSamples(); ++i)
+      biggestStep = std::max(biggestStep,
+                             static_cast<double>(std::abs(playback.audio.getSample(channel, i) -
+                                                          playback.audio.getSample(channel, i - 1))));
+    std::printf("  channel %d: biggest step %.4f\n", channel, biggestStep);
+    CHECK(biggestStep < 0.05);
+  }
 
   // Inside the edit, both channels carry the edit converted to 48 kHz.
   for (int channel = 0; channel < 2; ++channel)
@@ -465,6 +480,9 @@ void aWarpEditLaysOutOnlyWhatItChanged()
     n.setSrcStartFrame(from);
     n.setSrcEndFrame(to);
     n.setPitchOffset(2.0f); // edited
+    // A gain edit too: what is laid out again carries it, sample for sample.
+    if (from == 60)
+      n.setVolumeDb(-9.0f);
     project.addNote(n);
   };
   note(60, 75);   // inside the near stretch
@@ -518,7 +536,9 @@ void aWarpEditLaysOutOnlyWhatItChanged()
   CHECK(!find(250).isDirty() && find(250).hasRenderedEdit());
   CHECK(!find(410).isDirty() && find(410).hasRenderedEdit());
   const auto &reference = warp::reference(audio);
-  int kept = 0, laid = 0;
+  const auto gain = NoteGainCurve::build(projectgain::regions(project), 0, audio.waveform.getNumSamples(),
+                                         audio.waveform.getNumSamples(), HOP_SIZE);
+  int kept = 0, laid = 0, gained = 0;
   for (int i = 0; i < audio.waveform.getNumSamples(); ++i)
   {
     const float now = audio.waveform.getSample(0, i);
@@ -527,9 +547,12 @@ void aWarpEditLaysOutOnlyWhatItChanged()
     else
     {
       ++laid;
-      CHECK(now == reference.getSample(0, i)); // laid out again: the reference
+      gained += gain[static_cast<size_t>(i)] != 1.0f ? 1 : 0;
+      // Laid out again: the reference, with the gain edits.
+      CHECK(now == reference.getSample(0, i) * gain[static_cast<size_t>(i)]);
     }
   }
+  CHECK(gained > 0);
   std::printf("a warp edit: %d samples laid out again, %d kept\n", laid, kept);
   // No render cut in two: each stretch of rendered audio is either kept
   // whole or laid out again whole.
