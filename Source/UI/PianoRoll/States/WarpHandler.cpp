@@ -369,6 +369,7 @@ bool WarpHandler::mouseDown(const juce::MouseEvent &e, float worldX,
 
   dragBase = map;
   dragIndex = index;
+  lastPlaced = map.anchors()[static_cast<size_t>(index)].destination;
   hoveredAnchor = index;
   downX = worldX;
   dragging = true;
@@ -393,6 +394,9 @@ bool WarpHandler::mouseDrag(const juce::MouseEvent &e, float worldX,
   bool leftSide = false;
   const Limit limit = limitFor(map, dragIndex, requested, leftSide);
   const double placed = map.moveAnchor(dragIndex, requested);
+  if (placed != lastPlaced) // where the anchor is, not where the mouse is
+    editclock::valueChanged();
+  lastPlaced = placed;
   if (limit == Limit::None)
     clearLimit();
   else

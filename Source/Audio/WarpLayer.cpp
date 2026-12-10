@@ -365,7 +365,32 @@ void buildReference(const ReferenceInputs &in, juce::AudioBuffer<float> &warpedS
     juce::AudioBuffer<float> stretched(1, source.getNumSamples());
     renderWarpedSource(source.getReadPointer(0), source.getNumSamples(), in.map,
                        stretched.getWritePointer(0), source.getNumSamples(), atSourceRate);
-    auto again = AudioResampler::resample(stretched, rate, SAMPLE_RATE);
+    // Converted again only where the stretch changed since the last time
+    // (RunCaches::Conversion), as the standalone converts its own; the
+    // first time, or in another shape, whole.
+    juce::AudioBuffer<float> again;
+    if (in.caches != nullptr)
+    {
+      auto &last = in.caches->conversion;
+      std::lock_guard<std::mutex> guard(in.caches->conversionLock);
+      bool partial = false;
+      if (last.rate == rate && last.to.getNumSamples() == original.getNumSamples() &&
+          last.to.getNumChannels() == 1)
+      {
+        again.makeCopyOf(last.to);
+        partial = convertAgainWhereChanged(stretched, last.from, rate, again,
+                                           original.getNumSamples(), 1);
+      }
+      if (partial)
+        ++last.partial;
+      else
+        again = AudioResampler::resample(stretched, rate, SAMPLE_RATE);
+      last.from = std::move(stretched);
+      last.to.makeCopyOf(again);
+      last.rate = rate;
+    }
+    else
+      again = AudioResampler::resample(stretched, rate, SAMPLE_RATE);
     if (again.getNumSamples() == original.getNumSamples())
     {
       warpedOriginal.setSize(original.getNumChannels(), original.getNumSamples(), false, true,

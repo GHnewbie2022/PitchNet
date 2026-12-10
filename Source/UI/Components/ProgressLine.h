@@ -21,7 +21,8 @@
  * it is told to be is reached smoothly (a 40 ms ease, redrawn every 16 ms,
  * so a step of the render that ends early does not jump it), and a step that
  * cannot say how far it has come is crossed at one pace over the time it is
- * expected to take, waiting at its end if it takes longer. fullShownAt():
+ * expected to take, waiting at its end if it takes longer. fill(): the wait
+ * is over, full at once. fullShownAt():
  * when the bar was first drawn full, so it is seen full before it goes (the
  * user, 2026-12-07, saw it stop at 95% and vanish: it was hidden before the
  * full bar was ever drawn).
@@ -51,6 +52,17 @@ public:
         glideMs = ms > 0.0 ? ms : 0.0;
         glideStart = now();
         updateTimer();
+    }
+    /** The wait is over: full, drawn as such at the next paint. The ease
+     *  is for the steps of a render; on from the 85-95% a render ends at it
+     *  took 65-100 ms to arrive (slower the nearer it came), the sound long
+     *  updated (the user chose full at once, 2026-12-08, "甲：下一格就滿"). */
+    void fill()
+    {
+        value = target = glideTo = 1.0;
+        glideMs = 0.0;
+        updateTimer();
+        repaint();
     }
     double getValue() const { return value; }
     /** Where the bar is heading now (getValue() eases towards it). */

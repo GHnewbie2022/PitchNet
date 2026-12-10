@@ -24,6 +24,7 @@ set(PITCHNET_TEST_SOURCES
     HostSyncTempoTests.cpp
     KeyFinderTests.cpp
     KindStretchTests.cpp
+    StretchFillTests.cpp
     StretchConsistencyTests.cpp
     MidiReferenceTests.cpp
     MixdownTests.cpp
@@ -86,6 +87,9 @@ foreach(test_source IN LISTS PITCHNET_TEST_SOURCES)
     # forcing a full rebuild of JUCE per test. Tests should use a check macro
     # that does not depend on NDEBUG instead; see TestAssert.h.
 endforeach()
+
+# Recordings some tests run on (tests/data).
+target_compile_definitions(StretchFillTests PRIVATE PITCHNET_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/data")
 
 # The capture state machine belongs to the plug-in rather than pitchnet_core.
 target_sources(NonAraLifecycleTests PRIVATE

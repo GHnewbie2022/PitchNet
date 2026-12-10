@@ -4,7 +4,10 @@
 #include <functional>
 
 /**
- * Breath and unvoiced sibilance stretched by making their noise again.
+ * Breath and unvoiced sibilance stretched by making their noise again -
+ * where they are stretched further than BreathSplice.h is used for
+ * (WarpedSourceSettings::breathSpliceMostRatio): made again, a breath keeps
+ * its colour but not its texture, heard even at 1.00x (2026-12-08).
  *
  * Noise has no phase to keep, and every stretch that tries to keep one
  * leaves a mark in it: signalsmith with a 35 ms window was heard as plainly

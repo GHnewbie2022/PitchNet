@@ -460,6 +460,118 @@ void anEditRendersOnlyTheBlockItIsIn()
   }
 }
 
+// A run with no silence in it is cut where it is quietest, so no block is
+// much longer than kLongestBlockSeconds (WarpedSource.cpp): an edit renders
+// again a few seconds, not the whole stretch to the next silence (51 s of
+// 少女レイ took 0.9 s after every drag, 2026-12-08). Where the recording is
+// not silent the next block takes over in a short fade where the two differ
+// least; the level holds across it.
+void aLongRunWithNoSilenceIsCutWhereItIsQuietest()
+{
+  // 30 s of a voiced tone (220 Hz with harmonics, a slow vibrato), never
+  // below -30 dBFS, with 100 ms dips to a tenth (-20 dB) at these times.
+  const std::vector<double> dips = {4.1, 8.9, 12.6, 17.4, 21.2, 25.9};
+  const int samples = static_cast<int>(30.0 * kRate);
+  std::vector<float> source(static_cast<size_t>(samples));
+  double phase = 0.0;
+  for (int i = 0; i < samples; ++i)
+  {
+    const double t = i / kRate;
+    double level = 0.3;
+    for (const double d : dips)
+    {
+      const double x = std::abs(t - d) / 0.05;
+      if (x < 1.0)
+        level = std::min(level, 0.3 * (0.1 + 0.9 * x * x));
+    }
+    phase += 2.0 * kPi * 220.0 * (1.0 + 0.01 * std::sin(2.0 * kPi * 5.0 * t)) / kRate;
+    source[static_cast<size_t>(i)] = static_cast<float>(
+        level * (0.6 * std::sin(phase) + 0.3 * std::sin(2.0 * phase) + 0.1 * std::sin(3.0 * phase)));
+  }
+  const double second = kRate / kHop;
+  // Anchors far apart, as with one left at the song's end.
+  warp::WarpMap map(static_cast<double>(samples) / kHop);
+  const int left = map.addAnchorAtSource(2.0 * second);
+  const int dragged = map.addAnchorAtSource(15.0 * second);
+  const int right = map.addAnchorAtSource(29.5 * second);
+  CHECK(left >= 0 && right >= 0);
+  map.moveAnchor(dragged, map.anchors()[static_cast<size_t>(dragged)].destination + 0.3 * second);
+
+  warp::RunCache cache;
+  warp::WarpedSourceSettings settings;
+  settings.consistencyRounds = 4;
+  settings.cache = &cache;
+  std::vector<float> before(static_cast<size_t>(samples)), after(before.size());
+  warp::renderWarpedSource(source.data(), samples, map, before.data(), samples, settings);
+  const int blocks = cache.rendered;
+  std::printf("blocks: %d\n", blocks);
+  CHECK(blocks >= 6 && blocks <= 8);
+
+  // An anchor dragged between two near ones (15 and 17 s), far inside the
+  // 15 s with no silence: its two segments change, and only the block
+  // they are in (between the dips at 12.6 and 17.4 s) is rendered again.
+  // (Before, the whole run was one block.)
+  const int near = map.addAnchorAtSource(16.0 * second);
+  CHECK(near >= 0 && map.addAnchorAtSource(17.0 * second) >= 0);
+  warp::renderWarpedSource(source.data(), samples, map, after.data(), samples, settings);
+  map.moveAnchor(near, map.anchors()[static_cast<size_t>(near)].destination + 0.02 * second);
+  warp::renderWarpedSource(source.data(), samples, map, after.data(), samples, settings);
+  std::printf("after one edit: %d block(s) rendered, %d taken again\n", cache.rendered, cache.reused);
+  CHECK(cache.rendered == 1 && cache.reused == blocks - 1);
+  std::vector<float> uncached(before.size());
+  settings.cache = nullptr;
+  warp::renderWarpedSource(source.data(), samples, map, uncached.data(), samples, settings);
+  CHECK(after == uncached);
+  // What changed lies between the dips around the edit (12.6 and 17.4 s
+  // of the recording, moved by the drag).
+  int firstChange = -1, lastChange = -1;
+  {
+    warp::WarpMap without = map;
+    without.moveAnchor(near, without.anchors()[static_cast<size_t>(near)].destination - 0.02 * second);
+    std::vector<float> was(before.size());
+    warp::renderWarpedSource(source.data(), samples, without, was.data(), samples, settings);
+    for (int i = 0; i < samples; ++i)
+      if (was[static_cast<size_t>(i)] != after[static_cast<size_t>(i)])
+      {
+        if (firstChange < 0)
+          firstChange = i;
+        lastChange = i;
+      }
+  }
+  const double dipBefore = map.destinationAt(12.6 * second) * kHop / kRate;
+  const double dipAfter = map.destinationAt(17.4 * second) * kHop / kRate;
+  std::printf("changed %.2f - %.2f s, dips at %.2f and %.2f s\n", firstChange / kRate,
+              lastChange / kRate, dipBefore, dipAfter);
+  CHECK(firstChange / kRate > dipBefore - 0.1 && lastChange / kRate < dipAfter + 0.1);
+
+  // The level holds through every dip's hand-over: windows of five of the
+  // tone's periods against the recording's at the same place (0.88 dB at
+  // worst with no cuts, the stretch's own; 1.28 dB cut, 2026-12-08).
+  double worst = 0.0;
+  for (const double d : dips)
+  {
+    const double at = map.destinationAt(d * second) * kHop;
+    for (int w = -15; w < 15; ++w)
+    {
+      // Five periods of the tone, so a window holds whole ones.
+      const int from = static_cast<int>(at) - 501 + w * 100, to = from + 1002;
+      const double sourceFrom = map.sourceAt(from / static_cast<double>(kHop)) * kHop;
+      double e = 0.0, r = 0.0;
+      for (int i = from; i < to; ++i)
+        e += static_cast<double>(after[static_cast<size_t>(i)]) * after[static_cast<size_t>(i)];
+      for (int i = 0; i < to - from; ++i)
+      {
+        const double v = source[static_cast<size_t>(sourceFrom) + static_cast<size_t>(i)];
+        r += v * v;
+      }
+      const double dd = 10.0 * std::log10((e + 1.0e-20) / (r + 1.0e-20));
+      worst = std::max(worst, std::abs(dd));
+    }
+  }
+  std::printf("worst level against the recording around the dips: %.2f dB\n", worst);
+  CHECK(worst < 1.5);
+}
+
 int main()
 {
   identityMapsEveryPositionToItself();
@@ -472,6 +584,7 @@ int main()
   handOverIsAlignedWithTheCopy();
   unchangedRunsAreTakenFromTheLastRender();
   anEditRendersOnlyTheBlockItIsIn();
+  aLongRunWithNoSilenceIsCutWhereItIsQuietest();
   std::printf("WarpLayerTests passed\n");
   return 0;
 }

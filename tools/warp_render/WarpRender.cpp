@@ -29,6 +29,7 @@
 #include "../../Source/Audio/PitchEnsemble.h"
 #include "../../Source/Audio/EditorController.h"
 #include "../../Source/Audio/Synthesis/WarpedSource.h"
+#include "../../Source/Audio/Synthesis/StretchFill.h"
 #include "../../Source/Audio/WarpLayer.h"
 #include "../../Source/Utils/Constants.h"
 #include "../../Source/Utils/MelSpectrogram.h"
@@ -1812,6 +1813,13 @@ int main(int argc, char **argv)
   // to compare with. Read before any project is.
   if (const char *fryCut = std::getenv("PITCHNET_FRY_CUT"))
     frycut::setEnabled(juce::String(fryCut) != "0");
+  // PITCHNET_STRETCH_FILL=0: stretched runs as rendered, without the
+  // plosive and breath fills and the onsets (StretchFill.h), to compare
+  // with; PITCHNET_STRETCH_FILL_LOG: what they did, one line each, on stderr.
+  if (const char *fill = std::getenv("PITCHNET_STRETCH_FILL"))
+    warp::fill::setEnabled(juce::String(fill) != "0");
+  if (std::getenv("PITCHNET_STRETCH_FILL_LOG") != nullptr)
+    warp::fill::setLog([](const std::string &line) { std::fprintf(stderr, "FILL %s\n", line.c_str()); });
   if (argc >= 4 && juce::String::fromUTF8(argv[3]) == "--lead-memory")
   {
     int copies = 0;

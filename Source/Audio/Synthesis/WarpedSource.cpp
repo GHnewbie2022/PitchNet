@@ -1,9 +1,11 @@
 #include "../../Utils/LaneHash.h"
 #include "WarpedSource.h"
 
+#include "BreathSplice.h"
 #include "NoiseStretch.h"
 #include "OverlapStretch.h"
 #include "StretchConsistency.h"
+#include "StretchFill.h"
 #include "signalsmith-stretch.h"
 
 #include <algorithm>
@@ -274,12 +276,85 @@ void extendBreathPastTheAnchors(std::vector<KindSpan> &spans, const WarpMap &map
   }
 }
 
+// Where the fade into a breath's own waveform starts, for a breath labelled
+// from timeline sample `start` to `end`: a window plus the fade before
+// `start`, as far as the recording before it is quiet, so the fade is over
+// before signalsmith, whose window reaches half of it either way, smears
+// into the quiet what the breath starts with (a "k" stretched to 1.23x,
+// its burst heard ahead of itself, 10 - 13 dB more highs over the 20 ms
+// before it; the user, 2026-12-08, 少女レイ 46.35 s). Quiet: each 10 ms
+// of the recording there at least kQuietBeforeBreathDb under the breath's
+// median in its highs (the first difference, which the smeared burst is
+// made of; the "k" came after a low thump as loud as the breath).
+// Nothing quiet before it: the fade starts half a fade before `start`, as
+// it always did. Never before `earliest`. (What it covers of the span
+// before, quiet, is the recording either way.)
+constexpr double kQuietBeforeBreathDb = 20.0;
+
+int breathLeadIn(const float *source, int sourceSamples,
+                 const std::function<double(double)> &inputAt, int start, int end,
+                 int earliest, int lead, int fade, double sampleRate)
+{
+  const int plain = start - fade / 2;
+  const int window = std::max(2, static_cast<int>(0.010 * sampleRate));
+  const int step = std::max(1, window / 2);
+  const auto highs = [&](long long from)
+  {
+    const long long a = std::max<long long>(1, from);
+    const long long b = std::min<long long>(sourceSamples, from + window);
+    double sum = 0.0;
+    for (long long i = a; i < b; ++i)
+    {
+      const double d = static_cast<double>(source[i]) - source[i - 1];
+      sum += d * d;
+    }
+    return b > a ? sum / static_cast<double>(b - a) : 0.0;
+  };
+  const auto sourceAt = [&](int timeline)
+  { return static_cast<long long>(std::llround(inputAt(static_cast<double>(timeline)))); };
+  std::vector<double> body;
+  for (long long at = sourceAt(start), to = sourceAt(end); at + window <= to; at += step)
+    body.push_back(highs(at));
+  if (body.empty())
+    return std::max(earliest, plain);
+  std::nth_element(body.begin(), body.begin() + static_cast<long>(body.size() / 2), body.end());
+  const double floor = body[body.size() / 2] * std::pow(10.0, -kQuietBeforeBreathDb / 10.0);
+  // Back from `start`, 5 ms at a time, while the 10 ms of the recording
+  // before is quiet: the recording the lead-in plays there, at rate 1 back
+  // from where the map has `start`. Stretched, that is further back than
+  // the map is there, a third of it at 1.5x; looked at where the map was,
+  // its first 8 ms at 1.5x went unseen and the end of a vowel there was
+  // heard again ("back" 5:12.536 of 少女レイ 1.50x, 2026-12-10: the "a"
+  // pasted again after it had ended, 7 - 11 dB over the recording at 400 -
+  // 1000 Hz).
+  const int want = start - lead - fade;
+  const long long startsAt = sourceAt(start);
+  int quietFrom = start;
+  while (quietFrom > want)
+  {
+    const long long before = startsAt - (start - quietFrom) - window;
+    if (before < 1 || highs(before) > floor)
+      break;
+    quietFrom = std::max(want, quietFrom - step);
+  }
+  return std::max(earliest, std::min(plain, quietFrom));
+}
+
 // Lays the fry and then the breath of `spans` over `rendered`, signalsmith's
-// rendering of timeline samples [first, last).
+// rendering of timeline samples [first, last), one block of the run
+// [runFirst, runLast) whose stretched part in this block is [coreFrom,
+// coreTo). `spans` are the run's. The fry is the block's own, as far as
+// the block's stretched part goes. A breath is made whole, once for the run
+// (its splices, its noise, its lead-in), and the block takes its share of
+// it: two blocks meet where the recording is quiet, a breath most of all,
+// and each splicing the part it had of a breath put its splices in
+// different places - crossed over, two copies a few ms apart (a comb; at
+// 少女レイ 108.3 s, 2026-12-09).
 void layKindsOver(const float *source, int sourceSamples,
                   const std::function<double(double)> &inputAt,
                   const std::vector<KindSpan> &spans, int first, int last,
-                  std::vector<float> &rendered, const WarpedSourceSettings &settings)
+                  std::vector<float> &rendered, const WarpedSourceSettings &settings,
+                  int runFirst, int runLast, int coreFrom, int coreTo)
 {
   const int fade = std::max(2, static_cast<int>(settings.kindFadeSeconds *
                                                 settings.sampleRate) / 2 * 2);
@@ -291,22 +366,27 @@ void layKindsOver(const float *source, int sourceSamples,
   std::vector<float> other;
 
   // `other`, timeline samples from `otherFirst`, takes over across `fade`
-  // samples from `in` and hands back across `fade` samples from `out`. At
-  // either end of the rendering there is nothing to fade from.
-  const auto mix = [&](int otherFirst, int otherLast, int in, int out)
+  // samples from `in` and hands back across `fade` samples from `out`, as
+  // far as this block goes. At `edgeFirst` or `edgeLast` there is nothing to
+  // fade from.
+  const auto mix = [&](int otherFirst, int otherLast, int in, int out, int edgeFirst,
+                       int edgeLast)
   {
+    const int from = std::max(otherFirst, first), to = std::min(otherLast, last);
     // How alike the two are across each fade, taken before either is mixed.
-    const auto likenessAcross = [&](int from)
+    const auto likenessAcross = [&](int at)
     {
-      const int a = std::max(from, otherFirst), b = std::min(from + fade, otherLast);
+      const int a = std::max(at, from), b = std::min(at + fade, to);
       return b > a ? likeness(rendered.data(), first, other.data(), otherFirst, a, b - a) : 1.0;
     };
     const double likeIn = likenessAcross(in), likeOut = likenessAcross(out);
-    for (int i = otherFirst; i < otherLast; ++i)
+    for (int i = from; i < to; ++i)
     {
-      const double up = in <= first ? 1.0 : raisedCosine((i - in) / static_cast<double>(fade));
-      const double down =
-          out + fade >= last ? 1.0 : 1.0 - raisedCosine((i - out) / static_cast<double>(fade));
+      const double up =
+          in <= edgeFirst ? 1.0 : raisedCosine((i - in) / static_cast<double>(fade));
+      const double down = out + fade >= edgeLast
+                              ? 1.0
+                              : 1.0 - raisedCosine((i - out) / static_cast<double>(fade));
       const double amount = std::min(up, down);
       if (amount <= 0.0)
         continue;
@@ -318,8 +398,12 @@ void layKindsOver(const float *source, int sourceSamples,
 
   for (size_t index = 0; index < spans.size(); ++index)
   {
-    const auto &span = spans[index];
-    if (span.kind != SourceKind::Pulses)
+    if (spans[index].kind != SourceKind::Pulses)
+      continue;
+    auto span = spans[index];
+    span.start = std::max(span.start, coreFrom);
+    span.end = std::min(span.end, coreTo);
+    if (span.end <= span.start)
       continue;
     // The hand-over back may go past the fry, into the voice after it, but
     // not into what the next span lays down.
@@ -339,26 +423,68 @@ void layKindsOver(const float *source, int sourceSamples,
         rendered.data(), first, other.data(), otherFirst,
         std::max(otherFirst, std::min(span.end - half, otherLast - fade)), otherLast, fade,
         false);
-    mix(otherFirst, otherLast, span.start - half, out);
+    mix(otherFirst, otherLast, span.start - half, out, first, last);
   }
 
+  const int lead = static_cast<int>(settings.sampleRate * kVoiceWindowSeconds);
   for (const auto &span : spans)
   {
     if (span.kind != SourceKind::Noise)
       continue;
-    const int otherFirst = std::max(first, span.start - half);
-    const int otherLast = std::min(last, span.end + half);
-    if (otherLast <= otherFirst)
+    const int otherLast = std::min(runLast, span.end + half);
+    // The recording's own waveform, spliced (BreathSplice.h), while the span
+    // is stretched no further than breathSpliceMostRatio either way; past
+    // that, or where the span cannot hold its splices, its noise made again.
+    // Spliced, it takes over through the quiet before it (breathLeadIn).
+    int in = breathLeadIn(source, sourceSamples, inputAt, span.start, span.end, runFirst, lead,
+                          fade, settings.sampleRate);
+    int otherFirst = std::max(runFirst, in);
+    if (otherLast <= otherFirst || otherLast <= first || otherFirst >= last)
       continue;
     other.assign(static_cast<size_t>(otherLast - otherFirst), 0.0f);
-    NoiseStretchSettings noise;
-    noise.sampleRate = settings.sampleRate;
-    // By where the breath starts in the recording: the same breath is the
-    // same noise whatever else the map moves, and on every channel.
-    noise.seed = static_cast<std::uint32_t>(settings.seed) ^
-                 (static_cast<std::uint32_t>(span.sourceFrame) * 2654435761u);
-    noiseStretch(source, sourceSamples, inputAt, otherFirst, otherLast, other.data(), noise);
-    mix(otherFirst, otherLast, span.start - half, span.end - half);
+    // Its ratio is the breath's own: the quiet before it plays at rate 1.
+    const int bodyFrom = std::max(otherFirst, span.start);
+    const double sourceLength = inputAt(static_cast<double>(otherLast)) -
+                                inputAt(static_cast<double>(bodyFrom));
+    const double ratio = sourceLength > 0.0 ? (otherLast - bodyFrom) / sourceLength : 0.0;
+    const double most = settings.breathSpliceMostRatio;
+    bool spliced = false;
+    if (most >= 1.0 && ratio > 0.0 && ratio <= most + 1.0e-6 && ratio >= 1.0 / most - 1.0e-6)
+    {
+      BreathSpliceSettings splice;
+      splice.sampleRate = settings.sampleRate;
+      splice.bodyFirst = span.start;
+      splice.bodyLast = span.end;
+      // The quiet taken over before the breath plays at rate 1 and meets
+      // the map where the breath starts: what the breath starts with stays
+      // where the map puts it (at the map's own rate through the quiet, a
+      // "k" at 1.23x came 9 ms early).
+      const double startsAt = inputAt(static_cast<double>(span.start));
+      const auto leadInAt = [&inputAt, &span, startsAt](double timeline)
+      {
+        return timeline < span.start ? startsAt - (span.start - timeline) : inputAt(timeline);
+      };
+      spliced = breathSplice(source, sourceSamples, leadInAt, otherFirst, otherLast,
+                             other.data(), splice) >= 0;
+    }
+    if (!spliced)
+    {
+      // Made again, the noise keeps to the breath: the quiet before it is
+      // the voice's.
+      in = span.start - half;
+      otherFirst = std::max(runFirst, in);
+      if (otherLast <= otherFirst || otherLast <= first || otherFirst >= last)
+        continue;
+      other.assign(static_cast<size_t>(otherLast - otherFirst), 0.0f);
+      NoiseStretchSettings noise;
+      noise.sampleRate = settings.sampleRate;
+      // By where the breath starts in the recording: the same breath is the
+      // same noise whatever else the map moves, and on every channel.
+      noise.seed = static_cast<std::uint32_t>(settings.seed) ^
+                   (static_cast<std::uint32_t>(span.sourceFrame) * 2654435761u);
+      noiseStretch(source, sourceSamples, inputAt, otherFirst, otherLast, other.data(), noise);
+    }
+    mix(otherFirst, otherLast, in, span.end - half, runFirst, runLast);
   }
 }
 // Where the recording is silent: kQuietFrames frames or more in a row each
@@ -368,37 +494,91 @@ void layKindsOver(const float *source, int sourceSamples,
 constexpr double kQuietDb = -60.0;
 constexpr int kQuietFrames = 5;          // about 58 ms
 constexpr double kShortestBlockSeconds = 0.5;
+// No block longer than this (of the recording) for want of a silence: a
+// drag renders its block again, and 51 s of a song with no silence in it
+// took 0.9 s after every drag (少女レイ in Cubase, 2026-12-08; the user,
+// "cubase 裡面的 audio warp 就沒這問題", chose to cut at the quietest place,
+// "甲：最安靜處也切塊").
+constexpr double kLongestBlockSeconds = 5.0;
 constexpr double kMapReachSeconds = 0.25;
 constexpr size_t kMostBlockThreads = 4; // each block's consistency rounds run on threads of their own
 
-std::vector<std::pair<double, double>> quietStretches(const float *source, int sourceSamples,
-                                                      double hop)
+std::vector<QuietStretch> quietStretches(const float *source, int sourceSamples, double hop,
+                                         double sampleRate)
 {
-  std::vector<std::pair<double, double>> stretches;
   const double limit = std::pow(10.0, kQuietDb / 10.0); // mean square
   const int frames = static_cast<int>(sourceSamples / hop);
+  std::vector<double> level(static_cast<size_t>(std::max(0, frames)), 0.0);
+  for (int f = 0; f < frames; ++f)
+  {
+    const int a = static_cast<int>(std::llround(f * hop));
+    const int b = std::min(sourceSamples, static_cast<int>(std::llround((f + 1) * hop)));
+    double energy = 0.0;
+    for (int i = a; i < b; ++i)
+      energy += static_cast<double>(source[i]) * source[i];
+    level[static_cast<size_t>(f)] = b > a ? energy / (b - a) : 0.0;
+  }
+  // The silences, in frames.
+  std::vector<std::pair<int, int>> silent;
   int runStart = -1;
   for (int f = 0; f <= frames; ++f)
   {
-    bool quiet = false;
-    if (f < frames)
-    {
-      const int a = static_cast<int>(std::llround(f * hop));
-      const int b = std::min(sourceSamples, static_cast<int>(std::llround((f + 1) * hop)));
-      double energy = 0.0;
-      for (int i = a; i < b; ++i)
-        energy += static_cast<double>(source[i]) * source[i];
-      quiet = b > a && energy / (b - a) < limit;
-    }
+    const bool quiet = f < frames && level[static_cast<size_t>(f)] < limit;
     if (quiet && runStart < 0)
       runStart = f;
     if (!quiet && runStart >= 0)
     {
       if (f - runStart >= kQuietFrames)
-        stretches.push_back({runStart * hop, f * hop});
+        silent.push_back({runStart, f});
       runStart = -1;
     }
   }
+  // Between two silences (or the ends) further apart than the longest
+  // block: cut in as many parts as that takes, each cut the quietest
+  // kQuietFrames frames within a quarter of the longest block of where an
+  // even split puts it. Found from the recording alone, as the silences.
+  const int longest = std::max(4 * kQuietFrames,
+                               static_cast<int>(kLongestBlockSeconds * sampleRate / hop));
+  std::vector<QuietStretch> stretches;
+  int gapStart = 0;
+  const auto cutLoud = [&](int from, int to)
+  {
+    const int length = to - from;
+    if (length <= longest)
+      return;
+    const int parts = (length + longest - 1) / longest;
+    int earliest = from;
+    for (int i = 1; i < parts; ++i)
+    {
+      const int aim = from + static_cast<int>(static_cast<long long>(length) * i / parts);
+      const int a = std::max(earliest, aim - longest / 4);
+      const int b = std::min(to - kQuietFrames, aim + longest / 4);
+      int best = -1;
+      double bestEnergy = 0.0;
+      for (int f = a; f <= b; ++f)
+      {
+        double energy = 0.0;
+        for (int k = 0; k < kQuietFrames; ++k)
+          energy += level[static_cast<size_t>(f + k)];
+        if (best < 0 || energy < bestEnergy)
+        {
+          best = f;
+          bestEnergy = energy;
+        }
+      }
+      if (best < 0)
+        continue;
+      stretches.push_back({best * hop, (best + kQuietFrames) * hop, true});
+      earliest = best + kQuietFrames;
+    }
+  };
+  for (const auto &[a, b] : silent)
+  {
+    cutLoud(gapStart, a);
+    stretches.push_back({a * hop, b * hop, false});
+    gapStart = b;
+  }
+  cutLoud(gapStart, frames);
   return stretches;
 }
 
@@ -409,7 +589,8 @@ std::vector<double> fingerprint(const WarpedSourceSettings &s)
 {
   return {s.sampleRate,      s.hopSize,          s.padSeconds,
           s.handOverSeconds, s.fadeSeconds,      static_cast<double>(s.seed),
-          s.kindFadeSeconds, s.kindReachSeconds, static_cast<double>(s.consistencyRounds)};
+          s.kindFadeSeconds, s.kindReachSeconds, static_cast<double>(s.consistencyRounds),
+          s.breathSpliceMostRatio};
 }
 
 // The map's points whose segments reach into timeline samples [from, to).
@@ -517,7 +698,11 @@ std::vector<StretchedRun> renderWarpedSource(const float *source,
       cache.quietHop = -1.0;
     if (cache.source != hash || cache.settings != shape || cache.hasKinds != hasKinds ||
         (hasKinds && cache.kinds != *settings.kinds))
+    {
       cache.entries.clear();
+      cache.fills.clear();
+    }
+    cache.fills.turn(); // the last render's become the ones looked up
     cache.source = hash;
     cache.settings = shape;
     cache.hasKinds = hasKinds;
@@ -525,12 +710,12 @@ std::vector<StretchedRun> renderWarpedSource(const float *source,
     cache.reused = 0;
     cache.rendered = 0;
   }
-  std::vector<std::pair<double, double>> quiet;
+  std::vector<QuietStretch> quiet;
   if (settings.cache != nullptr && settings.cache->quietHop == hop)
     quiet = settings.cache->quiet;
   else
   {
-    quiet = quietStretches(source, sourceSamples, hop);
+    quiet = quietStretches(source, sourceSamples, hop, settings.sampleRate);
     if (settings.cache != nullptr)
     {
       settings.cache->quiet = quiet;
@@ -543,6 +728,8 @@ std::vector<StretchedRun> renderWarpedSource(const float *source,
   struct Cut
   {
     int from = 0, to = 0; // timeline samples of the silence
+    bool loud = false;    // not silent: the blocks meet within it (QuietStretch)
+    int fadeFrom = 0, fadeTo = 0; // where the next block takes over
   };
   struct Plan
   {
@@ -550,6 +737,7 @@ std::vector<StretchedRun> renderWarpedSource(const float *source,
     std::vector<Cut> cuts;
     std::vector<RunCache::Entry> keys;
     std::vector<std::vector<float>> blocks;
+    std::vector<KindSpan> spans; // the breath and the fry of the whole run
   };
   std::vector<Plan> plans(cores.size());
   std::vector<std::pair<size_t, size_t>> missing; // (run, block)
@@ -567,6 +755,13 @@ std::vector<StretchedRun> renderWarpedSource(const float *source,
       last = std::min(last, (core.endSample + cores[c + 1].startSample) / 2);
     plan.first = first;
     plan.last = last;
+    const int lead = static_cast<int>(settings.sampleRate * kVoiceWindowSeconds);
+    if (settings.kinds != nullptr && !settings.kinds->empty())
+    {
+      plan.spans = kindSpans(map, hop, *settings.kinds, segments, core.startSample, core.endSample);
+      extendBreathPastTheAnchors(plan.spans, map, hop, *settings.kinds, core.startSample,
+                                 core.endSample, first, last, lead);
+    }
     // The run in blocks that meet in the recording's silences (quietStretches):
     // each block is stretched on its own, so an edit changes only the block
     // it is in - signalsmith carries its state on to the next silence, and
@@ -577,13 +772,13 @@ std::vector<StretchedRun> renderWarpedSource(const float *source,
     {
       const int shortest = static_cast<int>(kShortestBlockSeconds * settings.sampleRate);
       int blockStart = first;
-      for (const auto &[a, b] : quiet)
+      for (const auto &stretch : quiet)
       {
-        const int from = static_cast<int>(std::llround(map.destinationAt(a / hop) * hop));
-        const int to = static_cast<int>(std::llround(map.destinationAt(b / hop) * hop));
+        const int from = static_cast<int>(std::llround(map.destinationAt(stretch.from / hop) * hop));
+        const int to = static_cast<int>(std::llround(map.destinationAt(stretch.to / hop) * hop));
         if (to <= from || from - blockStart < shortest || last - to < shortest)
           continue;
-        cuts.push_back({from, to});
+        cuts.push_back({from, to, stretch.loud, from, to});
         blockStart = to;
       }
     }
@@ -599,7 +794,18 @@ std::vector<StretchedRun> renderWarpedSource(const float *source,
       key.last = k == cuts.size() ? last : cuts[k].to;
       key.coreStart = std::max(core.startSample, key.first);
       key.coreEnd = std::min(core.endSample, key.last);
-      key.anchors = anchorsAround(points, hop, key.first - around, key.last + around);
+      // A breath a block has a share of is made whole (layKindsOver): the
+      // block is made from the map as far as the breath goes.
+      int reachFrom = key.first, reachTo = key.last;
+      const int kindFade = static_cast<int>(settings.kindFadeSeconds * settings.sampleRate);
+      for (const auto &span : plan.spans)
+        if (span.kind == SourceKind::Noise && span.end + kindFade > key.first &&
+            span.start - lead - kindFade < key.last)
+        {
+          reachFrom = std::min(reachFrom, span.start - lead - kindFade);
+          reachTo = std::max(reachTo, span.end + kindFade);
+        }
+      key.anchors = anchorsAround(points, hop, reachFrom - around, reachTo + around);
       key.mapEmpty = map.anchors().empty();
       key.length = map.length();
       const RunCache::Entry *found = nullptr;
@@ -667,15 +873,9 @@ std::vector<StretchedRun> renderWarpedSource(const float *source,
                                   settings.consistencyRounds, [&tell, i](double rounds) {
                                     tell(i, kBefore + (1.0 - kBefore - kAfter) * rounds);
                                   });
-      if (settings.kinds != nullptr && !settings.kinds->empty() && coreTo > coreFrom)
-      {
-        auto spans = kindSpans(map, hop, *settings.kinds, segments, coreFrom, coreTo);
-        extendBreathPastTheAnchors(spans, map, hop, *settings.kinds, coreFrom, coreTo, blockFirst,
-                                   blockLast,
-                                   static_cast<int>(settings.sampleRate * kVoiceWindowSeconds));
-        layKindsOver(source, sourceSamples, inputAt, spans, blockFirst, blockLast, block,
-                     settings);
-      }
+      if (!plans[c].spans.empty() && coreTo > coreFrom)
+        layKindsOver(source, sourceSamples, inputAt, plans[c].spans, blockFirst, blockLast, block,
+                     settings, plans[c].first, plans[c].last, coreFrom, coreTo);
       tell(i, 1.0);
     };
     if (missing.empty())
@@ -706,9 +906,24 @@ std::vector<StretchedRun> renderWarpedSource(const float *source,
     const auto &core = cores[c];
     auto &plan = plans[c];
     const int first = plan.first, last = plan.last;
-    const auto &cuts = plan.cuts;
+    auto &cuts = plan.cuts;
     auto &keys = plan.keys;
     auto &blocks = plan.blocks;
+    // Where the recording is not silent, two blocks are two renderings of
+    // the same sound from different starts, a little apart in phase: a fade
+    // across the whole stretch would hear both at once. The next block takes
+    // over within fadeSeconds where the two differ least.
+    for (size_t k = 0; k < cuts.size(); ++k)
+    {
+      auto &cut = cuts[k];
+      if (!cut.loud)
+        continue;
+      const int length = std::min(cut.to - cut.from,
+                                  std::max(2, static_cast<int>(settings.fadeSeconds * settings.sampleRate)));
+      cut.fadeFrom = leastDifferenceWindow(blocks[k].data(), keys[k].first, blocks[k + 1].data(),
+                                           keys[k + 1].first, cut.from, cut.to, length, false);
+      cut.fadeTo = cut.fadeFrom + length;
+    }
     if (settings.cache != nullptr)
       for (size_t k = 0; k < keys.size(); ++k)
       {
@@ -726,11 +941,14 @@ std::vector<StretchedRun> renderWarpedSource(const float *source,
         {
           // Through the silence before it, this block comes in as the last
           // one goes.
+          const auto into = [n](const Cut &cut) {
+            return std::clamp((n - cut.fadeFrom + 0.5) / (cut.fadeTo - cut.fadeFrom), 0.0, 1.0);
+          };
           double weight = 1.0;
           if (k > 0 && n < cuts[k - 1].to)
-            weight = (n - cuts[k - 1].from + 0.5) / (cuts[k - 1].to - cuts[k - 1].from);
+            weight = into(cuts[k - 1]);
           if (k < cuts.size() && n >= cuts[k].from)
-            weight = 1.0 - (n - cuts[k].from + 0.5) / (cuts[k].to - cuts[k].from);
+            weight = 1.0 - into(cuts[k]);
           rendered[static_cast<size_t>(n - first)] +=
               static_cast<float>(weight * block[static_cast<size_t>(n - blockFirst)]);
         }
@@ -755,12 +973,32 @@ std::vector<StretchedRun> renderWarpedSource(const float *source,
     // are alike (levelGain).
     for (size_t k = 0; k < cuts.size(); ++k)
     {
-      const int from = cuts[k].from, length = cuts[k].to - cuts[k].from;
+      const int from = cuts[k].fadeFrom, length = cuts[k].fadeTo - cuts[k].fadeFrom;
       const double like = likeness(blocks[k].data(), keys[k].first, blocks[k + 1].data(),
                                    keys[k + 1].first, from, length);
-      for (int n = from; n < cuts[k].to; ++n)
+      for (int n = from; n < cuts[k].fadeTo; ++n)
         rendered[static_cast<size_t>(n - first)] = static_cast<float>(
             levelGain((n - from + 0.5) / length, like) * rendered[static_cast<size_t>(n - first)]);
+    }
+
+    // What does not stretch: plosives, the gaps a stretched breath leaves,
+    // onsets (StretchFill.h). On the run whole, after its blocks: a block
+    // from the cache is the block as rendered, and this is found again.
+    {
+      std::vector<fill::Span> noise;
+      for (const auto &span : plan.spans)
+        if (span.kind == SourceKind::Noise)
+          noise.push_back({span.start, span.end, span.sourceFrame});
+      fill::Settings refine;
+      refine.sampleRate = settings.sampleRate;
+      refine.seed = static_cast<std::uint32_t>(settings.seed);
+      refine.mostRatio = settings.breathSpliceMostRatio;
+      const std::function<double(double)> sourceAt = inputAt;
+      const std::function<double(double)> timelineAt = [&](double sourceSample)
+      { return map.destinationAt(sourceSample / hop) * hop; };
+      fill::refineRun(source, sourceSamples, sourceAt, timelineAt, noise, rendered.data(), first, last,
+                      core.startSample, core.endSample, refine, nullptr,
+                      settings.cache != nullptr ? &settings.cache->fills : nullptr);
     }
 
     // Where the run takes over from the copy, and hands back to it.

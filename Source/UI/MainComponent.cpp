@@ -1373,6 +1373,7 @@ MainComponent::MainComponent(bool enableAudioDevice)
   };
   pianoRoll.onPitchEditFinished = [this]()
   {
+    editclock::letGo("pitch drag"); // only a drag that moved (EditClock.h)
     resynthesizeIncremental();
     // Melodyne-style: trigger real-time processor update in plugin mode
     notifyProjectDataChanged();

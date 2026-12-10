@@ -1,0 +1,201 @@
+#pragma once
+
+#include <cstdint>
+#include <functional>
+#include <string>
+#include <vector>
+
+/**
+ * What a stretched run is given after signalsmith, the fry and the breath
+ * (WarpedSource.h) have rendered it: three ways of not stretching what does
+ * not stretch, chosen by ear on 少女レイ at 1.20x and 1.30x (the user,
+ * 2026-12-09, the whole song listened to with headphones).
+ *
+ * 1. A plosive's aspiration (the "k" of "ki"): where the recording has a
+ *    burst after a closure - its highs (the first difference, 1 ms) rise 20
+ *    dB or more over 2 ms, and the 25 ms before are 20 dB or more under the
+ *    burst - and from 10 ms after the burst less than 90% of its power lies
+ *    above 4 kHz. Its start plays the recording at rate 1, from the span's
+ *    start to 15 ms before its end; the time the stretch adds is filled from
+ *    there to the span's end with noise shaped like the recording: two
+ *    noises, one coloured like the 18 ms before that point, one like the
+ *    last 10 ms, crossfaded in power across the fill. Each is one long
+ *    random block filtered to its colour at once. Spliced, the "k" played
+ *    22.9 ms of itself again (heard as a repeat); smeared by signalsmith it
+ *    pulsed; rebuilt frame by frame (Griffin-Lim) it repeated itself about
+ *    every 6 ms. This was heard as the same as RX Spectral Repair's Replace.
+ * 2. An affricate ("ts": 90% or more above 4 kHz) is made again as point 3,
+ *    but over 1 kHz with noise that follows its band down (colours over 5
+ *    ms along the recording across the gap): two fixed colours broke that
+ *    band (0:35.066), and the splice it was once left to played 20 - 31 ms
+ *    of it again (1:00.549). Under 1 kHz as point 3 (2026-12-09: the two
+ *    halves run on into the gap played the vowel after a "chia" there).
+ * 3. Any other noise (a breath, an "s"): one join, where the 20 ms on its
+ *    two sides are most alike (in spectrum, 560 Hz to 18.7 kHz) within the
+ *    middle half of the span; both halves play at rate 1 and the time the
+ *    stretch adds goes between them. The gap and 10 ms on each side of it
+ *    (at most an eighth of the span) are made again. Over 1 kHz (a raised
+ *    cosine from 700 to 1300 Hz): noise coloured like the 20 ms before and
+ *    after. From 80 Hz to 1 kHz: noise whose colour follows the recording
+ *    from 10 ms before the join to 10 ms after across the gap (frames of 21
+ *    ms), at the level of the span's own 20 ms either side, its colour taken
+ *    from the span alone. Under 80 Hz (a 12 Hz airflow, coloured into noise,
+ *    came out as a dirty low rumble): the recording itself read along that
+ *    path. Under 1 kHz the two halves, run on into the gap and crossfaded,
+ *    played there what each plays in its own place, heard as the breath
+ *    twice ("X+X", 0:57.255 at 1.50x, 2026-12-09). Spliced 3 times, an inhale
+ *    played 36.8 ms of itself three times over, heard as a pulse
+ *    (0:49.616). The sound after a breath can start up to 54 ms off its
+ *    place; heard and accepted. Where a voice starts right after the span
+ *    (an "s" into "ei": its lows, under about 2 kHz, rise 18 dB or more over
+ *    the span's last 20 ms within 30 ms of its end) and the run between the
+ *    span and that onset carries 3 dB or more over the recording's, the
+ *    second half plays on at rate 1 through the onset, handed back to the
+ *    run 10 to 60 ms after it as an onset is (point 4); the time that adds
+ *    goes into the gap, and the voice comes 3 - 20 ms late. Left to the
+ *    run, signalsmith rang it back over the span's end, where point 4 does
+ *    not go ("sei" 3:38.012 of 少女レイ at 1.50x: 18 ms before the vowel 7 -
+ *    11 dB over the recording under 1 kHz, heard as a flam; 2026-12-09).
+ * 4. A voice starting after a closure (an onset: its highs rise 15 dB or more
+ *    over 2 ms and the 12 ms before are 18 dB or more under it, and the 15
+ *    ms of the run before it carry 3 dB or more over the recording's):
+ *    signalsmith smears it half a window back into the quiet before it,
+ *    heard as a ring before the note. The recording plays at rate 1 there
+ *    instead, handed back to the run 10 to 60 ms after the onset where both
+ *    play the same moment of the recording and differ least (the onset then
+ *    comes a few ms late); after a plosive it runs into the plosive's own
+ *    recording. Before the onset it covers the run back from the earlier of
+ *    the run's onset and its own, as long as the run there is 3 dB or more
+ *    over what an ideal stretch holds there (the recording at its place on
+ *    the map; a clean stretch of under 3 ms does not end it), and 2 ms
+ *    more: at most 45 ms before its onset, never back into a noise span.
+ *    Where the run is clean - a vowel's or a breath's end - it stays. Taking
+ *    only the recording's quiet (as deep as 18 dB) instead left the run's
+ *    own onset before the copy's, heard twice ("de", 4:11.907), and its ring
+ *    (3:40.951); going back as far as the closure went cut a breath's end
+ *    (2:42.120). Onsets in or within 60 ms of another noise span are left
+ *    to it. After a plosive the walk back starts where the plosive's fill
+ *    has faded into the recording (its start plus 5 ms), and nothing is
+ *    copied if nothing before is rung: past that point the run already is
+ *    the recording, and the quiet of its own closure there, 3 ms or more,
+ *    stopped the copy short of the ring before the span (2:48.624).
+ *
+ * What a span is given depends on the recording and on where the span lies
+ * on both sides of the map alone: kept in the run cache (Memo) and taken
+ * again on the next render while it lies there, so a drag makes again only
+ * the spans it moves.
+ *
+ * Each of the four is used where its span (or, for an onset, the map where
+ * it is) is stretched longer, by at most mostRatio, as the map itself has
+ * it (from the ends rounded down to samples a span at 1.50x measured 1.4998
+ * - 1.5003, and 61 of 210 were left as rendered); shortened, or further,
+ * the run is as rendered (not listened to).
+ */
+namespace warp
+{
+namespace fill
+{
+enum class NoiseType : std::uint8_t
+{
+  Plosive,
+  Affricate,
+  Other,
+};
+
+/** A noise span of the run: timeline samples [start, end). */
+struct Span
+{
+  int start = 0, end = 0;
+  int sourceFrame = 0; // where it starts in the recording, for its seed
+};
+
+struct Settings
+{
+  double sampleRate = 44100.0;
+  std::uint32_t seed = 0;
+  double mostRatio = 1.5;
+};
+
+/** What refineRun did, for tests and the offline tool. */
+struct Report
+{
+  struct Filled
+  {
+    int start = 0, end = 0;
+    NoiseType type = NoiseType::Other;
+    bool filled = false; // false: left as rendered
+  };
+  struct Onset
+  {
+    int at = 0;        // the run's onset (timeline sample)
+    int copyAt = 0;    // the recording's onset as the copy plays it
+    int from = 0;      // where the copy starts covering the run (before its fade)
+    int handBack = -1; // where it hands back (-1: into a plosive)
+    int shift = 0;     // the copy plays the recording's sample t - shift at t
+    double excessDb = 0.0, differenceDb = 0.0;
+  };
+  std::vector<Filled> spans;
+  std::vector<Onset> onsets;
+};
+
+/**
+ * What refineRun made of each noise span, kept from one render to the next
+ * (WarpedSource.h's RunCache): taken again while the span lies where it did
+ * on both sides of the map. Made from the recording alone, so it is the
+ * same.
+ */
+struct Memo
+{
+  struct Item
+  {
+    long long t0 = 0, t1 = 0, s0 = 0, s1 = 0; // the span on the timeline, in the recording
+    int frame = 0;
+    NoiseType type = NoiseType::Other;
+    bool filled = false;
+    bool equalPowerOut = false; // its end fades into the run in power (noise) or in level
+    long long gapFrom = 0, gapTo = 0;
+    long long te = 0; // where the fill ends: t1, or a hand-back past an onset after the span
+    long long handBack = -1, handBackAt = 0; // that hand-back, and the recording's sample there
+    std::vector<float> target; // what takes the run's place, [t0 - 5 ms, te + 5 ms)
+  };
+  std::vector<Item> last, now;
+  int reused = 0; // spans taken from `last` since the turn
+  /** The spans of this render become the ones kept. */
+  void turn()
+  {
+    last.swap(now);
+    now.clear();
+    reused = 0;
+  }
+  void clear()
+  {
+    last.clear();
+    now.clear();
+  }
+};
+
+/**
+ * The type of a noise span of the recording, source samples [from, to)
+ * (as point 1 above).
+ */
+NoiseType classify(const float *source, int sourceSamples, int from, int to, double sampleRate);
+
+/**
+ * Applies points 1 to 4 to `rendered`, timeline samples [first, last) of a
+ * run whose stretched part is [coreFrom, coreTo). `inputAt(timeline sample)`
+ * is the recording's sample the map plays there, `timelineAt(recording
+ * sample)` its inverse. `noise` are the run's breath and sibilance spans.
+ */
+void refineRun(const float *source, int sourceSamples,
+               const std::function<double(double)> &inputAt,
+               const std::function<double(double)> &timelineAt, const std::vector<Span> &noise,
+               float *rendered, int first, int last, int coreFrom, int coreTo,
+               const Settings &settings, Report *report = nullptr, Memo *memo = nullptr);
+
+/** Off for listening to the run as rendered (PITCHNET_STRETCH_FILL=0 in WarpRender). */
+void setEnabled(bool enabled);
+bool enabled();
+/** Told what refineRun did, one line per span and onset (WarpRender's log). */
+void setLog(std::function<void(const std::string &)> log);
+} // namespace fill
+} // namespace warp

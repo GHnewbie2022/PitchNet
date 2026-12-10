@@ -322,11 +322,45 @@ void olderStretchedProjectsKeepTheirReference()
   CHECK(static_cast<int>(json.getProperty("formatVersion", 0)) == ProjectSerializer::FORMAT_VERSION);
   CHECK(!static_cast<bool>(json.getProperty("warp", juce::var())
                                .getProperty("referenceFromRecording", true)));
-  CHECK(static_cast<int>(json.getProperty("warp", juce::var()).getProperty("stretch", 0)) == 2);
+  CHECK(static_cast<int>(json.getProperty("warp", juce::var()).getProperty("stretch", 0)) ==
+        ProjectSerializer::STRETCH_RULES);
   Project reopened;
   CHECK(ProjectSerializer::fromJson(reopened, json));
   CHECK(!reopened.getAudioData().warpReferenceFromRecording);
   CHECK(!reopened.getAudioData().warpLayoutPending);
+
+  // Stretched by the rules before these (the breath spliced across its
+  // start, 2026-12-08): laid out again as it is opened. Unstretched, nothing
+  // to lay out.
+  json.getProperty("warp", juce::var()).getDynamicObject()->setProperty(
+      "stretch", ProjectSerializer::STRETCH_RULES - 1);
+  Project olderRules;
+  CHECK(ProjectSerializer::fromJson(olderRules, json));
+  CHECK(olderRules.getAudioData().warpLayoutPending);
+  {
+    Project flat;
+    auto flatJson = ProjectSerializer::toJson(flat);
+    flatJson.getProperty("warp", juce::var()).getDynamicObject()->setProperty(
+        "stretch", ProjectSerializer::STRETCH_RULES - 1);
+    Project flatReopened;
+    CHECK(ProjectSerializer::fromJson(flatReopened, flatJson));
+    CHECK(!flatReopened.getAudioData().warpLayoutPending);
+
+    // Rendered by older rules (SYNTH_RULES, 2026-12-08 "也加版本號"): laid
+    // out again as it is opened, stretched or not.
+    CHECK(static_cast<int>(flatJson.getProperty("synth", 0)) ==
+          ProjectSerializer::SYNTH_RULES);
+    flatJson.getDynamicObject()->setProperty("synth", ProjectSerializer::SYNTH_RULES - 1);
+    Project flatRenderedBefore;
+    CHECK(ProjectSerializer::fromJson(flatRenderedBefore, flatJson));
+    CHECK(flatRenderedBefore.getAudioData().warpLayoutPending);
+    flatJson.getDynamicObject()->removeProperty("synth");
+    Project flatUnstamped;
+    CHECK(ProjectSerializer::fromJson(flatUnstamped, flatJson));
+    CHECK(flatUnstamped.getAudioData().warpLayoutPending);
+  }
+  json.getProperty("warp", juce::var()).getDynamicObject()->setProperty(
+      "stretch", ProjectSerializer::STRETCH_RULES);
 
   // A format 8 file was stretched with one setting for everything: stretched,
   // it is laid out again as it is opened (the stretch by kind, WarpedSource.h).
@@ -642,6 +676,84 @@ void theReferenceIsConvertedAgainOnlyWhereTheStretchChanged()
   CHECK(!audio.warpedOriginalConverted);
 }
 
+// The same in the plug-in: its reference is the host's channel stretched and
+// converted, and after an edit it is converted again only where that stretch
+// changed (RunCaches::Conversion; the user, 2026-12-08, "我希望跟獨立版一樣").
+void thePluginConvertsItsReferenceAgainOnlyWhereTheStretchChanged()
+{
+  const auto standalone = makeRecording(12.0);
+  auto channel0 = std::make_shared<juce::AudioBuffer<float>>(1, standalone.sourceAudio.getNumSamples());
+  channel0->copyFrom(0, 0, standalone.sourceAudio, 0, 0, standalone.sourceAudio.getNumSamples());
+  AudioData edit; // the plug-in's project: no sourceAudio of its own
+  edit.originalWaveform = AudioResampler::resample(*channel0, kSourceRate, SAMPLE_RATE);
+  edit.sampleRate = SAMPLE_RATE;
+  edit.analysisSource = channel0;
+  edit.analysisSourceRate = kSourceRate;
+  const int frames = edit.originalWaveform.getNumSamples() / HOP_SIZE;
+  warp::WarpMap map(static_cast<double>(frames));
+  map.addAnchorAtDestination(100.0);
+  const int nearAnchor = map.addAnchorAtDestination(150.0);
+  map.addAnchorAtDestination(200.0);
+  map.addAnchorAtDestination(700.0);
+  const int farAnchor = map.addAnchorAtDestination(760.0);
+  map.addAnchorAtDestination(820.0);
+  map.moveAnchor(nearAnchor, 160.0);
+  map.moveAnchor(farAnchor, 770.0);
+  edit.warpMap = map;
+  warp::rebuildReference(edit);
+  CHECK(edit.warpRunCaches->conversion.partial == 0); // the first time: whole
+  juce::AudioBuffer<float> before;
+  before.makeCopyOf(edit.warpedOriginal);
+
+  map.moveAnchor(farAnchor, 775.0);
+  edit.warpMap = map;
+  warp::rebuildReference(edit);
+  CHECK(edit.warpRunCaches->conversion.partial == 1);
+
+  // Within float rounding of converting the whole stretch again.
+  AudioData recording; // as PluginProcessor::buildPlaybackPieces keeps it
+  recording.sourceAudio.makeCopyOf(*channel0);
+  recording.sourceSampleRate = kSourceRate;
+  recording.warpMap = map;
+  sourceaudio::rebuildWarped(recording, warp::sourceKinds(edit));
+  const auto whole = AudioResampler::resample(recording.warpedSourceAudio, kSourceRate, SAMPLE_RATE);
+  CHECK(whole.getNumSamples() == edit.warpedOriginal.getNumSamples());
+  double worst = 0.0;
+  int touched = 0;
+  for (int i = 0; i < whole.getNumSamples(); ++i)
+  {
+    worst = std::max(worst, static_cast<double>(std::abs(edit.warpedOriginal.getSample(0, i) -
+                                                         whole.getSample(0, i))));
+    touched += edit.warpedOriginal.getSample(0, i) != before.getSample(0, i) ? 1 : 0;
+  }
+  std::printf("plug-in converted again where changed: %d of %d samples, %.1f dB off converting all\n",
+              touched, whole.getNumSamples(), 20.0 * std::log10(worst + 1.0e-30));
+  CHECK(worst < 1.0e-5);
+  CHECK(touched > 0 && touched < whole.getNumSamples() / 3);
+  for (int i = 90 * HOP_SIZE; i < 210 * HOP_SIZE; ++i)
+    CHECK(edit.warpedOriginal.getSample(0, i) == before.getSample(0, i));
+
+  // The host's audio edited (spec Q11): its stretch changes there, and only
+  // there is it converted again.
+  auto changed = std::make_shared<juce::AudioBuffer<float>>();
+  changed->makeCopyOf(*channel0);
+  for (int i = static_cast<int>(5.0 * kSourceRate); i < static_cast<int>(5.1 * kSourceRate); ++i)
+    changed->setSample(0, i, 0.0f);
+  edit.analysisSource = changed;
+  warp::rebuildReference(edit);
+  CHECK(edit.warpRunCaches->conversion.partial == 2);
+  recording.sourceAudio.makeCopyOf(*changed);
+  sourceaudio::rebuildWarped(recording, warp::sourceKinds(edit));
+  const auto wholeAgain = AudioResampler::resample(recording.warpedSourceAudio, kSourceRate, SAMPLE_RATE);
+  double worstAgain = 0.0;
+  for (int i = 0; i < wholeAgain.getNumSamples(); ++i)
+    worstAgain = std::max(worstAgain, static_cast<double>(std::abs(
+                                          edit.warpedOriginal.getSample(0, i) - wholeAgain.getSample(0, i))));
+  std::printf("plug-in after the host's audio changed: %.1f dB off converting all\n",
+              20.0 * std::log10(worstAgain + 1.0e-30));
+  CHECK(worstAgain < 1.0e-5);
+}
+
 // A project stretched at two places, laid out once and rendered (a mark
 // laid on each edited note and 30 frames around it), as
 // aWarpEditLaysOutOnlyWhatItChanged starts.
@@ -901,6 +1013,60 @@ void unchangedRangesAreNotConvertedAgain()
   CHECK(same(at96, fromNothing(other)));
 }
 
+// An unstretched project whose edits were rendered by older rules
+// (ProjectSerializer::SYNTH_RULES, 2026-12-08 "也加版本號"): opened, its
+// composite is laid out again from the recording and every edited note is
+// rendered anew; an unedited note stays as it is.
+void aProjectRenderedByOlderRulesIsRenderedAgain()
+{
+  Project project;
+  project.getAudioData() = makeRecording(4.0);
+  auto &audio = project.getAudioData();
+  const int frames = audio.originalWaveform.getNumSamples() / HOP_SIZE;
+  audio.f0.assign(static_cast<size_t>(frames), 0.0f);
+  audio.warpMap = warp::WarpMap(static_cast<double>(frames));
+  const auto note = [&](int from, int to, bool edited) {
+    Note n(from, to, 69.0f);
+    n.setSrcStartFrame(from);
+    n.setSrcEndFrame(to);
+    if (edited)
+      n.setPitchOffset(2.0f);
+    project.addNote(n);
+  };
+  note(60, 75, true);
+  note(200, 220, false);
+  warp::syncNotes(project);
+
+  auto json = ProjectSerializer::toJson(project);
+  json.getDynamicObject()->setProperty("synth", ProjectSerializer::SYNTH_RULES - 1);
+  Project reopened;
+  CHECK(ProjectSerializer::fromJson(reopened, json));
+  auto &again = reopened.getAudioData();
+  CHECK(again.warpMap.isIdentity());
+  CHECK(again.warpLayoutPending);
+  // The audio as the file gave it back: the recording, the edit rendered
+  // over it by the old rules.
+  again.originalWaveform.makeCopyOf(audio.originalWaveform);
+  again.f0 = audio.f0;
+  again.waveform.makeCopyOf(audio.originalWaveform);
+  for (int i = 60 * HOP_SIZE; i < 75 * HOP_SIZE; ++i)
+    again.waveform.setSample(0, i, again.waveform.getSample(0, i) + 0.25f);
+  CHECK(reopened.getNotes().size() == 2);
+  for (auto &n : reopened.getNotes())
+  {
+    n.setRenderedEdit(n.getPitchOffset() != 0.0f);
+    n.clearDirty();
+  }
+
+  warp::layOut(reopened);
+  CHECK(!again.warpLayoutPending);
+  for (const auto &n : reopened.getNotes())
+    CHECK(n.isDirty() == (n.getPitchOffset() != 0.0f));
+  // The old render is gone: what is not rendered anew is the recording.
+  for (int i = 0; i < again.waveform.getNumSamples(); ++i)
+    CHECK(again.waveform.getSample(0, i) == audio.originalWaveform.getSample(0, i));
+}
+
 int main()
 {
   uneditedAudioIsTheRecordingItself();
@@ -913,9 +1079,11 @@ int main()
   thePluginsReferenceIsTheHostsStretch();
   aWarpEditLaysOutOnlyWhatItChanged();
   theReferenceIsConvertedAgainOnlyWhereTheStretchChanged();
+  thePluginConvertsItsReferenceAgainOnlyWhereTheStretchChanged();
   aLayoutRunsWhileTheEditorGoesOn();
   aLayoutTellsHowFarItHasCome();
   unchangedRangesAreNotConvertedAgain();
+  aProjectRenderedByOlderRulesIsRenderedAgain();
   std::printf("SourceAudioTests passed\n");
   return 0;
 }

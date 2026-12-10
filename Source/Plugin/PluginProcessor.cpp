@@ -3874,21 +3874,21 @@ void PitchNetAudioProcessor::finishRecordingChange(const juce::String &regionKey
   if (regionKey != activeRegionKey || !canvasShowsActiveAraRegion ||
       mainComponent == nullptr || mainComponent->getProject() == nullptr)
     return;
-  // A region stretched before the stretch went by kind (WarpedSource.h,
-  // format 9) is restored with its warp to be laid out again
-  // (ProjectSerializer); the render does that first. Until the region is
-  // shown it plays as it was saved.
-  const bool stretchedTheOldWay =
+  // A region stretched or rendered by older rules (ProjectSerializer,
+  // STRETCH_RULES and SYNTH_RULES) is restored with its warp to be laid out
+  // again; the render does that first. Until the region is shown it plays as
+  // it was saved.
+  const bool byOlderRules =
       mainComponent->getProject()->getAudioData().warpLayoutPending;
   const auto found = recordingChanges.find(regionKey);
   if (found == recordingChanges.end()) {
-    if (stretchedTheOldWay)
+    if (byOlderRules)
       requestPluginProjectRender(*mainComponent->getProject(), nullptr);
     return;
   }
   const auto update = found->second;
   recordingChanges.erase(found);
-  if (update.notesToRender > 0 || stretchedTheOldWay)
+  if (update.notesToRender > 0 || byOlderRules)
     requestPluginProjectRender(*mainComponent->getProject(), nullptr);
   StyledMessageBox::show(
       mainComponent->getComponent(), TR("dialog.recording_changed"),

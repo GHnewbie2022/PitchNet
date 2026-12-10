@@ -108,6 +108,7 @@ private:
   bool boundaryDragging = false;
   bool hoveredBoundary = false;
   bool moved = false;
+  double lastPlaced = 0.0; // where the dragged anchor was last put (EditClock)
 
   int hoveredAnchor = -1;
   float lastWorldX = -1.0f;

@@ -1,6 +1,8 @@
 #pragma once
 
 #include "../WarpMap.h"
+#include "StretchFill.h"
+#include "../../JuceHeader.h"
 
 #include <cstdint>
 #include <functional>
@@ -17,8 +19,10 @@
  *   not stretched  the recording itself, moved to where the map puts it
  *   stretched      by what the recording holds there (SourceKinds.h):
  *                    voice   signalsmith-stretch, window 35 ms, hop 9 ms
- *                    noise   breath and unvoiced sibilance: the noise made
- *                            again (NoiseStretch.h)
+ *                    noise   breath and unvoiced sibilance: the recording's
+ *                            own waveform spliced (BreathSplice.h); stretched
+ *                            further than breathSpliceMostRatio, the noise
+ *                            made again (NoiseStretch.h)
  *                    fry     its own waveform, overlapped (OverlapStretch.h)
  *
  * One stretch for everything - signalsmith's default, a 120 ms window - was
@@ -34,6 +38,11 @@
  * and the fry are then laid over it, each across 20 ms. Noise meets noise
  * with no phase to match, and two unrelated noises add in power: every
  * crossfade is raised by how unlike its two sides are, up to 3 dB halfway.
+ * Where the recording is quiet before a breath (its highs 20 dB under the
+ * breath's), the breath's own waveform takes over up to a window and a
+ * fade before its label, playing that quiet at rate 1 to meet the map where
+ * the label starts: signalsmith smears what a breath starts with (the burst
+ * of a "k") half a window ahead of itself, heard in the quiet before it.
  * A breath that an anchor cuts in two starts its own noise a window before
  * the anchor (or ends it a window after), where signalsmith's rendering is
  * still the recording; next to the anchor it is not. Fry meets the voice
@@ -50,7 +59,9 @@
  * in, instead of everything up to the next silence its state happens to
  * settle in (the user, 2026-12-07, waited 6.34 s for one drag). Blocks meet
  * by a crossfade across the silence, raised by how unlike the two sides
- * are, as the crossfades above. A run hands over to the copied recording inside unstretched
+ * are, as the crossfades above. Where a run goes longer than 5 s without a
+ * silence it is cut at its quietest stretch as well (QuietStretch::loud),
+ * and the two blocks meet there in a 10 ms fade where they differ least. A run hands over to the copied recording inside unstretched
  * audio next to it, where the stretch plays at rate 1, with a 10 ms
  * crossfade. Both sides carry the same audio there, but the stretch keeps its
  * own phase: it starts aligned with the recording and can end up to half a
@@ -77,6 +88,22 @@ namespace warp
  * per stream rendered (a channel, a rate): renderWarpedSource keeps in it
  * the blocks of its last call only.
  */
+/**
+ * Where a run may be cut into blocks: source samples [from, to). A silence
+ * of the recording, or - where it goes longer than kLongestBlockSeconds
+ * without one - its quietest stretch of the same length (`loud`: two blocks
+ * meet there by a short crossfade where they differ least, not across it).
+ */
+struct QuietStretch
+{
+  double from = 0.0, to = 0.0;
+  bool loud = false;
+  bool operator==(const QuietStretch &o) const
+  {
+    return from == o.from && to == o.to && loud == o.loud;
+  }
+};
+
 struct RunCache
 {
   struct Entry
@@ -95,8 +122,11 @@ struct RunCache
   std::vector<Entry> entries;
   // The recording's quiet stretches (timeline samples) at `quietHop`, found
   // for the recording `source` hashes: kept, as they depend on nothing else.
-  std::vector<std::pair<double, double>> quiet;
+  std::vector<QuietStretch> quiet;
   double quietHop = -1.0;
+  // What the last render put over each stretched noise span (StretchFill.h),
+  // taken again where a span did not move.
+  fill::Memo fills;
   // The last call: blocks taken from here, and rendered.
   int reused = 0;
   int rendered = 0;
@@ -113,6 +143,24 @@ struct RunCaches
       cache = std::make_unique<RunCache>();
     return *cache;
   }
+
+  /**
+   * The plug-in's reference (WarpLayer.cpp): the host's channel stretched at
+   * its own rate (`from`), and that converted to the analysis rate (`to`).
+   * The next one is converted again only where its stretch differs from
+   * `from` (convertAgainWhereChanged), as the standalone converts its own
+   * (the user, 2026-12-08: "我希望跟獨立版一樣" - the plug-in converted the
+   * whole song after every drag, 145 - 149 ms of 274 - 338). Taken under
+   * `conversionLock`.
+   */
+  struct Conversion
+  {
+    juce::AudioBuffer<float> from, to;
+    int rate = 0;
+    int partial = 0; // conversions done again only where the stretch changed
+  };
+  std::mutex conversionLock;
+  Conversion conversion;
 
 private:
   std::mutex lock;
@@ -140,6 +188,13 @@ struct WarpedSourceSettings
   double kindFadeSeconds = 0.020;
   // How far past the end of fry its hand-over to the voice may go.
   double kindReachSeconds = 0.040;
+  // Breath and unvoiced sibilance keep the recording's waveform, spliced
+  // (BreathSplice.h), where their span is stretched by at most this either
+  // way (1.5: 0.67x to 1.5x); further, their noise is made again
+  // (NoiseStretch.h). Below 1: always made again. Splices at 0.80x, 0.977x,
+  // 1.10x and 1.20x were not heard (the user, 2026-12-08); 1.20x to 1.5x
+  // was not listened to.
+  double breathSpliceMostRatio = 1.5;
   // Rounds that bring the stretched voice's frames back to the stretch's own
   // magnitude (StretchConsistency.h); 0: signalsmith as it renders.
   int consistencyRounds = 32;

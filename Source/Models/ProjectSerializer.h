@@ -53,7 +53,78 @@ public:
     // makes. The format number stays 11: a file without them is one a build
     // of format 11 opens.
     static constexpr int FORMAT_VERSION = 11;
-    static constexpr int STRETCH_BY_KIND = 2;
+    // The stretch rules a file's composite was laid out with ("stretch" in
+    // its warp; none: 1). A stretched file from older rules is laid out again
+    // as it is opened, so a project always sounds as this build stretches
+    // (the user, 2026-12-08: "規則改版就重算" - a Cubase project reopened
+    // played the breath the old splice had broken). Raise it with every
+    // change to how a stretch sounds (WarpedSource, BreathSplice,
+    // NoiseStretch, OverlapStretch, StretchConsistency, their settings).
+    //   2: each kind of sound stretched its own way (WarpedSource.h).
+    //   3: breath and sibilance spliced from the recording, the splices
+    //      kept to the breath (BreathSplice.h); runs with no silence cut
+    //      at their quietest (2026-12-08).
+    //   4: a breath's own waveform takes over through the quiet before it,
+    //      so signalsmith does not smear its start ahead of it
+    //      (WarpedSource.cpp breathLeadIn, 2026-12-08).
+    //   5: a splice measures the breath by its highs and plays no piece of
+    //      it a third time (BreathSplice.h); a breath where two blocks meet
+    //      is made whole, once (WarpedSource.cpp layKindsOver, 2026-12-09).
+    //   6: a splice takes no start, burst or pop (BreathSplice.h, 2026-12-09).
+    //   7: plosives filled with shaped noise, other breath split at one join
+    //      with its gap made again, onsets not smeared (StretchFill.h,
+    //      2026-12-09).
+    //   8: before an onset the copy starts where the map is and takes up
+    //      how late it is across the closure, read slower (2026-12-09).
+    //   9: the same in steps at rate 1, a voice under the closure spliced
+    //      in step and what is left over shared out (StretchFill.cpp,
+    //      2026-12-09; read slower the vowel's end came out lower).
+    //  10: no step before it is done reads the onset early (a "d" heard
+    //      three times, a click before an onset; 2026-12-09).
+    //  11: steps only where the copy late would play again what the map
+    //      has ended (a closure); through a voice that goes on, none (a
+    //      thump at 0:54.174, 2026-12-09).
+    //  12: walking back from an onset, the map's own onset not yet in the
+    //      run is not taken for a clean run (1:01.21 at 1.40x, 2026-12-09).
+    //  13: no step lands where the copy late swells again, and more steps
+    //      are tried when one does not fit (the vowel's tail heard twice at
+    //      5:18.248 at 1.40x, 2026-12-09).
+    //  14: steps land past the vowel's end where they fit (the closure
+    //      before the "d" at 5:18.248 at 1.40x not clean, 2026-12-09).
+    //  15: a "ts" made again in its middle, the noise following its band
+    //      (the splice played a piece twice, "tsu" 1:00.549 at 1.40x).
+    //  16: the ring before an onset also sought over 2 kHz, and covered
+    //      from there where the copy steps through a closure past the
+    //      vowel's end (8 ms left before the "d" at 5:18.248 at 1.40x, the
+    //      first difference there the voice; 2026-12-09).
+    //  17: a breath's lows across its gap made again, following the
+    //      recording (played twice, "X+X" at 0:57.255 at 1.50x); the most
+    //      ratio measured from the map itself (2026-12-09).
+    //  18: a "ts" given those lows too (its gap played the vowel after it,
+    //      "chia" 3:38.649 at 1.50x); a breath or "s" straight into a voice
+    //      played on at rate 1 through its onset, not rung ahead ("sei"
+    //      3:38.012 at 1.50x; 2026-12-09).
+    //  19: a breath's lead-in found quiet by what it plays, not by where
+    //      the map is (the vowel before a "k" heard again, "back" 5:12.536
+    //      at 1.50x; 2026-12-10).
+    //  20: whether the copy late steps through a closure judged where the
+    //      map really is, the closure against the voice before the onset,
+    //      over 2 kHz too ("ho~do" 5:40.972, "tsu~ka" 5:43.011 at 1.50x);
+    //      the farther start played straight where nothing heard repeats
+    //      ("da" 5:57.474); steps not back over a click read ("ki" 3:10.948
+    //      at 1.30x; 2026-12-10).
+    static constexpr int STRETCH_RULES = 20;
+    // The rules a file's edited notes were rendered with ("synth"; none: 1).
+    // A file rendered by older rules is laid out again as it is opened, every
+    // edited note rendered anew, as for STRETCH_RULES (the user, 2026-12-08:
+    // "也加版本號" - the Cubase project holds the rendered audio, and a fix to
+    // how a note is rendered would never reach a project saved before it).
+    // Stretched or not: an unedited file is laid out once, which renders
+    // nothing. Raise it with every change to how an edited note sounds
+    // (IncrementalSynthesizer, the vocoder and its inputs, PSOLA, the formant
+    // shift, the blend onto the reference, their settings).
+    //   2: the first stamp (2026-12-08).
+    static constexpr int SYNTH_RULES = 2;
     static constexpr int FIRST_WARP_FORMAT_VERSION = 6;
 
     /** True when the last fromJson()/fromBinaryArchive() call refused a

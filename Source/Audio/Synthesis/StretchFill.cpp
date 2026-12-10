@@ -1,0 +1,1647 @@
+#include "StretchFill.h"
+
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <complex>
+#include <cstdio>
+#include <mutex>
+#include <random>
+
+namespace warp
+{
+namespace fill
+{
+namespace
+{
+constexpr double kPi = 3.14159265358979323846;
+using Complex = std::complex<double>;
+
+std::atomic<bool> gEnabled{true};
+std::mutex gLogLock;
+std::function<void(const std::string &)> gLog;
+
+int bitLengthOf(size_t v)
+{
+  int bits = 0;
+  for (; v > 0; v >>= 1)
+    ++bits;
+  return bits;
+}
+
+// In place, radix 2; the inverse divided by the size. Its own, so the noise
+// it shapes is the same whichever FFT the platform has.
+void fft(std::vector<Complex> &a, bool inverse)
+{
+  const size_t n = a.size();
+  for (size_t i = 1, j = 0; i < n; ++i)
+  {
+    size_t bit = n >> 1;
+    for (; (j & bit) != 0; bit >>= 1)
+      j ^= bit;
+    j ^= bit;
+    if (i < j)
+      std::swap(a[i], a[j]);
+  }
+  // The turns, e^(-2 pi i k / n), worked out once for each size.
+  thread_local std::vector<std::vector<Complex>> tables(40);
+  auto &roots = tables[static_cast<size_t>(bitLengthOf(n))];
+  if (roots.size() != n / 2)
+  {
+    roots.resize(n / 2);
+    for (size_t k = 0; k < n / 2; ++k)
+      roots[k] = Complex(std::cos(2.0 * kPi * static_cast<double>(k) / static_cast<double>(n)),
+                         -std::sin(2.0 * kPi * static_cast<double>(k) / static_cast<double>(n)));
+  }
+  for (size_t length = 2; length <= n; length <<= 1)
+  {
+    const size_t stride = n / length;
+    for (size_t i = 0; i < n; i += length)
+      for (size_t k = 0; k < length / 2; ++k)
+      {
+        const Complex turn = inverse ? std::conj(roots[k * stride]) : roots[k * stride];
+        const Complex u = a[i + k], v = a[i + k + length / 2] * turn;
+        a[i + k] = u + v;
+        a[i + k + length / 2] = u - v;
+      }
+  }
+  if (inverse)
+    for (auto &x : a)
+      x /= static_cast<double>(n);
+}
+
+int bitLength(long long v)
+{
+  int bits = 0;
+  for (; v > 0; v >>= 1)
+    ++bits;
+  return bits;
+}
+
+// Samples [first, last) of a signal, silent outside them.
+struct Signal
+{
+  const float *x = nullptr;
+  long long first = 0, last = 0;
+  double operator()(long long i) const
+  {
+    return i >= first && i < last ? static_cast<double>(x[i - first]) : 0.0;
+  }
+};
+
+// The highs: the summed squares of the first difference over [from, to).
+template <class S> double highs(const S &s, long long from, long long to)
+{
+  double energy = 0.0;
+  for (long long k = from; k < to; ++k)
+  {
+    const double d = s(k) - s(k - 1);
+    energy += d * d;
+  }
+  return energy;
+}
+
+double decibels(double power) { return 10.0 * std::log10(power + 1.0e-12); }
+
+double rms(const std::vector<double> &a, size_t from, size_t to)
+{
+  double e = 0.0;
+  for (size_t i = from; i < to; ++i)
+    e += a[i] * a[i];
+  return std::sqrt(e / static_cast<double>(std::max<size_t>(1, to - from))) + 1.0e-12;
+}
+
+double rmsOf(const Signal &s, long long from, long long to)
+{
+  double e = 0.0;
+  for (long long i = from; i < to; ++i)
+    e += s(i) * s(i);
+  return std::sqrt(e / static_cast<double>(std::max<long long>(1, to - from))) + 1.0e-12;
+}
+
+// The colour of [from, to): the mean power of `size`-sample Hann windows
+// 64 samples apart.
+std::vector<double> powerSpectrum(const Signal &s, long long from, long long to, int size)
+{
+  std::vector<double> sum(static_cast<size_t>(size), 0.0);
+  std::vector<Complex> frame(static_cast<size_t>(size));
+  int frames = 0;
+  for (long long p = from; p < std::max(from + 1, to - size + 1); p += 64)
+  {
+    for (int k = 0; k < size; ++k)
+      frame[static_cast<size_t>(k)] =
+          s(p + k) * (0.5 - 0.5 * std::cos(2.0 * kPi * (k + 0.5) / size));
+    fft(frame, false);
+    for (int k = 0; k < size; ++k)
+      sum[static_cast<size_t>(k)] += std::norm(frame[static_cast<size_t>(k)]);
+    ++frames;
+  }
+  for (auto &v : sum)
+    v /= std::max(1, frames);
+  return sum;
+}
+
+// Gaussian, from std::mt19937's raw output (the same on every platform).
+struct Gauss
+{
+  std::mt19937 random;
+  explicit Gauss(std::uint32_t seed) : random(seed) {}
+  double next()
+  {
+    const double u = (static_cast<double>(random()) + 0.5) / 4294967296.0;
+    const double v = static_cast<double>(random()) / 4294967296.0;
+    return std::sqrt(-2.0 * std::log(u)) * std::cos(2.0 * kPi * v);
+  }
+};
+
+// One long block of white noise filtered to the colour `power` (`size` bins)
+// at once, at `level` RMS: at least need + 3000 samples. Not frame by frame:
+// frames made again each on their own repeat with their hop (heard as a
+// period, 2026-12-09).
+std::vector<double> shapedNoise(const std::vector<double> &power, std::uint32_t seed, double level,
+                                int need)
+{
+  const int size = static_cast<int>(power.size());
+  const long long length = 1LL << std::max(13, bitLength(need + 3000));
+  std::vector<Complex> x(static_cast<size_t>(length));
+  Gauss gauss(seed);
+  for (auto &v : x)
+    v = gauss.next();
+  fft(x, false);
+  for (long long k = 0; k < length; ++k)
+  {
+    const long long from = k <= length / 2 ? k : length - k;
+    const long long bin = std::min<long long>(
+        size - 1, static_cast<long long>(std::nearbyint(static_cast<double>(from) * size / length)));
+    x[static_cast<size_t>(k)] *= std::sqrt(power[static_cast<size_t>(bin)]);
+  }
+  fft(x, true);
+  std::vector<double> out(static_cast<size_t>(length));
+  for (long long i = 0; i < length; ++i)
+    out[static_cast<size_t>(i)] = x[static_cast<size_t>(i)].real();
+  const double gain = level / rms(out, 1000, static_cast<size_t>(length - 1000));
+  for (auto &v : out)
+    v *= gain;
+  return out;
+}
+
+// Noise whose colour follows the recording: for the output from `from` to
+// `to`, the colour of the recording over `span` around `at(x)`, unit power
+// throughout. One long block of white noise, filtered frame by frame
+// (frames of `size`, a quarter apart, Hann in and out, each frame's colour
+// to mean 1): one block, so no frame repeats another (frames made each of
+// their own noise were heard as a period, 2026-12-09). Two fixed colours
+// crossed in power instead broke a bright band that slides down through a
+// "ts" into two, the one fading out and the next in (0:35.066 of 少女レイ).
+std::vector<double> followingNoise(const Signal &src, const std::function<double(long long)> &at, long long from,
+                                   long long to, int size, int span, std::uint32_t seed)
+{
+  const int hop = std::max(1, size / 4);
+  const long long count = to - from, n = count + 2LL * size;
+  Gauss gauss(seed);
+  std::vector<double> white(static_cast<size_t>(n));
+  for (auto &v : white)
+    v = gauss.next();
+  std::vector<double> out(static_cast<size_t>(n), 0.0), weight(static_cast<size_t>(n), 0.0);
+  std::vector<Complex> frame(static_cast<size_t>(size));
+  for (long long p = 0; p + size <= n; p += hop)
+  {
+    const long long centre = from - size + p + size / 2;
+    const long long s = static_cast<long long>(std::llround(at(centre)));
+    auto colour = powerSpectrum(src, s - span / 2 - size / 2, s + span / 2 + size / 2, size);
+    double mean = 1.0e-30;
+    for (const double c : colour)
+      mean += c / static_cast<double>(size);
+    for (int k = 0; k < size; ++k)
+    {
+      const double hann = 0.5 - 0.5 * std::cos(2.0 * kPi * (k + 0.5) / size);
+      frame[static_cast<size_t>(k)] = white[static_cast<size_t>(p + k)] * hann;
+    }
+    fft(frame, false);
+    for (int k = 0; k < size; ++k)
+      frame[static_cast<size_t>(k)] *= std::sqrt(colour[static_cast<size_t>(k)] / mean);
+    fft(frame, true);
+    for (int k = 0; k < size; ++k)
+    {
+      const double hann = 0.5 - 0.5 * std::cos(2.0 * kPi * (k + 0.5) / size);
+      out[static_cast<size_t>(p + k)] += frame[static_cast<size_t>(k)].real() * hann;
+      weight[static_cast<size_t>(p + k)] += hann * hann;
+    }
+  }
+  std::vector<double> result(static_cast<size_t>(count));
+  for (long long i = 0; i < count; ++i)
+  {
+    const size_t j = static_cast<size_t>(i + size);
+    result[static_cast<size_t>(i)] = weight[j] > 1.0e-9 ? out[j] / weight[j] : 0.0;
+  }
+  const double level = rms(result, 0, result.size());
+  for (auto &v : result)
+    v /= std::max(level, 1.0e-30);
+  return result;
+}
+
+// What lies under `to` of `seg`: zero phase, all of it to `from`, none from
+// `to`, a raised cosine between.
+std::vector<double> under(const std::vector<double> &seg, double sampleRate, double from, double to)
+{
+  const long long count = static_cast<long long>(seg.size());
+  const long long n = 1LL << bitLength(count + 2048);
+  const long long pad = (n - count) / 2;
+  std::vector<Complex> x(static_cast<size_t>(n), 0.0);
+  for (long long i = 0; i < count; ++i)
+    x[static_cast<size_t>(pad + i)] = seg[static_cast<size_t>(i)];
+  fft(x, false);
+  for (long long k = 0; k < n; ++k)
+  {
+    const double f = static_cast<double>(std::min(k, n - k)) * sampleRate / static_cast<double>(n);
+    const double keep =
+        f <= from ? 1.0 : f >= to ? 0.0 : 0.5 + 0.5 * std::cos(kPi * (f - from) / (to - from));
+    x[static_cast<size_t>(k)] *= keep;
+  }
+  fft(x, true);
+  std::vector<double> out(static_cast<size_t>(count));
+  for (long long i = 0; i < count; ++i)
+    out[static_cast<size_t>(i)] = x[static_cast<size_t>(pad + i)].real();
+  return out;
+}
+
+// What lies under 1 kHz of `seg`: all of it to 700 Hz, none from 1300 Hz.
+std::vector<double> lowBand(const std::vector<double> &seg, double sampleRate)
+{
+  return under(seg, sampleRate, 700.0, 1300.0);
+}
+
+// What lies under 80 Hz (all to 60 Hz, none from 100 Hz).
+std::vector<double> airflow(const std::vector<double> &seg, double sampleRate)
+{
+  return under(seg, sampleRate, 60.0, 100.0);
+}
+
+std::vector<double> highBand(const std::vector<double> &seg, double sampleRate)
+{
+  auto lo = lowBand(seg, sampleRate);
+  for (size_t i = 0; i < seg.size(); ++i)
+    lo[i] = seg[i] - lo[i];
+  return lo;
+}
+
+// The window the colours are taken with: about 10.7 ms (512 samples at 44.1
+// and 48 kHz).
+int colourWindow(double sampleRate)
+{
+  return 1 << std::clamp(static_cast<int>(std::lround(std::log2(0.0107 * sampleRate))), 6, 14);
+}
+
+std::uint32_t seedOf(std::uint32_t seed, int sourceFrame, std::uint32_t which)
+{
+  return seed ^ (static_cast<std::uint32_t>(sourceFrame) * 2654435761u) ^ (which * 0x9E3779B9u);
+}
+
+void say(const std::string &line)
+{
+  const std::lock_guard<std::mutex> hold(gLogLock);
+  if (gLog)
+    gLog(line);
+}
+
+std::string clock(double seconds)
+{
+  char text[32];
+  std::snprintf(text, sizeof text, "%d:%06.3f", static_cast<int>(seconds / 60.0),
+                std::fmod(seconds, 60.0));
+  return text;
+}
+} // namespace
+
+void setEnabled(bool enabled) { gEnabled = enabled; }
+bool enabled() { return gEnabled; }
+void setLog(std::function<void(const std::string &)> log)
+{
+  const std::lock_guard<std::mutex> hold(gLogLock);
+  gLog = std::move(log);
+}
+
+NoiseType classify(const float *source, int sourceSamples, int from, int to, double sampleRate)
+{
+  const Signal src{source, 0, sourceSamples};
+  const double R = sampleRate;
+  const int w = static_cast<int>(0.001 * R), step = std::max(1, w / 4);
+  const auto level = [&](long long p) { return decibels(highs(src, p, p + w)); };
+  // The burst: the largest 2 ms rise of the highs from 10 ms before the span
+  // to 20 ms into it.
+  double rise = -99.0;
+  long long burst = 0;
+  for (long long p = from - static_cast<int>(0.010 * R); p < from + static_cast<int>(0.020 * R);
+       p += step)
+  {
+    const double r = level(p) - level(p - 2 * w);
+    if (r > rise)
+    {
+      rise = r;
+      burst = p;
+    }
+  }
+  std::vector<double> before;
+  for (long long q = burst - static_cast<int>(0.025 * R); q < burst - 2 * w; q += step)
+    before.push_back(level(q));
+  double peak = -1.0e9;
+  for (long long q = burst; q < burst + static_cast<int>(0.005 * R); q += step)
+    peak = std::max(peak, level(q));
+  if (before.empty())
+    return NoiseType::Other;
+  std::sort(before.begin(), before.end());
+  const size_t half = before.size() / 2;
+  const double closure =
+      before.size() % 2 == 1 ? before[half] : 0.5 * (before[half - 1] + before[half]);
+  // To a tenth of a dB, as listened to (a closure 20.0 dB under, 4:18.049
+  // at 1.30x, is an affricate's).
+  const auto tenth = [](double db) { return std::round(db * 10.0) / 10.0; };
+  if (tenth(rise) < 20.0 || tenth(closure - peak) > -20.0)
+    return NoiseType::Other;
+  // From 10 ms after the burst to the span's end: how much lies over 4 kHz.
+  constexpr int kSize = 1024;
+  std::vector<double> power(kSize / 2, 0.0);
+  std::vector<Complex> frame(kSize);
+  const long long a = burst + static_cast<int>(0.010 * R);
+  for (long long p = a; p < std::max(a + 1, static_cast<long long>(to) - kSize); p += 256)
+  {
+    for (int k = 0; k < kSize; ++k)
+      frame[static_cast<size_t>(k)] = src(p + k) * (0.5 - 0.5 * std::cos(2.0 * kPi * (k + 0.5) / kSize));
+    fft(frame, false);
+    for (int k = 0; k < kSize / 2; ++k)
+      power[static_cast<size_t>(k)] += std::norm(frame[static_cast<size_t>(k)]);
+  }
+  double total = 1.0e-12, over = 0.0;
+  for (int k = 3; k < kSize / 2; ++k)
+    total += power[static_cast<size_t>(k)];
+  for (int k = 0; k < kSize / 2; ++k)
+    if (k * R / kSize > 4000.0)
+      over += power[static_cast<size_t>(k)];
+  return over / total < 0.90 ? NoiseType::Plosive : NoiseType::Affricate;
+}
+
+void refineRun(const float *source, int sourceSamples,
+               const std::function<double(double)> &inputAt,
+               const std::function<double(double)> &timelineAt, const std::vector<Span> &noise,
+               float *rendered, int first, int last, int coreFrom, int coreTo,
+               const Settings &settings, Report *report, Memo *memo)
+{
+  if (!enabled() || source == nullptr || rendered == nullptr || last <= first)
+    return;
+  const double R = settings.sampleRate;
+  const Signal src{source, 0, sourceSamples};
+  const int F = std::max(1, static_cast<int>(0.005 * R));
+  const auto sourceAt = [&](double timeline) {
+    return static_cast<long long>(std::floor(inputAt(timeline)));
+  };
+  const auto inside = [&](long long from, long long to) { return from >= first + 1 && to <= last; };
+
+  // The run as rendered, where the fills below change it: read back by the
+  // fades and the onsets (the run before any of this).
+  struct Saved
+  {
+    long long from = 0;
+    std::vector<float> samples;
+  };
+  std::vector<Saved> saved;
+  for (const auto &span : noise)
+  {
+    const long long from = std::max<long long>(first, span.start - F - static_cast<int>(0.035 * R));
+    const long long to = std::min<long long>(last, span.end + F + static_cast<int>(0.120 * R));
+    if (to <= from)
+      continue;
+    if (!saved.empty() && from < saved.back().from + static_cast<long long>(saved.back().samples.size()))
+    {
+      auto &back = saved.back();
+      for (long long t = back.from + static_cast<long long>(back.samples.size()); t < to; ++t)
+        back.samples.push_back(rendered[t - first]);
+      continue;
+    }
+    saved.push_back({from, std::vector<float>(rendered + (from - first), rendered + (to - first))});
+  }
+  const auto asRendered = [&](long long t) -> double {
+    if (t < first || t >= last)
+      return 0.0;
+    auto it = std::upper_bound(saved.begin(), saved.end(), t,
+                               [](long long v, const Saved &s) { return v < s.from; });
+    if (it != saved.begin())
+    {
+      --it;
+      if (t < it->from + static_cast<long long>(it->samples.size()))
+        return it->samples[static_cast<size_t>(t - it->from)];
+    }
+    return rendered[t - first];
+  };
+  const auto put = [&](long long t, double v) { rendered[t - first] = static_cast<float>(v); };
+
+  // 1 and 3: the noise spans. What takes the run's place over a span is
+  // made from the recording, by where the span lies on both sides of the map,
+  // and nothing else: kept (Memo) and taken again while those stay, so a drag
+  // makes again only the spans it moves (making the gap of every breath
+  // again took 1.57 s of 少女レイ's 187 s at 1.30x). Only the fades into and
+  // out of the run, which read it, are done again every time.
+  struct Typed
+  {
+    Span span;
+    long long s0 = 0, s1 = 0;
+    NoiseType type = NoiseType::Other;
+    bool stretched = false, filled = false;
+    long long gapFrom = 0, gapTo = 0; // the gap a breath leaves, made again with its margins
+    long long handBack = -1;          // past an onset after the span (3)
+  };
+  std::vector<Typed> typed;
+  const int window = colourWindow(R);
+  const int halfWindow = window / 2;
+  const int kLo = static_cast<int>(std::ceil(560.0 * window / R));
+  const int kHi = static_cast<int>(std::floor(18700.0 * window / R));
+  const auto logSpectrum = [&](long long a, long long b) {
+    const auto p = powerSpectrum(src, a - halfWindow, b + halfWindow, window);
+    std::vector<double> out;
+    for (int k = kLo; k <= kHi && k < window; ++k)
+      out.push_back(decibels(p[static_cast<size_t>(k)]));
+    return out;
+  };
+
+  // 1. A plosive: the recording at rate 1, then the shaped noise.
+  const auto plosive = [&](Memo::Item &item, int sourceFrame) {
+    const long long t0 = item.t0, t1 = item.t1, s0 = item.s0, s1 = item.s1;
+    if (s0 - static_cast<int>(0.040 * R) < 1 || s1 + window >= sourceSamples)
+      return false;
+    const long long off = t0 - s0;
+    const long long fs = s1 - static_cast<int>(0.015 * R);
+    long long fa = fs + off;
+    if (t1 - fa < static_cast<int>(0.010 * R))
+      fa = t1 - static_cast<int>(0.010 * R);
+    const long long la = fs - static_cast<int>(0.018 * R), lb = fs;
+    const long long ra = s1 - static_cast<int>(0.010 * R), rb = s1;
+    const int need = static_cast<int>(t1 - t0);
+    const auto zl = shapedNoise(powerSpectrum(src, la - halfWindow, lb + halfWindow, window),
+                                seedOf(settings.seed, sourceFrame, 1), rmsOf(src, la, lb), need);
+    const auto zr = shapedNoise(powerSpectrum(src, ra - halfWindow, rb + halfWindow, window),
+                                seedOf(settings.seed, sourceFrame, 2), rmsOf(src, ra, rb), need);
+    const long long lead = std::max<long long>(500, F);
+    item.target.resize(static_cast<size_t>(t1 - t0 + 2 * F));
+    for (long long x = t0 - F; x < t1 + F; ++x)
+    {
+      const double r = src(x - off);
+      double v = r;
+      if (x >= t0 + F)
+      {
+        const double w = std::clamp(static_cast<double>(x - fa) / std::max<long long>(1, t1 - fa), 0.0, 1.0);
+        const size_t i = static_cast<size_t>(lead + x - t0);
+        const double z = std::sqrt(1.0 - w) * zl[i] + std::sqrt(w) * zr[i];
+        if (x >= fa + F)
+          v = z;
+        else if (x >= fa - F)
+        {
+          const double u = static_cast<double>(x - (fa - F)) / (2 * F);
+          v = std::cos(u * kPi / 2) * r + std::sin(u * kPi / 2) * z;
+        }
+      }
+      item.target[static_cast<size_t>(x - (t0 - F))] = static_cast<float>(v);
+    }
+    item.equalPowerOut = true; // noise into the run: they add in power
+    return true;
+  };
+
+  // 3. Any other noise: two halves at rate 1, the gap between them made again.
+  long long nextStart = 0; // where the next span starts (a fill runs on no further)
+  const auto breath = [&](Memo::Item &item, int sourceFrame) {
+    const long long t0 = item.t0, t1 = item.t1, s0 = item.s0, s1 = item.s1;
+    const long long L = s1 - s0;
+    long long extra = (t1 - t0) - L;
+    if (extra <= 0 || L < static_cast<int>(0.040 * R))
+      return false;
+    const int W20 = static_cast<int>(0.020 * R);
+    // The join: where the 20 ms either side are most alike, in the middle half.
+    long long m = s0 + L / 2;
+    double best = -1.0;
+    for (long long c = s0 + L / 4; c < s0 + 3 * L / 4; c += std::max(1, static_cast<int>(0.0025 * R)))
+    {
+      if (c - W20 - halfWindow < s0 - static_cast<int>(0.010 * R) ||
+          c + W20 + halfWindow > s1 + static_cast<int>(0.010 * R))
+        continue;
+      const auto a = logSpectrum(c - W20, c), b = logSpectrum(c, c + W20);
+      double d = 0.0;
+      for (size_t k = 0; k < a.size(); ++k)
+        d += (a[k] - b[k]) * (a[k] - b[k]);
+      if (best < 0.0 || d < best)
+      {
+        best = d;
+        m = c;
+      }
+    }
+    // A voice starting right after the span (an "s" into "ei"): signalsmith
+    // rings it back over the span's end, where the onsets (4) do not go -
+    // within 60 ms of a span, and the highs of the noise hide its rise. The
+    // second half then plays on at rate 1 through the onset and is handed
+    // back to the run 10 to 60 ms after it, where both play the same moment
+    // of the recording and differ least; the time that adds goes into the
+    // gap (少女レイ 3:38.012 at 1.50x, "sei": 18 ms before the vowel 7 - 11
+    // dB over the recording under 1 kHz, heard as a flam).
+    long long te = t1, se = s1;
+    {
+      const int box = std::max(2, static_cast<int>(std::lround(R / 2000.0)));
+      const int n = std::max(4, static_cast<int>(0.0025 * R));
+      const auto under2k = [&](const auto &get, long long k, long long count) {
+        double sum = 0.0, e = 0.0;
+        for (long long j = k - box; j < k; ++j)
+          sum += get(j);
+        for (long long j = k; j < k + count; ++j)
+        {
+          sum += get(j) - get(j - box);
+          e += (sum / box) * (sum / box);
+        }
+        return e / static_cast<double>(std::max<long long>(1, count));
+      };
+      const auto fromSource = [&](long long j) { return src(j); };
+      const auto fromRun = [&](long long j) { return asRendered(j); };
+      std::vector<double> tail;
+      for (long long q = std::max(s0, s1 - static_cast<int>(0.020 * R)); q + n <= s1; q += std::max(1, n / 2))
+        tail.push_back(decibels(under2k(fromSource, q, n)));
+      long long weak = -1, strong = -1;
+      if (!tail.empty() && s1 + static_cast<int>(0.050 * R) < sourceSamples)
+      {
+        std::sort(tail.begin(), tail.end());
+        const double base = tail[tail.size() / 2];
+        const int qStep = std::max(1, static_cast<int>(0.00025 * R));
+        for (long long q = s1 - static_cast<int>(0.005 * R); q < s1 + static_cast<int>(0.030 * R); q += qStep)
+        {
+          const double level = decibels(under2k(fromSource, q, n));
+          if (weak < 0 && level >= base + 6.0)
+            weak = q;
+          if (weak >= 0 && level >= base + 18.0)
+          {
+            strong = q;
+            break;
+          }
+          if (weak >= 0 && q - weak > static_cast<int>(0.020 * R))
+            weak = level >= base + 6.0 ? q : -1;
+        }
+      }
+      if (strong > s1)
+      {
+        const long long T = static_cast<long long>(std::floor(timelineAt(static_cast<double>(strong))));
+        const double runLevel = under2k(fromRun, t1, T - t1);
+        const double idealLevel = under2k(fromSource, s1, strong - s1);
+        if (T - t1 >= static_cast<int>(0.001 * R) && decibels(runLevel) - decibels(idealLevel) >= 3.0)
+        {
+          double bestRatio = -1.0;
+          long long bestH = 0, bestQ = 0;
+          const int hStep = std::max(1, static_cast<int>(std::lround(0.0005 * R)));
+          for (long long h = T + static_cast<int>(0.010 * R); h < T + static_cast<int>(0.060 * R); h += hStep)
+          {
+            if (h + 2 * F >= nextStart || !inside(h - F, h + 2 * F))
+              break;
+            const long long qq = sourceAt(static_cast<double>(h));
+            double e = 0.0, s2 = 1.0e-12;
+            for (long long k = 0; k < 2 * F; k += 4)
+            {
+              const double d = asRendered(h + k) - src(qq + k);
+              e += d * d;
+              s2 += src(qq + k) * src(qq + k);
+            }
+            if (bestRatio < 0.0 || e / s2 < bestRatio)
+            {
+              bestRatio = e / s2;
+              bestH = h;
+              bestQ = qq;
+            }
+          }
+          if (bestRatio >= 0.0 && (bestH - t0) - (bestQ - s0) > extra)
+          {
+            te = bestH;
+            se = bestQ;
+            extra = (te - t0) - (se - s0);
+            item.handBack = bestH;
+            item.handBackAt = bestQ;
+          }
+        }
+      }
+    }
+    item.te = te;
+    const long long margin = std::min<long long>(static_cast<int>(0.010 * R), L / 8);
+    const long long g0 = t0 + (m - s0), g1 = g0 + extra; // the gap
+    const long long r0 = g0 - margin, r1 = g1 + margin;   // made again
+    const long long A = r0 - 4 * F, B = r1 + 4 * F;
+    if (m - margin - W20 - window < 1 || m + margin + W20 + window >= sourceSamples)
+      return false;
+    std::vector<double> mixed(static_cast<size_t>(B - A));
+    for (long long x = A; x < B; ++x)
+    {
+      const double w = std::clamp(static_cast<double>(x - r0) / std::max<long long>(1, r1 - r0), 0.0, 1.0);
+      mixed[static_cast<size_t>(x - A)] = (1.0 - w) * src(x - t0 + s0) + w * src(x - t0 - extra + s0);
+    }
+    const auto lo = lowBand(mixed, R);
+    const auto highsOf = [&](long long from, long long to) {
+      std::vector<double> seg(static_cast<size_t>(to - from));
+      for (long long x = from; x < to; ++x)
+        seg[static_cast<size_t>(x - from)] = src(x);
+      return highBand(seg, R);
+    };
+    const auto lref = highsOf(m - margin - W20 - window, m - margin + window);
+    const auto rref = highsOf(m + margin - window, m + margin + W20 + window);
+    const double levelL = rms(lref, static_cast<size_t>(window), static_cast<size_t>(window + W20));
+    const double levelR = rms(rref, static_cast<size_t>(window), static_cast<size_t>(window + W20));
+    const auto highNoise = [&](const std::vector<double> &power, std::uint32_t seed, double level) {
+      const auto z = shapedNoise(power, seed, 1.0, static_cast<int>(B - A + 2000));
+      std::vector<double> seg(z.begin() + 1000, z.begin() + 1000 + (B - A));
+      auto h = highBand(seg, R);
+      const double gain = level / rms(h, 0, h.size());
+      for (auto &v : h)
+        v *= gain;
+      return h;
+    };
+    // A "ts": over 1 kHz the noise follows the recording as the map would
+    // play it, the margins and the gap taken as the recording from `margin`
+    // before the join to `margin` after (2026-12-09: the splice played 20 -
+    // 31 ms of it again, heard as a short-period flutter from 1.30x, "tsu"
+    // 1:00.549 of 少女レイ 1.40x; the user chose noise that follows the band
+    // down). Other noise: the two colours either side of the join.
+    const bool follow = item.type == NoiseType::Affricate;
+    const auto sourceOf = [&](long long x) {
+      if (x < r0)
+        return static_cast<double>(x - t0 + s0);
+      if (x >= r1)
+        return static_cast<double>(x - t0 - extra + s0);
+      return static_cast<double>(m - margin) + static_cast<double>(x - r0) * (2.0 * margin) / static_cast<double>(r1 - r0);
+    };
+    std::vector<double> zl, zr, zf;
+    if (follow)
+    {
+      // The colour over 5 ms: over 20 ms the band, moving through it, came
+      // out 2 - 3 kHz wide (in a test, 66 % of the power within 700 Hz of
+      // where it peaks, where the recording has 91 %; over 5 ms 90 %).
+      auto z = followingNoise(src, sourceOf, A - 1000, B + 1000, window, static_cast<int>(0.005 * R),
+                              seedOf(settings.seed, sourceFrame, 5));
+      auto h = highBand(z, R);
+      zf.assign(h.begin() + 1000, h.begin() + 1000 + (B - A));
+      const double level = rms(zf, 0, zf.size());
+      for (auto &v : zf)
+        v /= std::max(level, 1.0e-30);
+    }
+    else
+    {
+      zl = highNoise(powerSpectrum(src, m - margin - W20 - halfWindow, m - margin + halfWindow, window),
+                     seedOf(settings.seed, sourceFrame, 3), levelL);
+      zr = highNoise(powerSpectrum(src, m + margin - halfWindow, m + margin + W20 + halfWindow, window),
+                     seedOf(settings.seed, sourceFrame, 4), levelR);
+    }
+    // Under 1 kHz the two halves, run on into the gap and crossfaded across
+    // it, played there what each plays again in its own place: at 1.50x a
+    // breath's lows came again 186 ms on, heard as "X+X" (0:57.255 of
+    // 少女レイ, 2026-12-09; at 1.40x too, shorter); in a "ts" whose join lay
+    // late, the first half read on into the vowel after it and played it 40
+    // ms ahead of itself ("chia" 3:38.649 at 1.50x, 11 - 18 dB over the
+    // recording, heard as a flam). From 80 Hz to 1 kHz: noise whose colour follows the recording along the path a
+    // "ts" takes over 1 kHz (frames of 21 ms, to tell 80 Hz apart), at the
+    // level of the 20 ms either side; under 80 Hz (airflow, coloured into
+    // noise a rumble) the recording itself read along that path. The user
+    // chose noise that follows the recording ("乙：跟著錄音走"). Its colour
+    // and level are the span's own: reaching past it, the vowel before a
+    // breath came out as the breath's lows, 12 dB over the recording's
+    // (2:33.410 at 1.50x).
+    std::vector<double> zLow, slowAir, mixedAir;
+    double lowL = 0.0, lowR = 0.0;
+    long long airFrom = 0;
+    {
+      const int lowSize = 2 * window;
+      const auto mid = [&](const std::vector<double> &seg) {
+        auto lo = lowBand(seg, R);
+        const auto air = airflow(seg, R);
+        for (size_t i = 0; i < lo.size(); ++i)
+          lo[i] -= air[i];
+        return lo;
+      };
+      const Signal own{source + s0, s0, s1};
+      auto z = mid(followingNoise(own, sourceOf, A - lowSize, B + lowSize, lowSize, W20,
+                                  seedOf(settings.seed, sourceFrame, 6)));
+      zLow.assign(z.begin() + lowSize, z.begin() + lowSize + (B - A));
+      const double level = rms(zLow, 0, zLow.size());
+      for (auto &v : zLow)
+        v /= std::max(level, 1.0e-30);
+      const auto sourceSeg = [&](const Signal &from, long long a, long long b) {
+        std::vector<double> seg(static_cast<size_t>(b - a));
+        for (long long x = a; x < b; ++x)
+          seg[static_cast<size_t>(x - a)] = from(x);
+        return seg;
+      };
+      const long long lFrom = std::max(s0, m - margin - W20), rTo = std::min(s1, m + margin + W20);
+      const auto l = mid(sourceSeg(own, lFrom - lowSize, m - margin + lowSize));
+      const auto r = mid(sourceSeg(own, m + margin - lowSize, rTo + lowSize));
+      lowL = rms(l, static_cast<size_t>(lowSize), static_cast<size_t>(lowSize + (m - margin - lFrom)));
+      lowR = rms(r, static_cast<size_t>(lowSize), static_cast<size_t>(lowSize + (rTo - m - margin)));
+      airFrom = m - margin - 4 * lowSize;
+      slowAir = airflow(sourceSeg(src, airFrom, m + margin + 4 * lowSize), R);
+      mixedAir = airflow(mixed, R);
+    }
+    item.target.resize(static_cast<size_t>(te - t0 + 2 * F));
+    for (long long x = t0 - F; x < te + F; ++x)
+    {
+      double v = x < g0 ? src(x - t0 + s0) : src(x - t0 - extra + s0);
+      if (x >= t0 + F && x < te - F && x >= r0 - F && x < r1 + F)
+      {
+        const size_t i = static_cast<size_t>(x - A);
+        const double w = std::clamp(static_cast<double>(x - r0) / std::max<long long>(1, r1 - r0), 0.0, 1.0);
+        const double z = follow ? std::sqrt((1.0 - w) * levelL * levelL + w * levelR * levelR) * zf[i]
+                                : std::sqrt(1.0 - w) * zl[i] + std::sqrt(w) * zr[i];
+        const double high = mixed[i] - lo[i];
+        double h = z;
+        if (x < r0 + F)
+        {
+          const double u = static_cast<double>(x - (r0 - F)) / (2 * F);
+          h = std::cos(u * kPi / 2) * high + std::sin(u * kPi / 2) * z;
+        }
+        else if (x >= r1 - F)
+        {
+          const double u = static_cast<double>(x - (r1 - F)) / (2 * F);
+          h = std::cos(u * kPi / 2) * z + std::sin(u * kPi / 2) * high;
+        }
+        double low = lo[i];
+        {
+          const double actual = lo[i] - mixedAir[i];
+          const double made = std::sqrt((1.0 - w) * lowL * lowL + w * lowR * lowR) * zLow[i];
+          double between = made;
+          if (x < r0 + F)
+          {
+            const double u = static_cast<double>(x - (r0 - F)) / (2 * F);
+            between = std::cos(u * kPi / 2) * actual + std::sin(u * kPi / 2) * made;
+          }
+          else if (x >= r1 - F)
+          {
+            const double u = static_cast<double>(x - (r1 - F)) / (2 * F);
+            between = std::cos(u * kPi / 2) * made + std::sin(u * kPi / 2) * actual;
+          }
+          double air = mixedAir[i];
+          if (x >= r0 && x < r1)
+          {
+            const double at = sourceOf(x) - static_cast<double>(airFrom);
+            const size_t k = static_cast<size_t>(std::floor(at));
+            const double frac = at - std::floor(at);
+            air = (1.0 - frac) * slowAir[k] + frac * slowAir[k + 1];
+          }
+          low = air + between;
+        }
+        v = low + h;
+      }
+      item.target[static_cast<size_t>(x - (t0 - F))] = static_cast<float>(v);
+    }
+    item.equalPowerOut = false; // the recording into the run
+    item.gapFrom = r0;
+    item.gapTo = r1;
+    return true;
+  };
+
+  for (const auto &span : noise)
+  {
+    Typed t;
+    t.span = span;
+    t.s0 = sourceAt(span.start);
+    t.s1 = sourceAt(span.end);
+    const double mapLength = inputAt(static_cast<double>(span.end)) - inputAt(static_cast<double>(span.start));
+    const double ratio = mapLength > 0.0 ? (span.end - span.start) / mapLength : 0.0;
+    t.stretched = ratio > 1.0 + 1.0e-6 && ratio <= settings.mostRatio + 1.0e-6;
+    Memo::Item item;
+    item.t0 = span.start;
+    item.t1 = span.end;
+    item.s0 = t.s0;
+    item.s1 = t.s1;
+    item.frame = span.sourceFrame;
+    const Memo::Item *kept = nullptr;
+    if (memo != nullptr)
+      for (const auto &old : memo->last)
+        if (old.t0 == item.t0 && old.t1 == item.t1 && old.s0 == item.s0 && old.s1 == item.s1 &&
+            old.frame == item.frame &&
+            (old.handBack < 0 || sourceAt(static_cast<double>(old.handBack)) == old.handBackAt))
+        {
+          kept = &old;
+          break;
+        }
+    if (kept != nullptr)
+    {
+      item = *kept;
+      ++memo->reused;
+    }
+    else if (t.stretched)
+    {
+      nextStart = last;
+      for (const auto &other : noise)
+        if (other.start > span.start)
+        {
+          nextStart = std::min<long long>(nextStart, other.start - F);
+          break;
+        }
+      item.type = classify(source, sourceSamples, static_cast<int>(t.s0), static_cast<int>(t.s1), R);
+      item.filled = item.type == NoiseType::Plosive ? plosive(item, span.sourceFrame) : breath(item, span.sourceFrame);
+    }
+    t.type = item.type;
+    t.handBack = item.handBack;
+    const long long t0 = span.start, t1 = item.te > t0 ? item.te : span.end; // where the fill ends
+    t.filled = t.stretched && item.filled && inside(t0 - F, t1 + F);
+    if (t.filled)
+    {
+      t.gapFrom = item.gapFrom;
+      t.gapTo = item.gapTo;
+      for (long long x = t0 - F; x < t1 + F; ++x)
+      {
+        const double target = item.target[static_cast<size_t>(x - (t0 - F))];
+        if (x < t0 + F)
+        {
+          const double w = static_cast<double>(x - (t0 - F)) / (2 * F);
+          put(x, (1.0 - w) * asRendered(x) + w * target);
+        }
+        else if (x >= t1 - F)
+        {
+          const double v = static_cast<double>(x - (t1 - F)) / (2 * F);
+          put(x, item.equalPowerOut ? std::cos(v * kPi / 2) * target + std::sin(v * kPi / 2) * asRendered(x)
+                                    : (1.0 - v) * target + v * asRendered(x));
+        }
+        else
+          put(x, target);
+      }
+    }
+    typed.push_back(t);
+    if (memo != nullptr)
+      memo->now.push_back(std::move(item));
+  }
+  if (report != nullptr)
+    for (const auto &t : typed)
+      report->spans.push_back({t.span.start, t.span.end, t.type, t.filled});
+  for (const auto &t : typed)
+    if (t.stretched)
+      say("span " + clock(t.span.start / R) + " " +
+          (t.type == NoiseType::Plosive ? "plosive" : t.type == NoiseType::Affricate ? "affricate" : "other") +
+          (t.filled ? " filled" : " as rendered") +
+          (t.gapTo > t.gapFrom ? " (made again " + clock(t.gapFrom / R) + " to " + clock(t.gapTo / R) + ")" : "") +
+          (t.filled && t.handBack >= 0 ? " on through an onset to " + clock(t.handBack / R) : ""));
+
+  // 4. Onsets.
+  const Signal run{rendered, first, last}; // the run with its fills
+  const int w = std::max(4, static_cast<int>(0.001 * R)), step = w / 4, w3 = 3 * w;
+  const long long scanFrom = sourceAt(coreFrom) + static_cast<int>(0.050 * R);
+  const long long scanTo = sourceAt(coreTo) - static_cast<int>(0.050 * R);
+  if (scanTo - scanFrom < 200 * step)
+    return;
+  const size_t count = static_cast<size_t>((scanTo - scanFrom + step - 1) / step);
+  std::vector<double> part(count + 4, 0.0), level(count, 0.0);
+  for (size_t i = 0; i < count + 4; ++i)
+  {
+    const long long p = scanFrom + static_cast<long long>(i) * step;
+    part[i] = highs(src, p, p + step);
+  }
+  for (size_t i = 0; i < count; ++i)
+  {
+    const long long p = scanFrom + static_cast<long long>(i) * step;
+    level[i] = decibels(4 * step == w ? part[i] + part[i + 1] + part[i + 2] + part[i + 3]
+                                      : highs(src, p, p + w));
+  }
+  struct Fix
+  {
+    long long a = 0, end = 0, h = -1, shift = 0;
+    bool plosive = false;
+    // Before the onset the copy is the recording `leads[0]` samples further
+    // on - where the map is where the copy starts - and at each of `swaps`,
+    // over 5 ms, the next of `leads`, down to the recording for the
+    // hand-back (lead 0); all at rate 1.
+    std::vector<long long> swaps, leads;
+    double again = 0.0; // how much louder the copy late is, at most (dB)
+    std::vector<double> base;
+  };
+  std::vector<Fix> fixes;
+  const auto lvx = [&](const auto &s, long long k) { return decibels(highs(s, k, k + w3) / 3.0); };
+  // The summed squares under about 2 kHz (a moving average, its first null
+  // there) over 5 ms from k: where a vowel or a voiced closure is.
+  const int box = std::max(2, static_cast<int>(std::lround(R / 2000.0)));
+  const auto lows = [&](const auto &s, long long k) {
+    double sum = 0.0, e = 0.0;
+    for (long long j = k - box; j < k; ++j)
+      sum += s(j);
+    for (long long j = k; j < k + F; ++j)
+    {
+      sum += s(j) - s(j - box);
+      e += (sum / box) * (sum / box);
+    }
+    return e;
+  };
+  const auto ideal = [&](long long k) { return lvx(src, sourceAt(static_cast<double>(k))); };
+  // The energy over 2 kHz over the 3 ms from k (Hann, a transform twice as
+  // long or more): the highs alone, where the first difference (`lvx`)
+  // still weighs what is under them.
+  const int aboveSize = 1 << bitLength(2 * w3 - 1);
+  const int aboveFrom = static_cast<int>(std::ceil(2000.0 * aboveSize / R));
+  const auto above = [&](const auto &s, long long k) {
+    std::vector<Complex> x(static_cast<size_t>(aboveSize), 0.0);
+    for (int i = 0; i < w3; ++i)
+      x[static_cast<size_t>(i)] = s(k + i) * (0.5 - 0.5 * std::cos(2.0 * kPi * (i + 0.5) / w3));
+    fft(x, false);
+    double e = 0.0;
+    for (int b = aboveFrom; b <= aboveSize / 2; ++b)
+      e += std::norm(x[static_cast<size_t>(b)]);
+    return decibels(e / w3);
+  };
+  const auto renderedHighs = [&](long long a, long long b) {
+    double e = 0.0;
+    for (long long k = a; k < b; ++k)
+    {
+      const double d = asRendered(k) - asRendered(k - 1);
+      e += d * d;
+    }
+    return e / static_cast<double>(b - a) + 1.0e-15;
+  };
+  for (size_t i = 60; i + 8 < count;)
+  {
+    if (level[i] - level[i - 8] < 15.0)
+    {
+      ++i;
+      continue;
+    }
+    const double peak = *std::max_element(level.begin() + static_cast<long>(i), level.begin() + static_cast<long>(i + 8));
+    std::vector<double> before(level.begin() + static_cast<long>(i - 48), level.begin() + static_cast<long>(i - 4));
+    std::sort(before.begin(), before.end());
+    if (peak - before[before.size() / 2] < 18.0)
+    {
+      ++i;
+      continue;
+    }
+    const long long p = scanFrom + static_cast<long long>(i) * step;
+    i += 160;
+    const long long T = static_cast<long long>(std::floor(timelineAt(static_cast<double>(p))));
+    if (!inside(T - static_cast<int>(0.060 * R), T + static_cast<int>(0.080 * R)))
+      continue;
+    const double rate = (inputAt(static_cast<double>(T + w)) - inputAt(static_cast<double>(T - w))) / (2.0 * w);
+    if (rate <= 0.0 || 1.0 / rate <= 1.0 + 1.0e-6 || 1.0 / rate > settings.mostRatio + 1.0e-6)
+      continue;
+    const Typed *plosive = nullptr;
+    for (const auto &t : typed)
+      if (t.filled && t.type == NoiseType::Plosive && std::llabs(t.span.start - T) < static_cast<int>(0.015 * R))
+      {
+        plosive = &t;
+        break;
+      }
+    if (plosive == nullptr &&
+        std::any_of(noise.begin(), noise.end(), [&](const Span &s) {
+          return s.start - static_cast<int>(0.060 * R) < T && T < s.end + static_cast<int>(0.060 * R);
+        }))
+      continue;
+    const double excess =
+        10.0 * std::log10(renderedHighs(T - static_cast<int>(0.015 * R), T - w) /
+                          (highs(src, p - static_cast<int>(0.015 * R), p - w) /
+                               static_cast<double>(static_cast<int>(0.015 * R) - w) +
+                           1.0e-15));
+    if (excess < 3.0)
+      continue;
+    Fix fix;
+    long long copyAt = 0;
+    double difference = 0.0;
+    if (plosive != nullptr)
+    {
+      const long long t0 = plosive->span.start;
+      fix.shift = t0 - sourceAt(static_cast<double>(t0));
+      fix.plosive = true;
+      copyAt = p + fix.shift;
+    }
+    else
+    {
+      // Hand back where the run and the recording at rate 1 differ least.
+      double bestRatio = -1.0;
+      long long bestH = 0, bestQ = 0;
+      const int hStep = std::max(1, static_cast<int>(std::lround(0.0005 * R)));
+      for (long long h = T + static_cast<int>(0.010 * R); h < T + static_cast<int>(0.060 * R); h += hStep)
+      {
+        const long long qq = sourceAt(static_cast<double>(h));
+        double e = 0.0, s2 = 1.0e-12;
+        for (long long k = 0; k < 2 * F; k += 4)
+        {
+          const double d = asRendered(h + k) - src(qq + k);
+          e += d * d;
+          s2 += src(qq + k) * src(qq + k);
+        }
+        if (bestRatio < 0.0 || e / s2 < bestRatio)
+        {
+          bestRatio = e / s2;
+          bestH = h;
+          bestQ = qq;
+        }
+      }
+      fix.h = bestH;
+      fix.shift = bestH - bestQ;
+      copyAt = bestH - (bestQ - p);
+      difference = decibels(bestRatio);
+    }
+    // Back from the earlier onset while the run is smeared. After a plosive,
+    // from where its fill has faded into the recording: past that the run is
+    // already what the copy plays, and the quiet of the recording's own
+    // closure there, taken for a clean run, stopped the copy short of the
+    // ring before the span (少女レイ 2:48.624 at 1.30x: 15 ms of it left,
+    // 10 - 18 dB over the recording).
+    long long stopT = copyAt - static_cast<int>(0.045 * R);
+    for (const auto &s : noise)
+      if (s.end <= copyAt && s.end > stopT)
+        stopT = s.end;
+    // Back while the run is 3 dB or more over the ideal stretch, until 3 ms
+    // are not: by the first difference, or (`overTwo`) over 2 kHz.
+    const auto walkBack = [&](bool overTwo, bool &smeared) {
+      const auto runAt = [&](long long x) { return overTwo ? above(run, x) : lvx(run, x); };
+      const auto idealAt = [&](long long x) {
+        return overTwo ? above(src, sourceAt(static_cast<double>(x))) : ideal(x);
+      };
+      long long k = std::min(T, copyAt);
+      if (fix.plosive)
+        k = std::min<long long>(k, plosive->span.start + F);
+      long long q = k;
+      smeared = false;
+      int clean = 0;
+      while (k > stopT)
+      {
+        k -= w / 2;
+        // The map's own onset, not in the run yet (it rings late): neither
+        // smeared nor clean. Taken for clean, 3 ms of it stopped the copy
+        // short of the ring before it ("ka" 1:01.21 of 少女レイ 1.40x, the
+        // copy 15 ms late: 17 ms of ring left, 7 - 18 dB over; 2026-12-09).
+        if (idealAt(k) - runAt(k) >= 3.0)
+          continue;
+        if (runAt(k) - idealAt(k) >= 3.0)
+        {
+          clean = 0;
+          q = k;
+          smeared = true;
+        }
+        else
+        {
+          clean += w / 2;
+          if (clean >= 3 * w)
+            break;
+        }
+      }
+      return q;
+    };
+    bool smeared = false, smearedHighs = false;
+    const long long q = walkBack(false, smeared), qHighs = walkBack(true, smearedHighs);
+    // Nothing rung ahead of a plosive: its fill's own fade is all there is.
+    if (fix.plosive && !smeared)
+      continue;
+    // Over a voiced closure the first difference is the voice under 1.5 kHz,
+    // 35 - 78 % of it: a ring 4 - 17 dB over the recording over 2.5 kHz, 8
+    // ms of it, read as clean and stayed ("ho~do" 5:18.27 of 少女レイ 1.40x,
+    // 2026-12-09). Over 2 kHz it is found; covered from there only where the
+    // copy is stepped through a closure from where the first difference
+    // stopped, and every step from the farther start lands past the vowel's
+    // end. Elsewhere a voice goes on and the copy is not brought into step:
+    // from farther back, up to 18 ms out of step, it played the vowel over
+    // the map's (at 1.40x 10 onsets further from the recording, 5:07.08 by 5
+    // dB under 1.5 kHz). Nor is the closure looked for again from there: the
+    // recording at rate 1 from where the map is reached the onset itself,
+    // taken for the vowel, and a voice 16 dB under it for a closure, then
+    // spliced against itself. Played at rate 1 from farther back, the
+    // vowel's voice ends 1 - 4 ms early, and a larger lead can crowd the
+    // steps 5 ms apart (2:36.389: a faint flutter); the user heard both as
+    // normal, the ring gone (2026-12-09). Rule 20 (2026-12-10): where the
+    // copy late repeats nothing heard it needs no steps, and from the
+    // farther start it plays straight on: covered only from where the first
+    // difference stopped, a "d"'s burst rung ahead 20 ms over 2 kHz stayed,
+    // 17 - 27 dB over the recording, heard as a consonant before it ("da"
+    // 5:57.474 of 少女レイ 1.50x; the first difference 1 ms of it).
+    const long long startFirst = std::max(stopT, q - 2 * w), startHighs = std::max(stopT, qHighs - 2 * w);
+    Fix placed;
+    bool stepped = false, replays = false, plainFar = false;
+    for (int attempt = 0; attempt < 2; ++attempt)
+    {
+      if (attempt == 1 && !((stepped || !replays) && smearedHighs && startHighs < startFirst))
+        break;
+      const long long start = attempt == 0 ? startFirst : startHighs;
+      fix.a = start - F;
+      fix.swaps.clear();
+      fix.leads.clear();
+      bool landedPast = false;
+      // Placed for its hand-back the copy is up to 13 ms late (or a few ms
+      // early) against the map: read at rate 1 all the way back, it played
+      // the vowel the map had already ended, heard again before the closure
+      // ("mo~da" 0:52.94, "ho~do" 1:43.11 of 少女レイ stretched 1.30x whole,
+      // 2026-12-09). So it starts as the recording where the map is, as the
+      // run, and swaps to the copy for the hand-back where the two together
+      // are quietest - in the closure - reaching it 2 ms before its onset (a
+      // plosive's: where its span starts). Read slower to take up the
+      // difference instead, the vowel's last ms came out some 11 semitones
+      // down: a low thump at each vowel's end (the user, the same day).
+      {
+        // Where the map is, moved by up to 1.25 ms to where the recording is
+        // nearest the run over the fade into the copy (still in the vowel
+        // there: out of step the two dipped 5 - 8 dB).
+        long long lead = static_cast<long long>(std::llround(inputAt(static_cast<double>(start)))) -
+                         (start - fix.shift);
+        {
+          const int reachIn = std::max(1, static_cast<int>(0.00125 * R));
+          double nearest = -1.0;
+          long long chosen = lead;
+          for (long long d = -reachIn; d <= reachIn; ++d)
+          {
+            double e = 0.0;
+            for (long long x = start - F; x < start + F; x += 2)
+            {
+              const double diff = run(x) - src(x - fix.shift + lead + d);
+              e += diff * diff;
+            }
+            if (nearest < 0.0 || e < nearest)
+            {
+              nearest = e;
+              chosen = lead + d;
+            }
+          }
+          lead = chosen;
+        }
+        const long long last = (fix.plosive ? std::min<long long>(copyAt - 2 * w, plosive->span.start)
+                                            : copyAt - 2 * w) - F;
+        // A swap at x from lead a to lead b, over the 5 ms it fades: how far
+        // apart the two are (quiet, or in step where the closure is voiced).
+        const auto cost = [&](long long x, long long a, long long b, int every) {
+          double e = 0.0;
+          for (long long k = 0; k < F; k += every)
+          {
+            const double d = src(x - fix.shift + a + k) - src(x - fix.shift + b + k);
+            e += d * d;
+          }
+          return e * every;
+        };
+        // Only where the copy late would play again what the map has ended:
+        // in some 5 ms up to where the last step may be, under 2 kHz, the map
+        // fallen 10 dB or more under its loudest there (a closure) and the
+        // copy late 6 dB or more over it. Through a voice that goes on (a
+        // vowel into an "m", 0:54.174 of 少女レイ 1.30x: the map 5.7 dB under
+        // its loudest, where the closures that repeated a vowel were 14 - 17)
+        // what the late copy repeats is not heard, where steps there spliced
+        // the voice at full level against itself 12.8 ms on, a low thump
+        // (2026-12-09).
+        // Rule 20 (2026-12-10): that missed a vowel's bright end played again
+        // over the map's closure - 17 - 22 dB over the recording over 2 kHz,
+        // only 5 dB over it under 2 kHz ("ho~do" 5:40.972 of 少女レイ 1.50x),
+        // or the closure not seen at all, the vowel gone before the window
+        // starts ("tsu~ka" 5:43.011: its loudest 16 dB under the vowel, the
+        // copy 28 ms late). The map there, estimated at rate 1 from where it
+        // starts, also ran on into the onset. So also: where the map really
+        // is (sourceAt), 10 dB or more under the voice in the 100 ms before
+        // the onset (a closure; the "m" at 0:54.174 3.8 dB under it), the
+        // copy late 6 dB or more over it under 2 kHz, or over 2 kHz where the
+        // copy is heard (within 20 dB of the loudest over 2 kHz from 100 ms
+        // before the onset to 50 ms after it, as rule 13). From the farther
+        // start (below) the lows count only within 10 dB of the voice: a
+        // voiced closure's murmur 20 dB under it, 7 dB over the map's, is
+        // the smaller error against a ring left before a "d" (5:57.474).
+        double again = 0.0;
+        {
+          const int hop = std::max(1, w / 2);
+          if (attempt == 0)
+          {
+            double loudest = 0.0;
+            for (long long x = start; x <= last; x += hop)
+              loudest = std::max(loudest, lows(src, x - fix.shift + lead));
+            for (long long x = start; x <= last; x += hop)
+            {
+              const double map = lows(src, x - fix.shift + lead);
+              if (map <= loudest / 10.0)
+                again = std::max(again, lows(src, x - fix.shift) / (map + 1.0e-12));
+            }
+          }
+          const long long onset = copyAt - fix.shift;
+          double voice = 0.0, voiceHighs = -300.0;
+          for (long long k = onset - static_cast<long long>(0.100 * R); k < onset + static_cast<long long>(0.050 * R); k += hop)
+          {
+            if (k < onset)
+              voice = std::max(voice, lows(src, k));
+            voiceHighs = std::max(voiceHighs, above(src, k));
+          }
+          for (long long x = start; x <= last; x += hop)
+          {
+            const long long m = sourceAt(static_cast<double>(x));
+            const double map = lows(src, m);
+            if (map > voice / 10.0)
+              continue;
+            const double lateLows = lows(src, x - fix.shift);
+            if (attempt == 0 || lateLows > voice / 10.0)
+              again = std::max(again, lateLows / (map + 1.0e-12));
+            const double late = above(src, x - fix.shift);
+            if (late >= voiceHighs - 20.0)
+              again = std::max(again, std::pow(10.0, (late - above(src, m)) / 10.0));
+          }
+        }
+        if (attempt == 0)
+          replays = again >= 3.98;
+        if (again < 3.98 && (attempt == 0 || !stepped))
+          lead = 0;
+        plainFar = attempt == 1 && lead == 0;
+        fix.again = decibels(again);
+        // A voice under the closure (a "d", the vowel's ring): its period, 2
+        // to 10 ms, where the recording repeats itself over the 15 ms up to
+        // where the last step may be (normalised, 0.5 or more); 0 if it does
+        // not.
+        long long period = 0;
+        {
+          const int shortest = static_cast<int>(0.002 * R), longest = static_cast<int>(0.010 * R),
+                    span = static_cast<int>(0.005 * R);
+          const long long from = last + F - fix.shift - span - longest;
+          std::vector<double> alike(static_cast<size_t>(longest + 1), 0.0);
+          double most = 0.0;
+          for (int tau = shortest; tau <= longest; ++tau)
+          {
+            double xy = 0.0, xx = 0.0, yy = 0.0;
+            for (long long k = from; k < from + span; k += 2)
+            {
+              const double u = src(k), v = src(k + tau);
+              xy += u * v;
+              xx += u * u;
+              yy += v * v;
+            }
+            alike[static_cast<size_t>(tau)] = xx > 0.0 && yy > 0.0 ? xy / std::sqrt(xx * yy) : 0.0;
+            most = std::max(most, alike[static_cast<size_t>(tau)]);
+          }
+          // The shortest within 10 % of the best: a period, not two.
+          if (most >= 0.5)
+            for (int tau = shortest + 1; tau < longest; ++tau)
+              if (alike[static_cast<size_t>(tau)] >= 0.9 * most && alike[static_cast<size_t>(tau)] >= alike[static_cast<size_t>(tau - 1)] &&
+                  alike[static_cast<size_t>(tau)] >= alike[static_cast<size_t>(tau + 1)])
+              {
+                period = tau;
+                break;
+              }
+        }
+        // In 1 to 4 steps, each found near its aim, chosen together for the
+        // farthest apart of them (then all of them); the fewest steps unless
+        // more are 1 dB nearer. Over a voice each step skips whole periods
+        // and an equal share of what is left over: one splice half a period
+        // out cancels the voice for a moment, a knock ("mo~da" 0:52.94 of
+        // 少女レイ 1.30x, 2026-12-09), where four an eighth out each dip it
+        // under 1 dB. Elsewhere the steps share the lead equally.
+        // Under 2 kHz over 5 ms from any point near here, as `lows`, from a
+        // running sum.
+        const long long p0 = std::min(start - fix.shift - std::max<long long>(0, -lead) - period,
+                                      sourceAt(static_cast<double>(start))) - F;
+        const long long p1 = std::max(copyAt - fix.shift + std::max<long long>(0, lead) + period,
+                                      sourceAt(static_cast<double>(copyAt))) + 2 * F;
+        std::vector<double> under(static_cast<size_t>(p1 - p0 + 1), 0.0);
+        {
+          double sum = 0.0;
+          for (long long j = p0 - box; j < p0; ++j)
+            sum += src(j);
+          for (long long j = p0; j < p1; ++j)
+          {
+            sum += src(j) - src(j - box);
+            under[static_cast<size_t>(j - p0 + 1)] = under[static_cast<size_t>(j - p0)] + (sum / box) * (sum / box);
+          }
+        }
+        const auto lowsAt = [&](long long k) {
+          return k >= p0 && k + F <= p1 ? under[static_cast<size_t>(k + F - p0)] - under[static_cast<size_t>(k - p0)]
+                                        : lows(src, k);
+        };
+        // Whether the copy at lead b from x0 to x1 swells again: falls 4 dB
+        // or more under where it was and rises 4 dB or more again, there 6 dB
+        // or more over where the map is and heard (all under 2 kHz, over 5
+        // ms every 1.25). Landed in a vowel that dips and comes back before
+        // a closure shorter than the lead, the copy plays the vowel's last
+        // swell again after the map has ended it ("ho~do" 5:18.27 of 少女レイ
+        // 1.40x: a closure of 5 - 7 ms, the lead 22, one step 32 ms before;
+        // 7 dB down and up to -27 dB, 8 - 10 dB over the map, the tail heard
+        // twice). A copy that only fades, or starts low and holds, is heard
+        // as the vowel ending a little later: 2 dB or less at every other
+        // step of the whole song at 1.30x and 1.40x (2026-12-09). Heard:
+        // within 20 dB of the loudest in the recording from 100 ms before
+        // the onset to 50 ms after; under that a closure's own murmur rises
+        // and falls as much (in a test's silence, a breath of noise).
+        double heard = 0.0;
+        for (long long k = copyAt - fix.shift - static_cast<long long>(0.100 * R);
+             k < copyAt - fix.shift + static_cast<long long>(0.050 * R); k += std::max(1, w / 2))
+          heard = std::max(heard, lows(src, k) / 100.0);
+        const auto swells = [&](long long x0, long long x1, long long b) {
+          std::vector<double> copy;
+          std::vector<char> over;
+          for (long long x = x0; x < x1; x += std::max(1, w / 2))
+          {
+            copy.push_back(lowsAt(x - fix.shift + b));
+            over.push_back(copy.back() >= heard && copy.back() >= 3.98 * lowsAt(sourceAt(static_cast<double>(x))) ? 1 : 0);
+          }
+          double top = 0.0;
+          for (size_t m = 0; m < copy.size(); ++m)
+          {
+            top = std::max(top, copy[m]);
+            if (top < 2.51 * copy[m])
+              continue;
+            for (size_t k = m + 1; k < copy.size(); ++k)
+              if (over[k] != 0 && copy[k] >= 2.51 * copy[m])
+                return true;
+          }
+          return false;
+        };
+        // Where the vowel before the closure ends: past the last 3 ms within
+        // 15 dB of the loudest (over 2 kHz, the closure's voice bar under
+        // it) in the recording from as far back as the copy may read to the
+        // onset. A step that lands before it plays the vowel's end again after
+        // the map has ended it ("ho~do" 5:18.27 of 少女レイ 1.40x: in a closure
+        // of 15 ms the last step 24.7 ms before the copy's onset, the vowel's
+        // last 10 ms again, 5 - 22 dB over the recording over 1.7 kHz; the
+        // user, 2026-12-09: the tail wants to come out, not clean before the
+        // "d"). So the steps are first sought among those that land past it,
+        // and only where none fit (a closure shorter than the steps need,
+        // as at most onsets) as they were, nearest wherever they land.
+        long long ended = 0;
+        bool closes = false;
+        {
+          const int hop = std::max(1, w / 2);
+          const long long m0 = std::min(start - fix.shift, sourceAt(static_cast<double>(start))),
+                          m1 = sourceAt(static_cast<double>(T - w)) - w3;
+          double loudest = 0.0;
+          for (long long m = m0; m < m1; m += hop)
+            loudest = std::max(loudest, highs(src, m, m + w3));
+          long long after = -1;
+          for (long long m = m0; m < m1; m += hop)
+            if (highs(src, m, m + w3) * 31.6 >= loudest)
+              after = m;
+          if (after >= 0 && after + hop < m1)
+          {
+            closes = true;
+            ended = after + hop;
+          }
+        }
+        // A click ahead of the onset in the closure (a "k"'s first, faint
+        // release): in the 20 ms before the onset, once over 2 kHz within 6
+        // dB of the closure's quietest, rising 10 dB or more over it and
+        // falling 6 dB or more under its peak again before the onset. The steps hold the copy near
+        // the closure's far end, each going back about as far as it went on:
+        // a step back over a click the copy has read played it once a step -
+        // four times 5 ms apart before "ki" (3:10.981 of 少女レイ 1.30x, rule
+        // 20 candidate; 13 dB over the closure, 7.5 ms before the burst; the
+        // user, 2026-12-10). Only a click heard: within 30 dB of the loudest
+        // over 2 kHz from 100 ms before the onset to 50 ms after (that one
+        // 29.2 dB under it; avoided too, those 34 - 36 dB under made the
+        // steps land in the vowel, 10 dB over the recording under 2 kHz at
+        // 4:17.836, 1:06.995 of 1.30x). The steps are first sought among those that do
+        // not step back over a click the copy has read (as rule 14's past
+        // the vowel's end), and only where none fit as they were: with none,
+        // the copy late played the vowel's end again under 2 kHz, 8 - 13 dB
+        // over the recording (1:06.960, 2:45.017 of 1.30x).
+        long long clickFrom = -1, clickTo = -1;
+        {
+          const int hop = std::max(1, w / 2);
+          const long long onsetAt = copyAt - fix.shift;
+          long long quietest = -1;
+          double floor = 0.0;
+          for (long long m = onsetAt - static_cast<long long>(0.020 * R); m + w3 <= onsetAt; m += hop)
+          {
+            const double e = above(src, m);
+            if (quietest < 0 || e < floor)
+            {
+              floor = e;
+              quietest = m;
+            }
+          }
+          long long rise = -1;
+          double peak = -300.0;
+          bool quiet = false; // once within 6 dB of the quietest: in the closure
+          for (long long m = onsetAt - static_cast<long long>(0.020 * R); quietest >= 0 && m + w3 <= onsetAt; m += hop)
+          {
+            const double e = above(src, m);
+            quiet = quiet || e <= floor + 6.0;
+            if (!quiet)
+              continue;
+            if (rise < 0 && e >= floor + 10.0)
+              rise = m;
+            if (rise < 0)
+              continue;
+            peak = std::max(peak, e);
+            if (e <= peak - 6.0)
+            {
+              double loudest = -300.0;
+              for (long long k = onsetAt - static_cast<long long>(0.100 * R); k < onsetAt + static_cast<long long>(0.050 * R); k += hop)
+                loudest = std::max(loudest, above(src, k));
+              if (peak >= loudest - 30.0)
+              {
+                clickFrom = rise;
+                clickTo = m + w3;
+              }
+              break;
+            }
+          }
+        }
+        // Whether a step at x from lead a to b plays a click again.
+        const auto repeatsClick = [&](long long x, long long a, long long b) {
+          return clickFrom >= 0 && x - fix.shift + a + F > clickFrom && x - fix.shift + b < clickTo;
+        };
+        struct Path
+        {
+          double worst = 0.0, total = 0.0;
+          std::vector<long long> at, through;
+          long long now = 0, from = 0;
+        };
+        const int stride = std::max(1, w / 2);
+        const long long reach = period > 0 ? std::max<long long>(4, period / 8) : std::max(1, static_cast<int>(0.00125 * R));
+        double best = -1.0;
+        for (int pass = closes ? 0 : 2; pass < 4 && fix.swaps.empty(); ++pass)
+        for (int n = 1; n <= 4 && lead != 0; ++n)
+        {
+          const bool past = pass < 2, clean = pass % 2 == 0;
+          // Where each step aims, the lead left after it.
+          std::vector<long long> aims(static_cast<size_t>(n), 0);
+          {
+            const long long whole = period > 0 ? static_cast<long long>(std::llround(static_cast<double>(lead) / period)) : 0;
+            const long long over = lead - whole * period;
+            long long left = lead;
+            for (int i = 0; i < n; ++i)
+            {
+              const long long periods = whole * (i + 1) / n - whole * i / n;
+              const long long share = over * (i + 1) / n - over * i / n;
+              left -= periods * period + share;
+              aims[static_cast<size_t>(i)] = left;
+            }
+          }
+          std::vector<Path> beam{Path{0.0, 0.0, {}, {}, lead, start + F}};
+          for (int i = 0; i < n && !beam.empty(); ++i)
+          {
+            const bool final = i + 1 == n;
+            const long long aim = aims[static_cast<size_t>(i)];
+            const long long to = last - static_cast<long long>(n - 1 - i) * F;
+            struct Step
+            {
+              double worst, total;
+              size_t path;
+              long long x, b;
+            };
+            const auto before = [](const Step &l, const Step &r) {
+              return l.worst != r.worst ? l.worst < r.worst : l.total < r.total;
+            };
+            std::vector<Step> steps;
+            for (size_t p = 0; p < beam.size(); ++p)
+            {
+              const auto &path = beam[p];
+              // Between the lead now and 0 - over a voice give or take a
+              // period, a step may go back a little where its share is.
+              const long long lo = final ? 0 : std::max(std::min<long long>(0, path.now) + 1 - period, aim - reach);
+              const long long hi = final ? 0 : std::min(std::max<long long>(0, path.now) - 1 + period, aim + reach);
+              // Until a step is done the copy still reads its lead further on:
+              // that must not reach the onset (as the last step may not). It
+              // did at 71 of 111 onsets, the onset heard early - a "d" three
+              // times (0:52.969), a click before an onset (0:55.274 of 少女レイ
+              // 1.30x, 2026-12-09).
+              // Nor may the copy swell again, up to this step from the one
+              // before or, after the last, up to where the last step may be
+              // (above; past it the onset's own rise).
+              for (long long x = path.from; x <= to && x + std::max<long long>(0, path.now) <= last; x += stride)
+              {
+                if ((!path.at.empty() && swells(path.from - F, x, path.now)) || (final && swells(x, last + 1, 0)))
+                  continue;
+                for (long long b = lo; b <= hi; b += final ? 1 : 2)
+                {
+                  if ((past && x - fix.shift + b < ended) || (clean && repeatsClick(x, path.now, b)))
+                    continue;
+                  const double e = cost(x, path.now, b, 4);
+                  steps.push_back({std::max(path.worst, e), path.total + e, p, x, b});
+                }
+              }
+            }
+            // The nearest for each lead it leaves: which the steps after it
+            // find nearest depends on that, not on this step alone.
+            std::sort(steps.begin(), steps.end(), [&](const Step &l, const Step &r) {
+              return l.b != r.b ? l.b < r.b : before(l, r);
+            });
+            if (!past)
+              steps.erase(std::unique(steps.begin(), steps.end(), [](const Step &l, const Step &r) { return l.b == r.b; }),
+                          steps.end());
+            else
+            {
+              // Landing past the vowel's end, a step that leaves the steps
+              // after it more room (sooner) is kept too: the nearest alone
+              // came latest, and the next could not land past it in time.
+              std::vector<Step> kept;
+              for (size_t k = 0; k < steps.size(); ++k)
+                if (k == 0 || steps[k].b != steps[k - 1].b || steps[k].x < kept.back().x)
+                  kept.push_back(steps[k]);
+              steps = std::move(kept);
+            }
+            const size_t keep = steps.size();
+            std::vector<Path> next;
+            for (size_t k = 0; k < keep; ++k)
+            {
+              auto s = steps[k];
+              const auto &path = beam[s.path];
+              // Fine: to the sample, then measured over every sample.
+              double nearest = -1.0;
+              long long b = s.b;
+              for (long long c = s.b - (final ? 0 : 3); c <= s.b + (final ? 0 : 3); ++c)
+              {
+                if (!final && (c <= std::min<long long>(0, path.now) - period || c >= std::max<long long>(0, path.now) + period))
+                  continue;
+                if ((past && s.x - fix.shift + c < ended) || (clean && repeatsClick(s.x, path.now, c)))
+                  continue;
+                const double e = cost(s.x, path.now, c, 1);
+                if (nearest < 0.0 || e < nearest)
+                {
+                  nearest = e;
+                  b = c;
+                }
+              }
+              Path grown = path;
+              grown.worst = std::max(path.worst, nearest);
+              grown.total = path.total + nearest;
+              grown.at.push_back(s.x);
+              grown.through.push_back(path.now);
+              grown.now = b;
+              grown.from = s.x + F;
+              next.push_back(std::move(grown));
+            }
+            beam = std::move(next);
+          }
+          // None in n steps may still fit in more, shorter ones: a step that
+          // lands where the copy swells again is left out (below), and more
+          // steps land later. Stopping here, a closure shorter than the lead
+          // never got more than one (5:18.27 of 少女レイ 1.40x, 2026-12-09).
+          if (beam.empty())
+            continue;
+          const auto chosen = std::min_element(beam.begin(), beam.end(), [](const Path &l, const Path &r) {
+            return l.worst != r.worst ? l.worst < r.worst : l.total < r.total;
+          });
+          if (best < 0.0 || chosen->worst < best / 1.26)
+          {
+            best = chosen->worst;
+            fix.swaps = chosen->at;
+            fix.leads = chosen->through;
+            landedPast = past;
+          }
+        }
+      }
+      if (attempt == 0)
+      {
+        stepped = !fix.swaps.empty();
+        placed = fix;
+      }
+      else if (!landedPast && !plainFar)
+        fix = placed;
+    }
+    const long long start = fix.a + F;
+    fix.end = fix.plosive ? plosive->span.start + F : fix.h + 2 * F;
+    // After a plosive the fill already plays the recording from the span's
+    // start: what is left to cover can be shorter than the fade, which then
+    // stops part way, into the same recording.
+    if (!inside(fix.a, fix.end) || fix.end <= fix.a)
+      continue;
+    fixes.push_back(std::move(fix));
+    if (report != nullptr)
+      report->onsets.push_back({static_cast<int>(T), static_cast<int>(copyAt), static_cast<int>(start),
+                                static_cast<int>(fixes.back().h), static_cast<int>(fixes.back().shift),
+                                excess, difference});
+    char text[160];
+    std::snprintf(text, sizeof text, "onset %s excess %+.0f dB covered %.0f ms late %+.1f ms %s",
+                  clock(T / R).c_str(), excess, (copyAt - start) * 1000.0 / R, (copyAt - T) * 1000.0 / R,
+                  fixes.back().plosive ? "into the plosive" : "handed back");
+    std::string steps;
+    for (size_t i = 0; i < fixes.back().swaps.size(); ++i)
+    {
+      // The two over the fade, and how far apart (dB, root mean square).
+      const auto &f = fixes.back();
+      const long long x0 = f.swaps[i], la = f.leads[i], lb = i + 1 < f.leads.size() ? f.leads[i + 1] : 0;
+      double ea = 0.0, eb = 0.0, ed = 0.0;
+      for (long long k = 0; k < F; ++k)
+      {
+        const double u = src(x0 + k - f.shift + la), v = src(x0 + k - f.shift + lb);
+        ea += u * u;
+        eb += v * v;
+        ed += (u - v) * (u - v);
+      }
+      char one[128];
+      std::snprintf(one, sizeof one, " | %+.2f ms at %.1f ms before (%.0f/%.0f dB, apart %.0f dB)", la * 1000.0 / R,
+                    (copyAt - x0) * 1000.0 / R, decibels(ea / F), decibels(eb / F), decibels(ed / F));
+      steps += one;
+    }
+    char more[48];
+    std::snprintf(more, sizeof more, " (late %+.0f dB)", fixes.back().again);
+    say(std::string(text) + more + steps);
+  }
+  // Every fix fades from the run as it stood before any of them.
+  for (auto &fix : fixes)
+    for (long long x = fix.a; x < fix.end; ++x)
+      fix.base.push_back(rendered[x - first]);
+  for (const auto &fix : fixes)
+    for (long long x = fix.a; x < fix.end; ++x)
+    {
+      const double b = fix.base[static_cast<size_t>(x - fix.a)];
+      double r = src(x - fix.shift);
+      if (!fix.swaps.empty() && x < fix.swaps.back() + F)
+      {
+        size_t i = 0;
+        while (i + 1 < fix.swaps.size() && x >= fix.swaps[i] + F)
+          ++i;
+        const long long a = fix.leads[i], b = i + 1 < fix.leads.size() ? fix.leads[i + 1] : 0;
+        const double v = std::clamp(static_cast<double>(x - fix.swaps[i]) / F, 0.0, 1.0);
+        r = (1.0 - v) * src(x - fix.shift + a) + v * src(x - fix.shift + b);
+      }
+      if (x < fix.a + 2 * F)
+      {
+        const double v = static_cast<double>(x - fix.a) / (2 * F);
+        put(x, (1.0 - v) * b + v * r);
+      }
+      else if (fix.plosive || x < fix.h)
+        put(x, r);
+      else
+      {
+        const double v = static_cast<double>(x - fix.h) / (2 * F);
+        put(x, (1.0 - v) * r + v * b);
+      }
+    }
+}
+} // namespace fill
+} // namespace warp

@@ -249,6 +249,9 @@ void toolbarEndsWhereItShould()
   const double halfway = toolbar.getProgress();
   CHECK(std::abs(halfway - (ranOut + (1.0 - ranOut) * 0.5)) < 0.01);
   toolbar.endRenderWait();
+  // Full at once, from the half it was at: eased there it took 65-100 ms
+  // from 85-95% (2026-12-08).
+  CHECK(toolbar.getProgress() >= 1.0f);
   pump(400); // full, but never drawn (no window): it waits for that
   CHECK(toolbar.isShowingProgress());
   toolbar.createComponentSnapshot(toolbar.getLocalBounds()); // drawn full now

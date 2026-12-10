@@ -4,6 +4,7 @@
 // together by renderWarpedSource.
 #include "TestAssert.h"
 
+#include "../Source/Audio/Synthesis/BreathSplice.h"
 #include "../Source/Audio/Synthesis/NoiseStretch.h"
 #include "../Source/Audio/Synthesis/OverlapStretch.h"
 #include "../Source/Audio/Synthesis/SourceKinds.h"
@@ -341,6 +342,266 @@ void kindsComeFromTheBreathLabelsAndTheFry()
   CHECK(warp::sourceKinds(audio)[22] == static_cast<std::uint8_t>(warp::SourceKind::Noise));
 }
 
+// ---- BreathSplice -------------------------------------------------------------
+
+// Timeline samples [first, first + length) playing the recording from
+// `start` at `ratio` (timeline over recording).
+std::vector<float> spliced(const std::vector<float> &source, int first, int length,
+                           double start, double ratio, int *splices = nullptr,
+                           int bodyFirst = -1, int bodyLast = -1)
+{
+  std::vector<float> out(static_cast<size_t>(length), 9.0f);
+  const auto inputAt = [&](double t) { return start + (t - first) / ratio; };
+  warp::BreathSpliceSettings settings;
+  settings.bodyFirst = bodyFirst;
+  settings.bodyLast = bodyLast;
+  const int made = warp::breathSplice(source.data(), static_cast<int>(source.size()), inputAt,
+                                      first, first + length, out.data(), settings);
+  if (splices != nullptr)
+    *splices = made;
+  return out;
+}
+
+void spliceAtUnityIsTheRecording()
+{
+  const auto source = whiteNoise(88200);
+  int splices = -2;
+  const auto out = spliced(source, 30000, 13230, 20000.0, 1.0, &splices);
+  CHECK(splices == 0);
+  for (int i = 0; i < 13230; ++i)
+    CHECK(out[static_cast<size_t>(i)] == source[static_cast<size_t>(20000 + i)]);
+}
+
+// Samples of `out` (timeline from `first`) that are the recording at neither
+// the start's offset nor the end's, and where the first sample at the end's
+// offset is after the last at the start's.
+void copiedSides(const std::vector<float> &source, const std::vector<float> &out, int first,
+                 long long startOffset, long long endOffset, int &neither, bool &inOrder)
+{
+  neither = 0;
+  int lastStart = -1, firstEnd = static_cast<int>(out.size());
+  for (int i = 0; i < static_cast<int>(out.size()); ++i)
+  {
+    const long long a = first + i + startOffset, b = first + i + endOffset;
+    const bool isA = a >= 0 && a < static_cast<long long>(source.size()) &&
+                     out[static_cast<size_t>(i)] == source[static_cast<size_t>(a)];
+    const bool isB = b >= 0 && b < static_cast<long long>(source.size()) &&
+                     out[static_cast<size_t>(i)] == source[static_cast<size_t>(b)];
+    if (isA)
+      lastStart = i;
+    if (isB)
+      firstEnd = std::min(firstEnd, i);
+    neither += !isA && !isB;
+  }
+  inOrder = lastStart < firstEnd;
+}
+
+void aSqueezedBreathIsTheRecordingSpliced()
+{
+  // 0.977x, the breath the user heard (2026-12-08): 0.3 s needs 7 ms less,
+  // one splice; the rest is the recording, meeting the map at both ends.
+  const auto source = whiteNoise(88200);
+  const int first = 30000, length = 13230;
+  int splices = -2;
+  const auto out = spliced(source, first, length, 20000.0, 0.977, &splices);
+  const long long startOffset = 20000 - first;
+  const long long endOffset = std::llround(20000.0 + length / 0.977) - (first + length);
+  int neither = 0;
+  bool inOrder = false;
+  copiedSides(source, out, first, startOffset, endOffset, neither, inOrder);
+  const int fade = static_cast<int>(0.010 * kRate);
+  std::printf("splice 0.977x: %d splice, %d of %d samples neither side's copy\n", splices,
+              neither, length);
+  CHECK(splices == 1);
+  CHECK(neither <= fade);
+  CHECK(inOrder);
+}
+
+void aStretchedBreathKeepsItsLevelAcrossItsSplices()
+{
+  // 1.33x: 0.3 s needs 74 ms more, two splices of at most 40 ms played again.
+  const auto source = whiteNoise(88200);
+  const int first = 30000, length = 13230;
+  int splices = -2;
+  const auto out = spliced(source, first, length, 20000.0, 1.33, &splices);
+  const long long startOffset = 20000 - first;
+  const long long endOffset = std::llround(20000.0 + length / 1.33) - (first + length);
+  int neither = 0;
+  bool inOrder = false;
+  copiedSides(source, out, first, startOffset, endOffset, neither, inOrder);
+  const int window = static_cast<int>(0.010 * kRate);
+  double lowest = 1.0e9, highest = -1.0e9, lowestIn = 1.0e9, highestIn = -1.0e9;
+  for (int i = 0; i + window <= length; i += window / 4)
+  {
+    const double db = rmsDb(out.data(), i, i + window);
+    lowest = std::min(lowest, db);
+    highest = std::max(highest, db);
+    const double in = rmsDb(source.data(), 20000 + i, 20000 + i + window);
+    lowestIn = std::min(lowestIn, in);
+    highestIn = std::max(highestIn, in);
+  }
+  std::printf("splice 1.33x: %d splices, %d samples in fades; 10 ms levels %.2f to %.2f dB "
+              "(the recording %.2f to %.2f)\n",
+              splices, neither, lowest, highest, lowestIn, highestIn);
+  // The piece between the two splices is the recording at an offset of its
+  // own: count as copied what is the recording at any offset in between.
+  int copied = 0;
+  for (int i = 0; i < length; ++i)
+    for (long long o = endOffset; o <= startOffset; ++o)
+      if (out[static_cast<size_t>(i)] == source[static_cast<size_t>(first + i + o)])
+      {
+        ++copied;
+        break;
+      }
+  std::printf("splice 1.33x: %d of %d samples the recording\n", copied, length);
+  CHECK(splices == 2);
+  CHECK(length - copied <= 2 * window);
+  CHECK(lowest > lowestIn - 0.5);
+  CHECK(highest < highestIn + 0.5);
+}
+
+void aSpliceGoesWhereTheBreathIsQuiet()
+{
+  // A breath 12 dB quieter for 20 ms in the middle: the one splice it needs
+  // goes there, not where it is loud. (30 dB under, it is no longer the
+  // breath but a pause in it, and left alone: aSpliceStaysInsideTheBreath.)
+  auto source = whiteNoise(88200);
+  const int quietFrom = 20000 + 6000, quietTo = quietFrom + 882;
+  for (int i = quietFrom; i < quietTo; ++i)
+    source[static_cast<size_t>(i)] *= 0.25f;
+  const int first = 30000, length = 13230;
+  const auto out = spliced(source, first, length, 20000.0, 0.977);
+  const long long startOffset = 20000 - first;
+  int where = -1;
+  for (int i = 0; i < length && where < 0; ++i)
+    if (out[static_cast<size_t>(i)] != source[static_cast<size_t>(first + i + startOffset)])
+      where = first + i + static_cast<int>(startOffset);
+  std::printf("splice: starts at recording sample %d, the quiet part %d to %d\n", where,
+              quietFrom, quietTo);
+  CHECK(where >= quietFrom - 10 && where + 441 <= quietTo + 10);
+}
+
+// A sibilant with a little quiet before it, stretched to 1.22x (as the
+// "tsu" in 少女レイ, 2026-12-08: spliced in the quiet before it, it played its
+// start, the quiet and its start again - a gap). The splice goes inside the
+// sibilant: from where it starts to where it ends it never drops out.
+void aSpliceStaysInsideTheBreath()
+{
+  auto source = whiteNoise(88200);
+  const int start = 20000, quiet = 882, loud = 4851, after = 441; // 20, 110, 10 ms
+  for (int i = 0; i < static_cast<int>(source.size()); ++i)
+    if (i < start + quiet || i >= start + quiet + loud)
+      source[static_cast<size_t>(i)] *= 0.001f; // -60 dB
+  const int first = 30000, length = static_cast<int>(std::lround((quiet + loud + after) * 1.22));
+  int splices = -2;
+  const auto out = spliced(source, first, length, static_cast<double>(start), 1.22, &splices);
+  const int window = static_cast<int>(0.0025 * kRate);
+  const double body = rmsDb(source.data(), start + quiet, start + quiet + loud);
+  int onset = -1, end = -1;
+  for (int i = 0; i + window <= length; i += window / 2)
+    if (rmsDb(out.data(), i, i + window) > body - 6.0)
+    {
+      if (onset < 0)
+        onset = i;
+      end = i;
+    }
+  double lowest = 1.0e9;
+  for (int i = onset; i <= end; i += window / 2)
+    lowest = std::min(lowest, rmsDb(out.data(), i, i + window));
+  std::printf("splice in a sibilant: %d splice(s); %.1f to %.1f ms loud, lowest there %.1f dB "
+              "under its level\n",
+              splices, 1000.0 * onset / kRate, 1000.0 * (end + window) / kRate, body - lowest);
+  CHECK(splices == 1);
+  CHECK(onset >= 0 && lowest > body - 7.0);
+  // Longer by the stretch: 110 ms at 1.22x.
+  CHECK((end + window - onset) > static_cast<int>(1.15 * loud));
+}
+
+// A breath starting late in its span (60 ms of quiet first), stretched
+// 1.3x: both its splices go into the breath, and the breath is played
+// longer by both.
+void aBreathStartingLateIsSplicedWhereItIs()
+{
+  auto source = whiteNoise(88200);
+  const int start = 20000, quiet = 2646, loud = 6174, after = 441; // 60, 140, 10 ms
+  for (int i = 0; i < static_cast<int>(source.size()); ++i)
+    if (i < start + quiet || i >= start + quiet + loud)
+      source[static_cast<size_t>(i)] *= 0.001f;
+  const int first = 30000, length = static_cast<int>(std::lround((quiet + loud + after) * 1.3));
+  int splices = -2;
+  const auto out = spliced(source, first, length, static_cast<double>(start), 1.3, &splices);
+  const int window = static_cast<int>(0.0025 * kRate);
+  const double body = rmsDb(source.data(), start + quiet, start + quiet + loud);
+  int onset = -1, end = -1;
+  for (int i = 0; i + window <= length; i += window / 2)
+    if (rmsDb(out.data(), i, i + window) > body - 6.0)
+    {
+      if (onset < 0)
+        onset = i;
+      end = i + window;
+    }
+  std::printf("breath starting late: %d splice(s), the breath %.1f ms (the recording %.1f)\n",
+              splices, 1000.0 * (end - onset) / kRate, 1000.0 * loud / kRate);
+  CHECK(splices == 2);
+  // Both splices' 63 ms in the breath, not in the quiet before it.
+  CHECK(end - onset > static_cast<int>(1.4 * loud));
+}
+
+// The span reaches back into the end of the vowel before the sibilant
+// (its fade-in), 10 dB under it and repeating itself - here exactly once
+// per jump, so it lines up with itself across one, the least difference
+// there is. It is not the breath as labelled, so no splice takes it up: the
+// sibilant starts where the copy has it, not a jump later (少女レイ "tsu",
+// 2026-12-08).
+void aSpliceKeepsToTheBreathAsLabelled()
+{
+  const int start = 20000, tail = 1764, loud = 4851; // 40 ms of vowel, 110 ms of sibilant
+  const int first = 30000, length = static_cast<int>(std::lround((tail + loud) * 1.22));
+  const double ratio = 1.22;
+  const long long jump = (std::llround(start + length / ratio) - (first + length)) - (start - first);
+  auto source = whiteNoise(88200);
+  for (int i = 0; i < static_cast<int>(source.size()); ++i)
+  {
+    if (i >= start + tail && i < start + tail + loud)
+      continue;
+    source[static_cast<size_t>(i)] =
+        i < start + tail
+            ? static_cast<float>(0.18 * std::sin(2.0 * kPi * i / static_cast<double>(std::llabs(jump))))
+            : 0.0f;
+  }
+  const int labelFirst = first + static_cast<int>(std::lround(tail * ratio));
+  int splices = -2;
+  const auto out = spliced(source, first, length, static_cast<double>(start), ratio, &splices,
+                           labelFirst, first + length);
+  // Where the sibilant starts in the output: the first sample past the
+  // vowel's end that is the sibilant's.
+  int starts = -1;
+  for (int i = 0; i < length && starts < 0; ++i)
+    for (long long o = jump; o <= 0 && starts < 0; ++o)
+    {
+      const long long at = first + i + (start - first) + o;
+      if (at >= start + tail && at < start + tail + 4 &&
+          out[static_cast<size_t>(i)] == source[static_cast<size_t>(at)])
+        starts = i;
+    }
+  // The copy plays the vowel's end as recorded up to it (40 ms in), not
+  // again: a splice there put it 33 ms later.
+  std::printf("splice before a labelled sibilant: %d splice(s), jump %lld, the sibilant starts "
+              "%.1f ms in (as recorded %.1f)\n",
+              splices, jump, 1000.0 * starts / kRate, 1000.0 * tail / kRate);
+  CHECK(splices == 1);
+  CHECK(starts >= 0 && std::abs(starts - tail) < static_cast<int>(0.002 * kRate));
+}
+
+void aSpanTooShortForItsSplicesIsLeftAlone()
+{
+  const auto source = whiteNoise(88200);
+  int splices = 0;
+  const auto out = spliced(source, 30000, 800, 20000.0, 1.4, &splices);
+  CHECK(splices == -1);
+  CHECK(std::all_of(out.begin(), out.end(), [](float v) { return v == 9.0f; }));
+}
+
 // ---- the three together -------------------------------------------------------
 
 struct Layout
@@ -373,11 +634,13 @@ std::vector<std::uint8_t> kindsBetween(int samples, double from, double to,
 }
 
 std::vector<float> render(const std::vector<float> &source, const warp::WarpMap &map,
-                          const std::vector<std::uint8_t> *kinds)
+                          const std::vector<std::uint8_t> *kinds,
+                          double breathSpliceMostRatio = warp::WarpedSourceSettings{}.breathSpliceMostRatio)
 {
   std::vector<float> out(source.size());
   warp::WarpedSourceSettings settings;
   settings.kinds = kinds;
+  settings.breathSpliceMostRatio = breathSpliceMostRatio;
   warp::renderWarpedSource(source.data(), static_cast<int>(source.size()), map, out.data(),
                            static_cast<int>(out.size()), settings);
   return out;
@@ -504,10 +767,11 @@ void fryMeetsTheVoiceWithoutADip()
 
 void aBreathCutByAnAnchorKeepsItsLevel()
 {
-  // A breath with the anchor at 1 s in the middle of it: the recording up to
-  // the anchor, its noise made again past it. Two noises that have nothing
-  // to do with each other meet there, and a plain crossfade between them
-  // sags by 3 dB (heard as a flutter in the breath).
+  // A breath with the anchor at 1 s in the middle of it, stretched further
+  // than it is spliced: the recording up to the anchor, its noise made again
+  // past it. Two noises that have nothing to do with each other meet there,
+  // and a plain crossfade between them sags by 3 dB (heard as a flutter in
+  // the breath).
   const int samples = 5 * 44100;
   auto source = voice(samples);
   Noise noise;
@@ -515,7 +779,7 @@ void aBreathCutByAnAnchorKeepsItsLevel()
     source[static_cast<size_t>(i)] = 0.05f * noise.next();
   const auto layout = stretchedInTheMiddle(samples);
   const auto kinds = kindsBetween(samples, 0.60, 1.40, warp::SourceKind::Noise);
-  const auto laid = render(source, layout.map, &kinds);
+  const auto laid = render(source, layout.map, &kinds, 0.0);
 
   const int anchor = static_cast<int>(1.0 * kRate), window = static_cast<int>(0.010 * kRate);
   const double level = rmsDb(source.data(), static_cast<int>(0.7 * kRate),
@@ -548,6 +812,184 @@ void aBreathCutByAnAnchorKeepsItsLevel()
   // down with a plain crossfade at the anchor).
   CHECK(lowest > lowestAway - 0.5);
   CHECK(highest < highestAway + 0.5);
+}
+
+// A quiet sibilant between two loud vowels, a little silence before it,
+// stretched 1.3x: it is played longer and does not drop out once it has
+// started, and none of it plays twice (少女レイ
+// "tsu", 2026-12-08). Labelled from where it starts, as an affricate is
+// told by its burst there (StretchFill.h): labelled with the silence, it
+// would be a breath, its gap made again.
+void aSibilantBetweenVowelsIsSplicedWithinItself()
+{
+  const int samples = 5 * 44100;
+  auto source = voice(samples);
+  Noise noise;
+  const int quietFrom = static_cast<int>(1.40 * kRate), from = static_cast<int>(1.42 * kRate),
+            to = static_cast<int>(1.52 * kRate);
+  // A hiss, as a "ts" is (99 - 100% of it over 4 kHz, StretchFill.h): the
+  // second difference of white noise. White noise itself after the quiet
+  // would be a plosive's aspiration, filled instead of spliced.
+  float last = 0.0f, beforeLast = 0.0f;
+  for (int i = quietFrom; i < to; ++i)
+  {
+    const float n = noise.next();
+    source[static_cast<size_t>(i)] =
+        i < from ? 0.0002f * n : 0.004f * (n - 2.0f * last + beforeLast);
+    beforeLast = last;
+    last = n;
+  }
+  const auto layout = stretchedInTheMiddle(samples);
+  const auto kinds = kindsBetween(samples, 1.42, 1.52, warp::SourceKind::Noise);
+  const auto laid = render(source, layout.map, &kinds);
+  const double body = rmsDb(source.data(), from, to);
+  const int window = static_cast<int>(0.0025 * kRate);
+  // From where the sibilant starts (past the silence before it, as recorded).
+  const int lookFrom = static_cast<int>(layout.map.destinationAt(1.42 * layout.second) * kHop);
+  const int lookTo = static_cast<int>(layout.map.destinationAt(1.52 * layout.second) * kHop);
+  int onset = -1, end = -1;
+  for (int i = lookFrom; i + window <= lookTo; i += window / 2)
+    if (std::abs(rmsDb(laid.data(), i, i + window) - body) < 6.0)
+    {
+      if (onset < 0)
+        onset = i;
+      end = i + window;
+    }
+  double lowest = 1.0e9;
+  for (int i = onset; i + window <= end; i += window / 2)
+    lowest = std::min(lowest, rmsDb(laid.data(), i, i + window) - body);
+  // And no stretch of it plays twice: every 5 ms of it against the 8 to 40
+  // ms before it. Spliced, a piece of a "ts" came again 20 - 31 ms on, heard
+  // as a short-period flutter ("tsu" 1:00.549 of 少女レイ 1.40x, 2026-12-09):
+  // its middle is made again since (StretchFill), as the user chose.
+  double again = 0.0;
+  const int piece = static_cast<int>(0.005 * kRate);
+  for (int i = onset + static_cast<int>(0.040 * kRate); i + piece <= end; i += piece / 4)
+    for (int lag = static_cast<int>(0.008 * kRate); lag <= static_cast<int>(0.040 * kRate); ++lag)
+    {
+      double xy = 0.0, xx = 0.0, yy = 0.0;
+      for (int k = 0; k < piece; ++k)
+      {
+        const double u = laid[static_cast<size_t>(i + k)], v = laid[static_cast<size_t>(i + k - lag)];
+        xy += u * v;
+        xx += u * u;
+        yy += v * v;
+      }
+      if (xx > 0.0 && yy > 0.0)
+        again = std::max(again, xy / std::sqrt(xx * yy));
+    }
+  std::printf("sibilant between vowels at 1.3x: %.1f ms long (the recording %.1f), lowest "
+              "%.1f dB, most like itself 8 - 40 ms before %.2f\n",
+              1000.0 * (end - onset) / kRate, 1000.0 * (to - from) / kRate, lowest, again);
+  CHECK(again < 0.9);
+  CHECK(onset >= 0);
+  CHECK(end - onset > static_cast<int>(1.2 * (to - from)));
+  CHECK(lowest > -6.0);
+}
+
+// As the "tsu" in 少女レイ (2026-12-08): the vowel before it dies away
+// into it, 10 dB under the sibilant - by level, the breath's own quieter
+// part - and on under its start; the sibilant is labelled from where it
+// starts. Played again, that end of the
+// vowel put the sibilant's start off the map, twice: the splice keeps to
+// the labelled sibilant.
+void aSibilantAfterAFadingVowelIsSplicedWithinItsLabel()
+{
+  const int samples = 5 * 44100;
+  auto source = voice(samples);
+  Noise noise;
+  const int tailFrom = static_cast<int>(1.38 * kRate), from = static_cast<int>(1.42 * kRate),
+            to = static_cast<int>(1.52 * kRate);
+  // The vowel's end, 10 dB under the sibilant, goes on under its first
+  // 20 ms, fading out, as the sibilant comes in over 20 ms.
+  const int tailTo = from + static_cast<int>(0.020 * kRate), rise = static_cast<int>(0.020 * kRate);
+  for (int i = tailFrom; i < to; ++i)
+  {
+    const float tail = i < from ? 0.02f
+                       : i < tailTo ? 0.02f * static_cast<float>(tailTo - i) / (tailTo - from)
+                                    : 0.0f;
+    const float hiss = i < from ? 0.0f : 0.02f * std::min(1.0f, static_cast<float>(i - from) / rise);
+    source[static_cast<size_t>(i)] = tail * source[static_cast<size_t>(i)] + hiss * noise.next();
+  }
+  const auto layout = stretchedInTheMiddle(samples);
+  const auto kinds = kindsBetween(samples, 1.42, 1.52, warp::SourceKind::Noise);
+  const auto laid = render(source, layout.map, &kinds);
+  // The sibilant's high band (first difference), 2.5 ms windows, from where
+  // it starts on the map: it never drops out once started.
+  const auto bright = [&](const std::vector<float> &x, int at, int n) {
+    double e = 0.0;
+    for (int i = at; i < at + n; ++i)
+    {
+      const double d = static_cast<double>(x[static_cast<size_t>(i)]) - x[static_cast<size_t>(i - 1)];
+      e += d * d;
+    }
+    return 10.0 * std::log10(e / n + 1.0e-20);
+  };
+  const int window = static_cast<int>(0.0025 * kRate);
+  const double body = bright(source, from, to - from);
+  const int lookFrom = static_cast<int>(layout.map.destinationAt(1.42 * layout.second) * kHop);
+  const int lookTo = static_cast<int>(layout.map.destinationAt(1.52 * layout.second) * kHop);
+  int onset = -1, end = -1;
+  for (int i = lookFrom - window; i + window <= lookTo; i += window / 2)
+    if (bright(laid, i, window) > body - 6.0)
+    {
+      if (onset < 0)
+        onset = i;
+      end = i + window;
+    }
+  double lowest = 1.0e9;
+  for (int i = onset; i + window <= end; i += window / 2)
+    lowest = std::min(lowest, bright(laid, i, window) - body);
+  std::printf("sibilant after a fading vowel at 1.3x: starts %.1f ms off the map, %.1f ms long "
+              "(the recording %.1f), lowest %.1f dB\n",
+              1000.0 * (onset - lookFrom) / kRate, 1000.0 * (end - onset) / kRate,
+              1000.0 * (to - from) / kRate, lowest);
+  CHECK(onset >= 0 && std::abs(onset - lookFrom) < static_cast<int>(0.010 * kRate));
+  CHECK(lowest > -10.0);
+  CHECK(end - onset > static_cast<int>(1.2 * (to - from)));
+}
+
+void aSplicedBreathGoesOnPastTheAnchorAsRecorded()
+{
+  // The same breath, spliced: past the anchor it is the recording going on,
+  // up to its first splice, and its level stays the recording's throughout.
+  const int samples = 5 * 44100;
+  auto source = voice(samples);
+  Noise noise;
+  for (int i = static_cast<int>(0.58 * kRate); i < static_cast<int>(1.42 * kRate); ++i)
+    source[static_cast<size_t>(i)] = 0.05f * noise.next();
+  const auto layout = stretchedInTheMiddle(samples);
+  const auto kinds = kindsBetween(samples, 0.60, 1.40, warp::SourceKind::Noise);
+  const auto laid = render(source, layout.map, &kinds);
+  const int anchor = static_cast<int>(1.0 * kRate), window = static_cast<int>(0.010 * kRate);
+  int same = 0;
+  for (int i = anchor - static_cast<int>(0.03 * kRate); i < anchor + static_cast<int>(0.03 * kRate); ++i)
+    // (Within float rounding: the mix takes sample + 1 * (copy - sample).)
+    same += std::abs(laid[static_cast<size_t>(i)] - source[static_cast<size_t>(i)]) < 1.0e-7f;
+  const double level = rmsDb(source.data(), static_cast<int>(0.7 * kRate),
+                             static_cast<int>(0.9 * kRate));
+  double lowest = 1.0e9, highest = -1.0e9;
+  const int end = static_cast<int>(layout.map.destinationAt(1.38 * layout.second) * kHop);
+  for (int i = static_cast<int>(0.7 * kRate); i + window <= end; i += window / 4)
+  {
+    const double db = rmsDb(laid.data(), i, i + window) - level;
+    lowest = std::min(lowest, db);
+    highest = std::max(highest, db);
+  }
+  double lowestIn = 1.0e9, highestIn = -1.0e9;
+  for (int i = static_cast<int>(0.7 * kRate); i + window <= static_cast<int>(1.38 * kRate);
+       i += window / 4)
+  {
+    const double db = rmsDb(source.data(), i, i + window) - level;
+    lowestIn = std::min(lowestIn, db);
+    highestIn = std::max(highestIn, db);
+  }
+  std::printf("spliced breath across an anchor: %d of %d samples around it the recording; "
+              "10 ms levels %.2f to %.2f dB (the recording %.2f to %.2f)\n",
+              same, static_cast<int>(0.06 * kRate), lowest, highest, lowestIn, highestIn);
+  CHECK(same == static_cast<int>(0.06 * kRate));
+  CHECK(lowest > lowestIn - 0.5);
+  CHECK(highest < highestIn + 0.5);
 }
 
 void aBreathIsTheSameNoiseWhateverElseMoves()
@@ -586,6 +1028,337 @@ void nothingStretchedIsStillTheRecording()
 }
 } // namespace
 
+// The level of the first difference of `x` over [from, to): its highs.
+double highsDb(const std::vector<float> &x, int from, int to)
+{
+  double sum = 0.0;
+  for (int i = std::max(1, from); i < to; ++i)
+  {
+    const double d = static_cast<double>(x[static_cast<size_t>(i)]) - x[static_cast<size_t>(i - 1)];
+    sum += d * d;
+  }
+  return 10.0 * std::log10(sum / std::max(1, to - from) + 1.0e-20);
+}
+
+// As the "ki" in 少女レイ (2026-12-08, 1.23x): a low thump, quiet in its
+// highs, then the burst of a "k" 7 ms into its label and its aspiration.
+// signalsmith smeared the burst 20 ms ahead of itself into the thump (its
+// highs 10 - 13 dB over the recording's); the recording takes over through
+// the quiet before the label instead, and meets the map where the label
+// starts, so the burst stays where the map puts it.
+void aBurstIsNotHeardAheadOfItself()
+{
+  const int samples = 5 * 44100;
+  auto source = voice(samples);
+  Noise noise;
+  const int thumpFrom = static_cast<int>(1.30 * kRate), burst = static_cast<int>(1.452 * kRate),
+            to = static_cast<int>(1.55 * kRate);
+  for (int i = thumpFrom; i < to; ++i)
+  {
+    if (i < burst)
+      source[static_cast<size_t>(i)] =
+          static_cast<float>(0.01 * std::sin(2 * kPi * 30.0 * (i - thumpFrom) / kRate));
+    else
+      source[static_cast<size_t>(i)] = static_cast<float>(
+          (0.008 + 0.15 * std::exp(-(i - burst) / (0.002 * kRate))) * noise.next());
+  }
+  const auto layout = stretchedInTheMiddle(samples);
+  const auto kinds = kindsBetween(samples, 1.445, 1.55, warp::SourceKind::Noise);
+  const auto laid = render(source, layout.map, &kinds);
+
+  const int burstAt = static_cast<int>(
+      std::lround(layout.map.destinationAt(1.452 * layout.second) * kHop));
+  const int ahead = static_cast<int>(0.025 * kRate), gap = static_cast<int>(0.002 * kRate);
+  const double heard = highsDb(laid, burstAt - ahead, burstAt - gap);
+  const double recorded = highsDb(source, burst - ahead, burst - gap);
+  // Where the burst comes: the first sample at half its peak. A splice's
+  // copy runs at rate 1 from where the label starts on the map (a frame
+  // sits on its centre), as the recording has it.
+  const double labelFrame = std::ceil(1.445 * kRate / kHop) - 0.5;
+  const int expected = static_cast<int>(
+      std::lround(layout.map.destinationAt(labelFrame) * kHop + (burst - labelFrame * kHop)));
+  int onset = -1;
+  for (int i = burstAt - ahead; i < burstAt + ahead && onset < 0; ++i)
+    if (std::abs(laid[static_cast<size_t>(i)]) > 0.075f)
+      onset = i;
+  std::printf("burst at 1.3x: highs before it %.1f dB (the recording %.1f), it comes %.2f ms "
+              "off the label's start on the map plus its place in the label\n",
+              heard, recorded, 1000.0 * (onset - expected) / kRate);
+  CHECK(heard < recorded + 3.0);
+  CHECK(onset >= 0);
+  CHECK(std::abs(onset - expected) <= static_cast<int>(0.0005 * kRate));
+}
+
+
+// As "back" in 少女レイ (1.50x, 5:12.536, 2026-12-10): a vowel, a closure,
+// then a weak "k" 7 ms into a noise label. The lead-in plays the recording at
+// rate 1 and meets the map where the label starts, so it plays from further
+// back than the map is where it starts: at 1.5x a third of it again. It was
+// found quiet by the recording where the map was, its first 8 ms never
+// looked at, and it played the vowel's end there once more (the user: the
+// "a" pasted again). Quiet now by what it plays.
+void aLeadInDoesNotPlayTheVowelAgain()
+{
+  const int samples = 5 * 44100;
+  auto source = voice(samples);
+  Noise noise;
+  const int vowelEnd = static_cast<int>(1.406 * kRate), burst = static_cast<int>(1.452 * kRate),
+            to = static_cast<int>(1.75 * kRate), fall = static_cast<int>(0.003 * kRate);
+  for (int i = vowelEnd - fall; i < to; ++i)
+  {
+    double v = 0.0;
+    if (i < vowelEnd)
+      v = source[static_cast<size_t>(i)] * 0.5 * (1.0 + std::cos(kPi * (i - vowelEnd + fall) / fall));
+    else if (i >= burst)
+      v = (0.008 + 0.15 * std::exp(-(i - burst) / (0.002 * kRate))) * noise.next();
+    source[static_cast<size_t>(i)] = static_cast<float>(v);
+  }
+  // Seconds 1..2 stretched to 1.48 s (a lead-in is the splice's, to 1.5x).
+  warp::WarpMap map(static_cast<double>(samples) / kHop);
+  const double second = kRate / kHop;
+  map.addAnchorAtSource(1.0 * second);
+  const int k = map.addAnchorAtSource(2.0 * second);
+  map.addAnchorAtSource(4.0 * second);
+  map.moveAnchor(k, 2.48 * second);
+  const auto kinds = kindsBetween(samples, 1.445, 1.75, warp::SourceKind::Noise);
+  const auto laid = render(source, map, &kinds);
+
+  const int endAt = static_cast<int>(std::lround(map.destinationAt(1.406 * second) * kHop));
+  const int burstAt = static_cast<int>(std::lround(map.destinationAt(1.452 * second) * kHop));
+  // Once the vowel has ended on the map, its highs only fall: the most they
+  // rise again over the lowest they fell to (3 ms at a time, every 1 ms),
+  // up to 25 ms before the burst.
+  const int w = static_cast<int>(0.003 * kRate);
+  double lowest = 0.0, again = 0.0;
+  for (int i = endAt; i + w <= burstAt - static_cast<int>(0.025 * kRate); i += w / 3)
+  {
+    const double level = highsDb(laid, i, i + w);
+    lowest = std::min(lowest, level);
+    again = std::max(again, level - lowest);
+  }
+  std::printf("lead-in at 1.48x: after the vowel ends its highs rise again by %.1f dB\n", again);
+  CHECK(again < 8.0);
+}
+
+// An inhale whose noise fades out over its last 40 ms while a low rumble
+// under it goes on as loud, then 50 ms of the rumble alone, then a
+// sibilant, all one span stretched to 1.23x (少女レイ 44.5 - 44.94 s,
+// 2026-12-09). By its whole level the fading end passed for the breath, and
+// a splice played it again: the inhale, nothing, a little of it once more -
+// "two pieces". Measured by its highs the splices keep to the inhale's body
+// and to the sibilant: the inhale ends once, the quiet after it is as long
+// as recorded, and no piece of the recording is heard three times.
+void anInhalesFadingEndIsNotPlayedAgain()
+{
+  const int start = 20000;
+  const int body = 8379, fading = 1764, gap = 2205, sibilant = 7938; // 190, 40, 50, 180 ms
+  const int breathEnd = start + body + fading, sibilantFrom = breathEnd + gap;
+  const int recorded = body + fading + gap + sibilant;
+  auto source = whiteNoise(88200);
+  for (int i = 0; i < static_cast<int>(source.size()); ++i)
+  {
+    double gain = 0.0;
+    if (i >= start && i < start + body)
+      gain = 0.1;
+    else if (i >= start + body && i < breathEnd)
+      gain = 0.1 * std::pow(10.0, -40.0 * (i - start - body) / fading / 20.0);
+    else if (i >= sibilantFrom && i < sibilantFrom + sibilant)
+      gain = 0.3;
+    // The rumble, 12 dB under the inhale.
+    const double rumble = 0.025 * std::sqrt(2.0) * std::sin(2.0 * kPi * 61.3 * i / kRate);
+    source[static_cast<size_t>(i)] = static_cast<float>(gain * source[static_cast<size_t>(i)] * 10.0 + rumble);
+  }
+  const double ratio = 1.23;
+  const int first = 30000, length = static_cast<int>(std::lround(recorded * ratio));
+  int splices = -2;
+  const auto out = spliced(source, first, length, static_cast<double>(start), ratio, &splices);
+
+  // The highs, 2.5 ms at a time.
+  const int window = static_cast<int>(0.0025 * kRate);
+  const auto highs = [&](const float *x, int from)
+  {
+    double e = 0.0;
+    for (int i = from; i < from + window; ++i)
+    {
+      const double d = static_cast<double>(x[i]) - x[i - 1];
+      e += d * d;
+    }
+    return 10.0 * std::log10(e / window + 1.0e-20);
+  };
+  const double breathLevel = highs(source.data(), start + body / 2);
+  const double sibilantLevel = highs(source.data(), sibilantFrom + sibilant / 2);
+  // Where the inhale is heard (within 10 dB of its body), where it starts
+  // again after it stopped, and where the sibilant starts.
+  int ends = 0, onset = -1, lastBreath = -1;
+  bool heard = false;
+  for (int i = 1; i + window <= length; i += window)
+  {
+    const double h = highs(out.data(), i);
+    if (h > sibilantLevel - 6.0)
+    {
+      onset = i;
+      break;
+    }
+    const bool now = h > breathLevel - 10.0;
+    if (heard && !now)
+      ++ends;
+    if (now)
+      lastBreath = i + window;
+    heard = now;
+  }
+  int recordedOnset = -1, recordedLast = -1;
+  for (int i = start; i + window <= start + recorded; i += window)
+  {
+    const double h = highs(source.data(), i);
+    if (h > sibilantLevel - 6.0)
+    {
+      recordedOnset = i - start;
+      break;
+    }
+    if (h > breathLevel - 10.0)
+      recordedLast = i - start + window;
+  }
+  // How many times each recording sample is heard: each output sample is
+  // the recording at one offset or, in a fade, at none.
+  std::vector<int> times(source.size(), 0);
+  const long long startOffset = start - first;
+  const long long endOffset = std::llround(start + length / ratio) - (first + length);
+  for (int i = 0; i < length; ++i)
+    for (long long o = endOffset; o <= startOffset; ++o)
+      if (out[static_cast<size_t>(i)] == source[static_cast<size_t>(first + i + o)])
+      {
+        ++times[static_cast<size_t>(first + i + o)];
+        break;
+      }
+  const int most = *std::max_element(times.begin(), times.end());
+  const double quiet = 1000.0 * (onset - lastBreath) / kRate;
+  const double quietRecorded = 1000.0 * (recordedOnset - recordedLast) / kRate;
+  std::printf("an inhale's fading end: %d splices, the inhale ends %d time(s), %.1f ms before "
+              "the sibilant (recorded %.1f), a sample heard at most %d times\n",
+              splices, ends, quiet, quietRecorded, most);
+  CHECK(splices == 3);
+  CHECK(ends == 1);
+  CHECK(std::abs(quiet - quietRecorded) < 4.0);
+  CHECK(most <= 2);
+}
+
+// A breath where a long run is cut into blocks (WarpedSource.h: no block
+// longer than 5 s of the recording, cut where it is quietest - a breath).
+// Each block spliced the part of the breath it had, in places of its own,
+// and where they crossed over two copies a few ms apart were heard at once
+// (少女レイ 108.3 s, 2026-12-09). Made whole, the breath is the recording
+// everywhere but the gap its one join leaves, made again (StretchFill.h).
+void aBreathWhereTheBlocksMeetIsOneBreath()
+{
+  const int samples = 12 * 44100;
+  auto source = voice(samples);
+  Noise noise;
+  const double from = 3.85, to = 4.15; // where a cut is looked for (4 s: 12 s in three)
+  for (int i = static_cast<int>(from * kRate); i < static_cast<int>(to * kRate); ++i)
+    source[static_cast<size_t>(i)] = 0.03f * noise.next();
+  Layout layout{warp::WarpMap(static_cast<double>(samples) / kHop)};
+  layout.map.addAnchorAtSource(0.5 * layout.second);
+  const int k = layout.map.addAnchorAtSource(6.5 * layout.second);
+  layout.map.addAnchorAtSource(11.5 * layout.second);
+  layout.map.moveAnchor(k, 6.5 * layout.second + 0.23 * 6.0 * layout.second);
+  const auto kinds = kindsBetween(samples, from, to, warp::SourceKind::Noise);
+  warp::RunCache cache;
+  warp::WarpedSourceSettings settings;
+  settings.kinds = &kinds;
+  settings.cache = &cache;
+  std::vector<float> out(static_cast<size_t>(samples) * 2);
+  warp::renderWarpedSource(source.data(), samples, layout.map, out.data(),
+                           static_cast<int>(out.size()), settings);
+
+  // The breath on the timeline, inside the fades into and out of it.
+  const int fade = static_cast<int>(settings.kindFadeSeconds * kRate);
+  const int first = static_cast<int>(layout.map.destinationAt(std::ceil(from * kRate / kHop)) * kHop) + fade;
+  const int last = static_cast<int>(layout.map.destinationAt(std::floor(to * kRate / kHop)) * kHop) - fade;
+  int notCopied = 0, offset = 0;
+  const int reach = static_cast<int>(0.07 * kRate);
+  for (int i = first; i < last; ++i)
+  {
+    const int at = static_cast<int>(std::lround(layout.map.sourceAt(i / static_cast<double>(kHop)) * kHop));
+    const auto is = [&](int d)
+    {
+      const int j = at + d;
+      return j >= 0 && j < samples &&
+             std::abs(out[static_cast<size_t>(i)] - source[static_cast<size_t>(j)]) < 1.0e-7f;
+    };
+    if (is(offset))
+      continue;
+    bool found = false;
+    for (int d = -reach; d <= reach && !found; ++d)
+      if (is(d))
+      {
+        offset = d;
+        found = true;
+      }
+    notCopied += !found;
+  }
+  // 300 ms at 1.23x: 69 ms more, the gap, made again with 10 ms of each half
+  // and a 5 ms fade either side of that.
+  const int extra = static_cast<int>(0.23 * (to - from) * kRate);
+  const int madeAgain = extra + 2 * static_cast<int>(0.010 * kRate) + 2 * static_cast<int>(0.005 * kRate);
+  std::printf("a breath where the blocks meet: %d blocks, %d of %d samples not the recording "
+              "(its gap made again: %d)\n",
+              cache.rendered, notCopied, last - first, madeAgain);
+  CHECK(cache.rendered >= 2);
+  CHECK(notCopied <= madeAgain + 8);
+}
+
+// A breath labelled just long enough to hold one jump and its fade (1.5x:
+// 20 ms played again, a 10 ms fade), so its only splice takes whatever is
+// in it:
+//   Start  the breath starts in it, the quiet before it labelled too (the
+//          "k" at 少女レイ 45.665 s: a splice played it again, "twice as
+//          many", the user, 2026-12-09);
+//   Pop    a low pop 2 ms long in its middle, nothing in the highs (the
+//          "clicking" at the end of an "s", 44.930 s), the breath going on
+//          past the label;
+//   Click  1 ms of highs 15 dB over the breath's in its middle, nothing in
+//          the lows.
+// No splice is made: the span is left to the noise made again.
+enum class InTheBreath { Start, Pop, Click };
+int splicesTaking(InTheBreath what)
+{
+  auto source = whiteNoise(88200);
+  const int start = 20000, quiet = 441, breath = 1323 + 8; // 10 ms, 30 ms
+  const int middle = start + quiet + 600;
+  for (int i = 0; i < static_cast<int>(source.size()); ++i)
+  {
+    const bool inBreath = what == InTheBreath::Start
+                              ? i >= start + quiet && i < start + quiet + breath
+                              : i >= start - 4000 && i < start + quiet + breath + 4000;
+    double v = (inBreath ? 2.0 : 0.01) * source[static_cast<size_t>(i)];
+    if (what == InTheBreath::Pop && i >= middle && i < middle + 88)
+      v += 0.1 * std::sin(kPi * (i - middle) / 88.0); // about 12 dB over the lows
+    if (what == InTheBreath::Click && i >= middle && i < middle + 44)
+      v += (i % 2 == 0 ? 0.46 : -0.46); // at the top of the band: nothing in the lows
+    source[static_cast<size_t>(i)] = static_cast<float>(v);
+  }
+  const int first = 30000, length = static_cast<int>(std::lround((quiet + breath) * 1.5));
+  int splices = -2;
+  // As labelled: with the quiet when the breath starts; past it, from where
+  // the breath would have started.
+  const int bodyFirst = what == InTheBreath::Start ? first : first + static_cast<int>(std::lround(quiet * 1.5));
+  spliced(source, first, length, static_cast<double>(start), 1.5, &splices, bodyFirst,
+          first + length);
+  return splices;
+}
+
+void aSpliceTakesNoStartNoPopAndNoClick()
+{
+  const int start = splicesTaking(InTheBreath::Start), pop = splicesTaking(InTheBreath::Pop),
+            click = splicesTaking(InTheBreath::Click);
+  std::printf("a breath that holds one jump only across its start: %d splice(s); across a "
+              "pop: %d; across a click: %d\n",
+              start, pop, click);
+  CHECK(start == -1);
+  CHECK(pop == -1);
+  CHECK(click == -1);
+}
+
 int main()
 {
   overlapAtUnityIsTheRecording();
@@ -594,12 +1367,28 @@ int main()
   noiseKeepsItsLevel();
   noiseKeepsItsColourAndFollowsItsLoudness();
   noiseIsTheSameForTheSameSeed();
+  spliceAtUnityIsTheRecording();
+  aSqueezedBreathIsTheRecordingSpliced();
+  aStretchedBreathKeepsItsLevelAcrossItsSplices();
+  aSpliceGoesWhereTheBreathIsQuiet();
+  aSpliceStaysInsideTheBreath();
+  aBreathStartingLateIsSplicedWhereItIs();
+  aSpliceKeepsToTheBreathAsLabelled();
+  aSpanTooShortForItsSplicesIsLeftAlone();
   kindsComeFromTheBreathLabelsAndTheFry();
   eachKindIsLaidOverItsOwnFramesOnly();
   fryMeetsTheVoiceWithoutADip();
   aBreathCutByAnAnchorKeepsItsLevel();
+  aSplicedBreathGoesOnPastTheAnchorAsRecorded();
+  aSibilantAfterAFadingVowelIsSplicedWithinItsLabel();
+  aSibilantBetweenVowelsIsSplicedWithinItself();
+  aBurstIsNotHeardAheadOfItself();
+  aLeadInDoesNotPlayTheVowelAgain();
   aBreathIsTheSameNoiseWhateverElseMoves();
   nothingStretchedIsStillTheRecording();
+  anInhalesFadingEndIsNotPlayedAgain();
+  aBreathWhereTheBlocksMeetIsOneBreath();
+  aSpliceTakesNoStartNoPopAndNoClick();
   std::printf("KindStretchTests passed\n");
   return 0;
 }

@@ -1075,7 +1075,7 @@ void ToolbarComponent::hideProgress()
     if (showingProgress && progressBar.getValue() >= 0.0)
     {
         progressHiding = true;
-        progressBar.setTarget(1.0);
+        progressBar.fill(); // full at the next paint, not eased there (ProgressLine)
         const int shown = progressShown;
         const double asked = juce::Time::getMillisecondCounterHiRes();
         juce::Component::SafePointer<ToolbarComponent> safeThis(this);

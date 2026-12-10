@@ -36,6 +36,7 @@
 #include <array>
 #include <algorithm>
 #include <cmath>
+#include "../Utils/EditClock.h"
 #include <limits>
 #include <unordered_map>
 #include <unordered_set>
@@ -2874,6 +2875,7 @@ private:
 void PianoRollComponent::mouseDown(const juce::MouseEvent &e)
 {
   stopViewGlide(); // the user's own hand: the view stays where it is
+  editclock::dragDown(); // how long it is held still before it is let go
   if (onEditGestureStart)
     onEditGestureStart();
   const MonitoredEdit monitored(*this);
@@ -3099,6 +3101,7 @@ void PianoRollComponent::mouseDown(const juce::MouseEvent &e)
 void PianoRollComponent::mouseDrag(const juce::MouseEvent &e)
 {
   const MonitoredEdit monitored(*this);
+  editclock::dragMoved();
   if (trackGestureActive) { updateTrackGesture(e); return; }
   if (e.mods.isPopupMenu())
     return;

@@ -313,7 +313,7 @@ bool hydrate(Project &project, const Progress &progress)
   auto &audioData = project.getAudioData();
   if (audioData.sourceAudio.getNumSamples() <= 0 || audioData.sourceSampleRate <= 0)
     return false;
-  const bool stretchedTheOldWay = audioData.warpLayoutPending;
+  const bool byOlderRules = audioData.warpLayoutPending;
   audioData.sampleRate = SAMPLE_RATE;
   audioData.originalWaveform = analysisCopy(audioData.sourceAudio, audioData.sourceSampleRate);
   if (audioData.originalWaveform.getNumSamples() <= 0)
@@ -344,11 +344,10 @@ bool hydrate(Project &project, const Progress &progress)
   }
   pieces.clear();
   pieces.shrink_to_fit();
-  // The composite is laid out for the map - unless the file was stretched
-  // before the stretch went by kind (ProjectSerializer, format 9): its
-  // pieces were rendered onto the old stretch, and the project is laid out
-  // again as it is opened.
-  audioData.warpLayoutPending = stretchedTheOldWay;
+  // The composite is laid out for the map - unless the file was stretched or
+  // rendered by older rules (ProjectSerializer, STRETCH_RULES and
+  // SYNTH_RULES): the project is then laid out again as it is opened.
+  audioData.warpLayoutPending = byOlderRules;
 
   settle(project, true);
   said(1.0);
