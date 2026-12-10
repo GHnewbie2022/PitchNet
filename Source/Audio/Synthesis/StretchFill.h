@@ -80,6 +80,25 @@
  *    the recording, and the quiet of its own closure there, 3 ms or more,
  *    stopped the copy short of the ring before the span (2:48.624).
  *
+ * 5. The reference erase (對照擦除), after the four above, a second line
+ *    behind them: their thresholds were all found on one song. Before each
+ *    place where the recording plays as it is - an onset's copy from after
+ *    its last step, a filled plosive or affricate from 5 ms after its start
+ *    - the dark band runs from the vowel's end (the last millisecond of the
+ *    150 before the onset within 15 dB of the loudest, over 2 kHz; a closure
+ *    of 8 ms or more that falls 18 dB) on the map to there, at most to 3 ms
+ *    before the onset. What should be heard in it is the recording's
+ *    closure, spread evenly over it. Over a transform of about 10 ms every
+ *    eighth of it, each cell of the run over the most the recording holds
+ *    within 2 frames and 1 bin of it, and 3 dB, is brought down to that:
+ *    only down, its phase kept. From the onset on nothing changes. Where
+ *    the copy covers the whole closure (a breath's end played at rate 1)
+ *    there is no band and nothing is taken: assuming only the last 8 ms
+ *    were the recording took the ends of three breaths (1:49.675 of 少女レイ
+ *    1.40x, the offline prototype; the user, 2026-12-11). What it cannot
+ *    take: the 8 ms or so right after the vowel's end, where what it may
+ *    hold follows the vowel's own end.
+ *
  * What a span is given depends on the recording and on where the span lies
  * on both sides of the map alone: kept in the run cache (Memo) and taken
  * again on the next render while it lies there, so a drag makes again only
@@ -133,6 +152,8 @@ struct Report
     int handBack = -1; // where it hands back (-1: into a plosive)
     int shift = 0;     // the copy plays the recording's sample t - shift at t
     double excessDb = 0.0, differenceDb = 0.0;
+    int eraseFrom = 0, eraseTo = 0; // the reference erase's band (point 5), empty where it did nothing
+    double erasedDb = 0.0;           // what it took from the band (dB, 0 or under)
   };
   std::vector<Filled> spans;
   std::vector<Onset> onsets;
@@ -181,7 +202,7 @@ struct Memo
 NoiseType classify(const float *source, int sourceSamples, int from, int to, double sampleRate);
 
 /**
- * Applies points 1 to 4 to `rendered`, timeline samples [first, last) of a
+ * Applies points 1 to 5 to `rendered`, timeline samples [first, last) of a
  * run whose stretched part is [coreFrom, coreTo). `inputAt(timeline sample)`
  * is the recording's sample the map plays there, `timelineAt(recording
  * sample)` its inverse. `noise` are the run's breath and sibilance spans.
@@ -195,6 +216,9 @@ void refineRun(const float *source, int sourceSamples,
 /** Off for listening to the run as rendered (PITCHNET_STRETCH_FILL=0 in WarpRender). */
 void setEnabled(bool enabled);
 bool enabled();
+/** The reference erase alone (point 5) off, to compare with (PITCHNET_REFERENCE_ERASE=0 in WarpRender). */
+void setEraseEnabled(bool enabled);
+bool eraseEnabled();
 /** Told what refineRun did, one line per span and onset (WarpRender's log). */
 void setLog(std::function<void(const std::string &)> log);
 } // namespace fill

@@ -740,9 +740,13 @@ void theCopyStopsWhereTheRunStopsRinging()
     return s < 0.1 * kRate ? s : 0.1 * kRate + (s - 0.1 * kRate) * kStretch;
   };
   fill::Report report;
+  // The copy alone: the reference erase (point 5) trims the room's noise
+  // before it, some cells of it, and has its own tests.
+  fill::setEraseEnabled(false);
   fill::refineRun(source.data(), static_cast<int>(source.size()), inputAt, timelineAt, {}, run.data(), 0,
                   static_cast<int>(run.size()), at(0.1), at(0.1) + static_cast<int>((source.size() - at(0.2)) * kStretch),
                   settings(), &report);
+  fill::setEraseEnabled(true);
   CHECK(report.onsets.size() == 1);
   if (report.onsets.size() != 1)
     return;
@@ -757,6 +761,104 @@ void theCopyStopsWhereTheRunStopsRinging()
               back, -most, before);
   CHECK(back > 2.0 && back < 30.0);
   CHECK(before == 0.0);
+}
+
+// The reference erase (point 5): the run holds a noise in the closure, well
+// before the onset's copy starts, that the recording's closure does not. It
+// is brought down; from the copy's onset on, and before the vowel's end,
+// nothing changes.
+struct Erased
+{
+  std::vector<float> kept, erased;
+  fill::Report report;
+  int noiseFrom = 0, noiseTo = 0, vowelEnd = 0;
+  double recordedDb = 0.0;
+};
+
+Erased eraseOverAClosure(bool withNoise)
+{
+  Erased e;
+  int onset = 0;
+  const auto source = closureThenOnset(onset);
+  auto run = stretched(source, false);
+  e.vowelEnd = static_cast<int>(0.1 * kRate + (at(0.50) - 0.1 * kRate) * kStretch);
+  e.noiseFrom = e.vowelEnd + at(0.010);
+  e.noiseTo = e.vowelEnd + at(0.028);
+  if (withNoise)
+    for (int i = e.noiseFrom; i < e.noiseTo; ++i)
+      run[static_cast<size_t>(i)] += static_cast<float>(((i * 7919) % 200 - 100) * 0.00004);
+  const std::function<double(double)> inputAt = [](double t) {
+    return t < 0.1 * kRate ? t : 0.1 * kRate + (t - 0.1 * kRate) / kStretch;
+  };
+  const std::function<double(double)> timelineAt = [](double s) {
+    return s < 0.1 * kRate ? s : 0.1 * kRate + (s - 0.1 * kRate) * kStretch;
+  };
+  const auto refine = [&](std::vector<float> &into, fill::Report *report) {
+    into = run;
+    fill::refineRun(source.data(), static_cast<int>(source.size()), inputAt, timelineAt, {}, into.data(), 0,
+                    static_cast<int>(into.size()), at(0.1),
+                    at(0.1) + static_cast<int>((source.size() - at(0.2)) * kStretch), settings(), report);
+  };
+  fill::setEraseEnabled(false);
+  refine(e.kept, nullptr);
+  fill::setEraseEnabled(true);
+  refine(e.erased, &e.report);
+  e.recordedDb = highsDb(source.data(), at(0.510), at(0.550));
+  return e;
+}
+
+void whatTheRunHoldsOverTheClosureIsBroughtDownToIt()
+{
+  const auto e = eraseOverAClosure(true);
+  CHECK(e.report.onsets.size() == 1);
+  if (e.report.onsets.size() != 1)
+    return;
+  const auto &o = e.report.onsets[0];
+  const double was = highsDb(e.kept.data(), e.noiseFrom + at(0.002), e.noiseTo - at(0.002));
+  const double is = highsDb(e.erased.data(), e.noiseFrom + at(0.002), e.noiseTo - at(0.002));
+  std::printf("a noise in the closure, %.1f to %.1f ms before the copy's onset: the closure recorded %.1f dB, "
+              "the run %.1f dB, erased %.1f dB (the band %.1f to %.1f ms before, %.1f dB)\n",
+              (o.copyAt - e.noiseFrom) * 1000.0 / kRate, (o.copyAt - e.noiseTo) * 1000.0 / kRate, e.recordedDb, was, is,
+              (o.copyAt - o.eraseFrom) * 1000.0 / kRate, (o.copyAt - o.eraseTo) * 1000.0 / kRate, o.erasedDb);
+  CHECK(e.noiseTo < o.from);          // the noise lies before what the copy covers
+  CHECK(was - e.recordedDb > 15.0);   // and is there to take away
+  CHECK(is < was - 20.0);
+  CHECK(o.erasedDb < 0.0);
+}
+
+void theEraseLeavesTheOnsetAndTheVowel()
+{
+  const auto e = eraseOverAClosure(true);
+  CHECK(e.report.onsets.size() == 1);
+  if (e.report.onsets.size() != 1)
+    return;
+  const auto &o = e.report.onsets[0];
+  const double after = largestDifference(e.erased.data() + o.copyAt, e.kept.data() + o.copyAt,
+                                         static_cast<int>(e.kept.size()) - o.copyAt);
+  const int vowelTo = o.eraseFrom - at(0.006);
+  const double before = largestDifference(e.erased.data(), e.kept.data(), vowelTo);
+  std::printf("the erase: from the onset on off by %.2g, up to 6 ms before its band by %.2g; the band starts "
+              "%.1f ms after the vowel's end\n",
+              after, before, (o.eraseFrom - e.vowelEnd) * 1000.0 / kRate);
+  CHECK(after == 0.0);
+  CHECK(before == 0.0);
+  CHECK(o.eraseFrom > e.vowelEnd - at(0.010)); // not into the vowel
+  CHECK(o.eraseTo <= o.copyAt - at(0.003));
+}
+
+// It only takes away: no 4 ms of the band is louder than it was.
+void theEraseOnlyTakesAway()
+{
+  const auto e = eraseOverAClosure(true);
+  CHECK(e.report.onsets.size() == 1);
+  if (e.report.onsets.size() != 1)
+    return;
+  const auto &o = e.report.onsets[0];
+  double most = -200.0;
+  for (int t = o.eraseFrom - at(0.006); t + at(0.004) <= o.copyAt; t += at(0.001))
+    most = std::max(most, rmsDb(e.erased.data(), t, t + at(0.004)) - rmsDb(e.kept.data(), t, t + at(0.004)));
+  std::printf("the erase: no 4 ms of its band more than %.2f dB over what it was\n", most);
+  CHECK(most < 0.5);
 }
 
 void offIsTheRunAsRendered()
@@ -818,9 +920,13 @@ void aCleanRunBeforeAPlosiveIsLeftToItsFill()
         static_cast<float>((i < t0 + F ? 1.0e-5 : 0.01) * (random.next() - 0.5));
   const auto before = run.samples;
   fill::Report report;
+  // The fill alone: the reference erase (point 5) trims some cells of the
+  // noise before the span, and has its own tests.
+  fill::setEraseEnabled(false);
   fill::refineRun(c.source.data(), static_cast<int>(c.source.size()), kInputAt, kTimelineAt, {run.span},
                   run.samples.data(), 0, static_cast<int>(run.samples.size()), 0,
                   static_cast<int>(run.samples.size()), settings(), &report);
+  fill::setEraseEnabled(true);
   bool same = true;
   for (int i = 0; i < t0 - F; ++i)
     same = same && run.samples[static_cast<size_t>(i)] == before[static_cast<size_t>(i)];
@@ -1543,6 +1649,9 @@ int main()
   theMapsOwnOnsetIsNotTakenForACleanRun();
   anOnsetComesOnceAndHandsBackWhereTheTwoAgree();
   theCopyStopsWhereTheRunStopsRinging();
+  whatTheRunHoldsOverTheClosureIsBroughtDownToIt();
+  theEraseLeavesTheOnsetAndTheVowel();
+  theEraseOnlyTakesAway();
   offIsTheRunAsRendered();
   theVowelBeforeAShortClosureIsNotHeardAgain();
   aVoicedClosureIsSplicedWithoutAJumpOrADip();

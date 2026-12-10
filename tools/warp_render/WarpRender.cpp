@@ -1818,6 +1818,8 @@ int main(int argc, char **argv)
   // with; PITCHNET_STRETCH_FILL_LOG: what they did, one line each, on stderr.
   if (const char *fill = std::getenv("PITCHNET_STRETCH_FILL"))
     warp::fill::setEnabled(juce::String(fill) != "0");
+  if (const char *erase = std::getenv("PITCHNET_REFERENCE_ERASE"))
+    warp::fill::setEraseEnabled(juce::String(erase) != "0");
   if (std::getenv("PITCHNET_STRETCH_FILL_LOG") != nullptr)
     warp::fill::setLog([](const std::string &line) { std::fprintf(stderr, "FILL %s\n", line.c_str()); });
   if (argc >= 4 && juce::String::fromUTF8(argv[3]) == "--lead-memory")

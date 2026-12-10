@@ -113,7 +113,12 @@ public:
     //      the farther start played straight where nothing heard repeats
     //      ("da" 5:57.474); steps not back over a click read ("ki" 3:10.948
     //      at 1.30x; 2026-12-10).
-    static constexpr int STRETCH_RULES = 20;
+    //  21: the reference erase (對照擦除): between a vowel's end and where
+    //      the recording plays as it is - an onset's copy, a filled plosive
+    //      or affricate - what the run holds over the recording's closure
+    //      is brought down to it, over a short transform (the user, after
+    //      listening to the offline prototype on 少女レイ 1.40x; 2026-12-11).
+    static constexpr int STRETCH_RULES = 21;
     // The rules a file's edited notes were rendered with ("synth"; none: 1).
     // A file rendered by older rules is laid out again as it is opened, every
     // edited note rendered anew, as for STRETCH_RULES (the user, 2026-12-08:

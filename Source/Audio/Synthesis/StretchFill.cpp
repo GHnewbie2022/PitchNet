@@ -18,6 +18,7 @@ constexpr double kPi = 3.14159265358979323846;
 using Complex = std::complex<double>;
 
 std::atomic<bool> gEnabled{true};
+std::atomic<bool> gErase{true};
 std::mutex gLogLock;
 std::function<void(const std::string &)> gLog;
 
@@ -315,6 +316,8 @@ std::string clock(double seconds)
 
 void setEnabled(bool enabled) { gEnabled = enabled; }
 bool enabled() { return gEnabled; }
+void setEraseEnabled(bool enabled) { gErase = enabled; }
+bool eraseEnabled() { return gErase; }
 void setLog(std::function<void(const std::string &)> log)
 {
   const std::lock_guard<std::mutex> hold(gLogLock);
@@ -897,7 +900,7 @@ void refineRun(const float *source, int sourceSamples,
   }
   struct Fix
   {
-    long long a = 0, end = 0, h = -1, shift = 0;
+    long long a = 0, end = 0, h = -1, shift = 0, copyAt = 0;
     bool plosive = false;
     // Before the onset the copy is the recording `leads[0]` samples further
     // on - where the map is where the copy starts - and at each of `swaps`,
@@ -1579,6 +1582,7 @@ void refineRun(const float *source, int sourceSamples,
     // stops part way, into the same recording.
     if (!inside(fix.a, fix.end) || fix.end <= fix.a)
       continue;
+    fix.copyAt = copyAt;
     fixes.push_back(std::move(fix));
     if (report != nullptr)
       report->onsets.push_back({static_cast<int>(T), static_cast<int>(copyAt), static_cast<int>(start),
@@ -1642,6 +1646,176 @@ void refineRun(const float *source, int sourceSamples,
         put(x, (1.0 - v) * r + v * b);
       }
     }
+
+  // 5. The reference erase (對照擦除): between a vowel's end and the onset
+  // the copy plays, what the run holds over the recording's closure is
+  // brought down to it, cell by cell of a short transform; never raised, its
+  // phase kept. From where the copy is the recording itself (after its last
+  // step) nothing changes.
+  if (!eraseEnabled())
+    return;
+  int size = 512;
+  while (size < 0.008 * R)
+    size *= 2;
+  const int hop = size / 8, bins = size / 2 + 1;
+  std::vector<double> hann(static_cast<size_t>(size));
+  for (int k = 0; k < size; ++k)
+    hann[static_cast<size_t>(k)] = 0.5 - 0.5 * std::cos(2.0 * kPi * k / size);
+  const double margin = std::pow(10.0, 3.0 / 20.0);
+  const int ms = std::max(1, static_cast<int>(0.001 * R));
+  // Where the recording starts playing as it is: an onset's copy, from
+  // `exact` (after its last step); a plosive or an affricate that was
+  // filled, from its start (no onset is copied there: "ko" 4:36.497 of
+  // 少女レイ 1.40x, 15 dB over 2 kHz left before it).
+  struct Edge
+  {
+    long long copyAt = 0, exact = 0, shift = 0;
+    int fix = -1;
+  };
+  std::vector<Edge> edges;
+  for (size_t n = 0; n < fixes.size(); ++n)
+  {
+    const auto &f = fixes[n];
+    edges.push_back({f.copyAt,
+                     std::min(f.copyAt, std::max(f.a + 2 * F, f.swaps.empty() ? f.a + 2 * F : f.swaps.back() + F)),
+                     f.shift, static_cast<int>(n)});
+  }
+  for (const auto &t : typed)
+  {
+    if (!t.filled || t.type == NoiseType::Other)
+      continue;
+    // Not where an onset's copy already leads into it.
+    bool led = false;
+    for (const auto &f : fixes)
+      led = led || std::llabs(f.copyAt - t.span.start) < static_cast<int>(0.030 * R) ||
+            (f.plosive && std::llabs(f.end - F - t.span.start) <= 1);
+    if (!led)
+      // The fill fades into the recording over F from the span's start.
+      edges.push_back({t.span.start + F + 3 * ms, t.span.start + F, t.span.start - t.s0, -1});
+  }
+  for (const auto &edge : edges)
+  {
+    const long long copyAt = edge.copyAt, on = copyAt - edge.shift;
+    // The vowel's end: the last millisecond of the 150 before the onset
+    // within 15 dB of the loudest, over 2 kHz (a voiced closure hums under
+    // it: by the whole band "ho~do" 5:18 of 少女レイ 1.40x had no closure).
+    std::vector<double> lev;
+    for (long long c = on - 150 * ms; c < on - 3 * ms; c += ms)
+      lev.push_back(above(src, c - w3 / 2));
+    if (lev.empty())
+      continue;
+    const double most = *std::max_element(lev.begin(), lev.end());
+    size_t lastLoud = 0;
+    for (size_t i = 0; i < lev.size(); ++i)
+      if (lev[i] >= most - 15.0)
+        lastLoud = i;
+    const long long vowelEnd = on - 150 * ms + static_cast<long long>(lastLoud) * ms;
+    if (on - vowelEnd < 8 * ms || lastLoud + 1 >= lev.size() ||
+        *std::min_element(lev.begin() + static_cast<long>(lastLoud) + 1, lev.end()) > most - 18.0)
+      continue;
+    // From `exact` the copy is the recording's sample t - shift; before it
+    // the run, or the copy in steps, plays the closure spread out.
+    const long long exact = edge.exact;
+    const long long exactSource = exact - edge.shift;
+    const long long T0 = static_cast<long long>(std::floor(timelineAt(static_cast<double>(vowelEnd))));
+    const long long T1 = std::min(exact, copyAt - 3 * ms);
+    if (exactSource <= vowelEnd || exact <= T0 || T1 - T0 < 6 * ms)
+      continue;
+    const long long A = T0 - size, B = copyAt + size;
+    if (A - size / 2 < first + 1 || B + size / 2 > last)
+      continue;
+    const size_t frames = static_cast<size_t>((B - A + hop - 1) / hop);
+    const auto reference = [&](long long t) -> long long {
+      if (t <= T0)
+        return sourceAt(static_cast<double>(t));
+      if (t >= exact)
+        return t - edge.shift;
+      return vowelEnd + static_cast<long long>(std::llround(static_cast<double>(t - T0) * static_cast<double>(exactSource - vowelEnd) /
+                                                           static_cast<double>(exact - T0)));
+    };
+    std::vector<std::vector<Complex>> Y(frames, std::vector<Complex>(static_cast<size_t>(size)));
+    std::vector<std::vector<double>> held(frames, std::vector<double>(static_cast<size_t>(bins)));
+    std::vector<Complex> one(static_cast<size_t>(size));
+    for (size_t j = 0; j < frames; ++j)
+    {
+      const long long c = A + static_cast<long long>(j) * hop;
+      for (int k = 0; k < size; ++k)
+        Y[j][static_cast<size_t>(k)] = hann[static_cast<size_t>(k)] * rendered[c - size / 2 + k - first];
+      fft(Y[j], false);
+      const long long r = reference(c) - size / 2;
+      for (int k = 0; k < size; ++k)
+        one[static_cast<size_t>(k)] = hann[static_cast<size_t>(k)] * src(r + k);
+      fft(one, false);
+      for (int b = 0; b < bins; ++b)
+        held[j][static_cast<size_t>(b)] = std::abs(one[static_cast<size_t>(b)]);
+    }
+    // Each cell may hold what the recording does within 2 frames and 1 bin
+    // of it, and 3 dB more.
+    const int ramp = 3 * ms, rampOut = std::max(1, 3 * ms / 2);
+    std::vector<double> change(static_cast<size_t>(B - A + size), 0.0), weight(change.size(), 0.0);
+    bool any = false;
+    for (size_t j = 0; j < frames; ++j)
+    {
+      const long long c = A + static_cast<long long>(j) * hop;
+      const double in = std::clamp(std::min(static_cast<double>(c - T0) / ramp, static_cast<double>(T1 - c) / rampOut), 0.0, 1.0);
+      std::fill(one.begin(), one.end(), Complex(0.0, 0.0));
+      if (in > 0.0)
+        for (int b = 1; b < bins; ++b)
+        {
+          double allowed = 0.0;
+          for (size_t i = j >= 2 ? j - 2 : 0; i <= std::min(frames - 1, j + 2); ++i)
+            for (int d = std::max(0, b - 1); d <= std::min(bins - 1, b + 1); ++d)
+              allowed = std::max(allowed, held[i][static_cast<size_t>(d)]);
+          const double level = std::abs(Y[j][static_cast<size_t>(b)]) + 1.0e-12;
+          const double gain = 1.0 - in * (1.0 - std::min(1.0, margin * allowed / level));
+          if (gain >= 0.999)
+            continue;
+          any = true;
+          one[static_cast<size_t>(b)] = Y[j][static_cast<size_t>(b)] * (gain - 1.0);
+          if (b < size / 2)
+            one[static_cast<size_t>(size - b)] = std::conj(one[static_cast<size_t>(b)]);
+        }
+      fft(one, true);
+      const size_t at = static_cast<size_t>(j) * static_cast<size_t>(hop);
+      for (int k = 0; k < size; ++k)
+      {
+        change[at + static_cast<size_t>(k)] += one[static_cast<size_t>(k)].real() * hann[static_cast<size_t>(k)];
+        weight[at + static_cast<size_t>(k)] += hann[static_cast<size_t>(k)] * hann[static_cast<size_t>(k)];
+      }
+    }
+    if (!any)
+      continue;
+    // Nothing from the onset on: the last 2 ms before it fade the change out.
+    double was = 0.0, is = 0.0;
+    const long long base = A - size / 2;
+    for (size_t i = 0; i < change.size(); ++i)
+    {
+      const long long t = base + static_cast<long long>(i);
+      if (t >= copyAt)
+        break;
+      const double keep = std::clamp(static_cast<double>(copyAt - t) / (2 * ms), 0.0, 1.0);
+      const double before = rendered[t - first];
+      const double after = before + keep * change[i] / std::max(weight[i], 1.0e-3);
+      if (t >= T0 && t < T1)
+      {
+        was += before * before;
+        is += after * after;
+      }
+      put(t, after);
+    }
+    const double erased = decibels(is) - decibels(was);
+    if (report != nullptr && edge.fix >= 0 && report->onsets.size() >= fixes.size())
+    {
+      auto &told = report->onsets[report->onsets.size() - fixes.size() + static_cast<size_t>(edge.fix)];
+      told.eraseFrom = static_cast<int>(T0);
+      told.eraseTo = static_cast<int>(T1);
+      told.erasedDb = erased;
+    }
+    char text[160];
+    std::snprintf(text, sizeof text, "erase %s from %.1f ms before to %.1f ms before, %+.1f dB", clock(copyAt / R).c_str(),
+                  (copyAt - T0) * 1000.0 / R, (copyAt - T1) * 1000.0 / R, erased);
+    say(text);
+  }
 }
 } // namespace fill
 } // namespace warp

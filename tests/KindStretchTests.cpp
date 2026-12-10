@@ -1132,7 +1132,10 @@ void aLeadInDoesNotPlayTheVowelAgain()
   double lowest = 0.0, again = 0.0;
   for (int i = endAt; i + w <= burstAt - static_cast<int>(0.025 * kRate); i += w / 3)
   {
-    const double level = highsDb(laid, i, i + w);
+    // Not under -90 dB: the reference erase (StretchFill.h, point 5) takes the
+    // closure of this recording, which is silent, down to -100 dB and under,
+    // where a rise of 10 dB is nothing heard.
+    const double level = std::max(-90.0, highsDb(laid, i, i + w));
     lowest = std::min(lowest, level);
     again = std::max(again, level - lowest);
   }
