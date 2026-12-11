@@ -40,6 +40,8 @@ set(PITCHNET_TEST_SOURCES
     RecordingChangeTests.cpp
     ReferenceAudioTests.cpp
     HighBandRestoreTests.cpp
+    PsolaSynthesizerTests.cpp
+    HighsCrossoverTests.cpp
     ToneMatchTests.cpp
     StreamResamplerTests.cpp
     RequantizeTests.cpp

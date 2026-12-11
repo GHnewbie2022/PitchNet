@@ -121,12 +121,15 @@ inline bool harmonicEnvelope(const float *power, double f0, double sampleRate,
  * Brings `render` to the recording's tone where `weight` (per sample) is
  * above 0, in that share. renderHz and recordedHz are per analysis frame,
  * frame f centred on sample f * hop (hop of the pitch grid, kHop at
- * 44.1 kHz); 0 where there is no pitch. False if cancelled.
+ * 44.1 kHz); 0 where there is no pitch. `limitDb` is the most gain either
+ * way; `topHz` is where the gain ends (fading out over kTopFadeHz below
+ * it): where the recording is put back from. False if cancelled.
  */
 inline bool match(std::vector<float> &render, const std::vector<float> &recording,
                   const std::vector<float> &weight, const std::vector<float> &renderHz,
                   const std::vector<float> &recordedHz, int hop, int sampleRate,
-                  const std::atomic<bool> *cancel = nullptr)
+                  const std::atomic<bool> *cancel = nullptr, double limitDb = kLimitDb,
+                  double topHz = kTopHz)
 {
   const int length = static_cast<int>(
       std::min({render.size(), recording.size(), weight.size()}));
@@ -215,8 +218,8 @@ inline bool match(std::vector<float> &render, const std::vector<float> &recordin
       if (k > 0)
         running += padded[static_cast<size_t>(k + 2 * half)] - padded[static_cast<size_t>(k - 1)];
       const double hz = k * binHz;
-      const double top = std::clamp((kTopHz - hz) / kTopFadeHz, 0.0, 1.0);
-      const double g = std::clamp(running / (2 * half + 1), -kLimitDb, kLimitDb);
+      const double top = std::clamp((topHz - hz) / kTopFadeHz, 0.0, 1.0);
+      const double g = std::clamp(running / (2 * half + 1), -limitDb, limitDb);
       gain[static_cast<size_t>(k)] = static_cast<float>(g * top * share);
     }
   }

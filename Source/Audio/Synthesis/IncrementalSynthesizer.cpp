@@ -10,6 +10,7 @@
 #include "RubberBandShift.h"
 #include "HarmonicFloor.h"
 #include "HighBandRestore.h"
+#include "HighsCrossover.h"
 #include "RenderReach.h"
 #include "../../Utils/EditClock.h"
 #include "ToneMatch.h"
@@ -768,6 +769,11 @@ void IncrementalSynthesizer::runPass(ProgressCallback onProgress, CompleteCallba
     return;
   }
 
+  // From where this track's recording is put back over an edited note
+  // (HighsCrossover.h): found once from the recording, and kept with the
+  // project.
+  highscrossover::ensureFound(*project);
+
   // A warp edit lays the composite out again first (WarpLayer.h): the
   // recording moved and stretched, every gain applied, and every note whose
   // pitch is edited queued to be rendered where it now plays.
@@ -1060,6 +1066,7 @@ void IncrementalSynthesizer::runPass(ProgressCallback onProgress, CompleteCallba
   // the end of a phrase or as a word starts stays the recording
   // (fryKeptFrames below).
   std::vector<std::pair<int, int>> recordedHighsFrames;
+  const double highsCrossoverHz = project->highsCrossoverHz();
   if (!usePsola)
     for (const auto &note : project->getNotes())
       if (!note.isRest() && note.isDirty() &&
@@ -1420,7 +1427,7 @@ void IncrementalSynthesizer::runPass(ProgressCallback onProgress, CompleteCallba
   auto onRendered =
       [this, bar, capturedCancelFlag, capturedProject, capturedStartFrame,
        capturedEndFrame, hopSize, currentJobId, onComplete, elapsedText,
-       formantShifts, formantF0, formantSampleRate, hasGlobalFormant, usePsola,
+       formantShifts, formantF0, formantSampleRate, hasGlobalFormant, usePsola, highsCrossoverHz,
        toneRecordedHz = std::move(toneRecordedHz), hasDirtyNoteAnchors, f0DirtyStart, f0DirtyEnd,
        capturedNoteCount, journalDetail, commitFrameRanges = std::move(commitFrameRanges),
        recordedHighsFrames = std::move(recordedHighsFrames),
@@ -1467,7 +1474,7 @@ void IncrementalSynthesizer::runPass(ProgressCallback onProgress, CompleteCallba
                      rubberBandFrames, rubberBandRatio, rubberBandFormant,
                      rubberBandSourceHz, warpedRecording, warpedSourceAt,
                      formantShifts, formantF0, formantSampleRate, hasGlobalFormant, usePsola,
-                     toneRecordedHz, synthesizedAudio = std::move(synthesizedAudio)]() mutable {
+                     highsCrossoverHz, toneRecordedHz, synthesizedAudio = std::move(synthesizedAudio)]() mutable {
           if (currentJobId != jobId.load())
             return;
           if (capturedCancelFlag->load()) {
@@ -2310,7 +2317,8 @@ void IncrementalSynthesizer::runPass(ProgressCallback onProgress, CompleteCallba
                 share[static_cast<size_t>(i)] = 0.0f;
             }
             if (!tonematch::match(committed, recorded, share, formantF0, toneRecordedHz, hopSize,
-                                  formantSampleRate, capturedCancelFlag.get())) {
+                                  formantSampleRate, capturedCancelFlag.get(), tonematch::kLimitDb,
+                                  highsCrossoverHz)) {
               if (currentJobId == jobId.load()) {
                 isBusy = false;
                 if (onComplete)
@@ -2329,7 +2337,7 @@ void IncrementalSynthesizer::runPass(ProgressCallback onProgress, CompleteCallba
             const auto share = highband::outside(ownHighsFrames, capturedStartFrame, total,
                                                  hopSize, std::max(1, formantSampleRate / 100));
             if (!highband::restore(committed, recorded, share, formantSampleRate,
-                                   capturedCancelFlag.get())) {
+                                   capturedCancelFlag.get(), highsCrossoverHz)) {
               if (currentJobId == jobId.load()) {
                 isBusy = false;
                 if (onComplete)

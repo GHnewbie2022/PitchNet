@@ -24,6 +24,7 @@
 #include "../../Source/Audio/KeyFinder/KeyFinder.h"
 #include "../../Source/Audio/KeyFinder/ScaleTone.h"
 #include "../../Source/Utils/FryDetector.h"
+#include "../../Source/Audio/Synthesis/HighsCrossover.h"
 #include "../../Source/Utils/FryNoteCuts.h"
 #include "../../Source/Audio/RecordingChange.h"
 #include "../../Source/Audio/PitchEnsemble.h"
@@ -46,6 +47,7 @@
 #include "../../Source/Undo/NoteActions.h"
 #include "../../Source/Undo/PitchUndoManager.h"
 #include "../../Source/Undo/SynthChoiceAction.h"
+#include "../../Source/Undo/HighsCrossoverAction.h"
 #include "../../Source/Undo/KeyChangeAction.h"
 #include "../../Source/Undo/LockAction.h"
 #include "../../Source/UI/PianoRollComponent.h"
@@ -3655,6 +3657,85 @@ int main(int argc, char **argv)
     }
     std::vector<std::vector<float>> melRange(data.melSpectrogram.begin() + start,
                                              data.melSpectrogram.begin() + end);
+    // PITCHNET_PROBE=<what>[,<what>...]: what the probe is given, changed, to
+    // find which input a property of the output follows (2026-12-11, the
+    // envelope jitter of rendered notes): f0=<Hz> a constant F0 where
+    // voiced; f0smooth=<n> the F0 averaged over n frames either side;
+    // melhold=<from>:<to> every frame the mean mel of those frames;
+    // melsmooth=<n> the mel averaged over n frames either side;
+    // meltop=<bin> the mel bins from there up held at their mean over time.
+    if (const char *probe = std::getenv("PITCHNET_PROBE"))
+    {
+      juce::StringArray whats;
+      whats.addTokens(juce::String::fromUTF8(probe), ",", "");
+      for (const auto &what : whats)
+      {
+        const auto value = what.fromFirstOccurrenceOf("=", false, false);
+        const int frames = static_cast<int>(melRange.size());
+        if (what.startsWith("f0="))
+        {
+          for (auto &v : f0)
+            if (v > 0.0f)
+              v = value.getFloatValue();
+        }
+        else if (what.startsWith("f0smooth="))
+        {
+          const int n = value.getIntValue();
+          const auto was = f0;
+          for (int i = 0; i < frames; ++i)
+          {
+            if (!(was[(size_t)i] > 0.0f))
+              continue;
+            double sum = 0.0;
+            int count = 0;
+            for (int k = std::max(0, i - n); k <= std::min(frames - 1, i + n); ++k)
+              if (was[(size_t)k] > 0.0f)
+              {
+                sum += std::log(was[(size_t)k]);
+                ++count;
+              }
+            f0[(size_t)i] = static_cast<float>(std::exp(sum / count));
+          }
+        }
+        else if (what.startsWith("melhold="))
+        {
+          const int from = value.upToFirstOccurrenceOf(":", false, false).getIntValue() - start;
+          const int to = value.fromFirstOccurrenceOf(":", false, false).getIntValue() - start;
+          std::vector<float> mean(melRange.front().size(), 0.0f);
+          for (int i = from; i < to; ++i)
+            for (size_t b = 0; b < mean.size(); ++b)
+              mean[b] += melRange[(size_t)i][b] / static_cast<float>(to - from);
+          for (auto &frame : melRange)
+            frame = mean;
+        }
+        else if (what.startsWith("melsmooth="))
+        {
+          const int n = value.getIntValue();
+          const auto was = melRange;
+          for (int i = 0; i < frames; ++i)
+            for (size_t b = 0; b < was[(size_t)i].size(); ++b)
+            {
+              double sum = 0.0;
+              int count = 0;
+              for (int k = std::max(0, i - n); k <= std::min(frames - 1, i + n); ++k, ++count)
+                sum += was[(size_t)k][b];
+              melRange[(size_t)i][b] = static_cast<float>(sum / count);
+            }
+        }
+        else if (what.startsWith("meltop="))
+        {
+          const size_t bin = static_cast<size_t>(value.getIntValue());
+          for (size_t b = bin; b < melRange.front().size(); ++b)
+          {
+            double sum = 0.0;
+            for (const auto &frame : melRange)
+              sum += frame[b];
+            for (auto &frame : melRange)
+              frame[b] = static_cast<float>(sum / frames);
+          }
+        }
+      }
+    }
     auto *vocoder = controller.getVocoder();
     // Loaded as resynthesizeIncrementalAsync loads it. PITCHNET_VOCODER_MODEL
     // loads another file instead: an .onnx with no Core ML bundle beside it
@@ -5001,6 +5082,117 @@ int main(int argc, char **argv)
   // SynthChoiceAction); restore puts the note's pitch back (as Restore All
   // Edits does a note with only a pitch edit). The composite is written at
   // the end. For what one way of rendering a note leaves for the next.
+  // WarpRender <in.wav> - --highs-crossover: how alike a period of the voice
+  // is to the one before it in each 500 Hz band from 6 to 10 kHz, and the
+  // crossover that gives (HighsCrossover.h), at the file's own sample rate.
+  if (argc >= 4 && juce::String::fromUTF8(argv[3]) == "--highs-crossover")
+  {
+    juce::AudioFormatManager formats;
+    formats.registerBasicFormats();
+    std::unique_ptr<juce::AudioFormatReader> reader(formats.createReaderFor(input));
+    if (reader == nullptr)
+      return 1;
+    juce::AudioBuffer<float> buffer(static_cast<int>(reader->numChannels), static_cast<int>(reader->lengthInSamples));
+    reader->read(&buffer, 0, buffer.getNumSamples(), 0, true, true);
+    std::vector<float> mono(static_cast<size_t>(buffer.getNumSamples()), 0.0f);
+    for (int c = 0; c < buffer.getNumChannels(); ++c)
+      for (int i = 0; i < buffer.getNumSamples(); ++i)
+        mono[static_cast<size_t>(i)] += buffer.getSample(c, i) / static_cast<float>(buffer.getNumChannels());
+    const auto alike = highscrossover::periodLikeness(mono.data(), static_cast<int>(mono.size()),
+                                                      static_cast<int>(reader->sampleRate));
+    std::printf("%s:", input.getFileName().toRawUTF8());
+    for (const double v : alike)
+      std::printf(" %.2f", v);
+    std::printf(" -> %.1f kHz\n", highscrossover::fromLikeness(alike) / 1000.0);
+    return 0;
+  }
+  // WarpRender <in.pitchnet> <out.wav> --engine-all <semitones>
+  // auto|vocoder|psola|psola-only: every note moved by that much and set to
+  // that way of rendering, as the App does it, and the whole track rendered.
+  // Prints each note (frames, recorded pitch).
+  if (argc >= 6 && juce::String::fromUTF8(argv[3]) == "--engine-all")
+  {
+    Project loaded;
+    if (!ProjectSerializer::loadFromFile(loaded, input))
+      return 1;
+    sourceaudio::attachRecording(loaded, input);
+    juce::String ortError;
+    if (!OnnxRuntime::initialise(&ortError))
+      return 1;
+    EditorController controller(false);
+    controller.setProject(std::make_unique<Project>(loaded));
+    auto &p = *controller.getProject();
+    auto &data = p.getAudioData();
+    if (data.melSpectrogram.empty())
+    {
+      MelSpectrogram mel(data.sampleRate, N_FFT, HOP_SIZE, NUM_MELS, FMIN, FMAX);
+      data.melSpectrogram = mel.compute(data.originalWaveform.getReadPointer(0),
+                                        data.originalWaveform.getNumSamples());
+    }
+    const double semitones = juce::String::fromUTF8(argv[4]).getDoubleValue();
+    const std::vector<float> recordedHz = data.f0; // before the edit composes its own
+    // PITCHNET_HIGHS_HZ=<Hz>: the track's own choice of where the recording
+    // is put back from (0 or unset: found from the recording).
+    if (const char *highs = std::getenv("PITCHNET_HIGHS_HZ"))
+      p.setHighsCrossoverChoice(juce::String(highs).getDoubleValue());
+    // `psola`: the whole render by the PSOLA engine (listening tests).
+    // `vocoder` and `psola-only`: every note set to the plain engine, so
+    // nothing of the recording is put back above 10 kHz.
+    const juce::String way = juce::String::fromUTF8(argv[5]);
+    if (way == "psola" || way == "psola-only")
+      controller.setSynthesisEngineType(SynthesisEngineType::Psola);
+    std::vector<Note *> all;
+    for (auto &n : p.getNotes())
+      if (!n.isRest())
+        all.push_back(&n);
+    const bool plain = way == "vocoder" || way == "psola-only";
+    if (plain)
+    {
+      std::vector<SynthChoice> choices;
+      for (auto *n : all)
+        choices.push_back(SynthChoice::ofMenu(*n, Note::SynthEngine::Vocoder));
+      SynthChoiceAction(p, all, SynthChoiceAction::current(all), choices, "Set Synthesis Engine").redo();
+    }
+    for (auto *n : all)
+    {
+      n->setMidiNote(n->getMidiNote() + static_cast<float>(semitones));
+      n->setPitchOffset(0.0f);
+      n->markDirty();
+      n->markSynthDirty();
+    }
+    PitchCurveProcessor::rebuildBaseFromNotes(p);
+    for (auto *n : all)
+      p.markNoteEditDirtyRange(n->getStartFrame(), n->getEndFrame());
+    std::atomic<bool> pending{false}, done{false}, ok{false};
+    controller.resynthesizeIncrementalAsync(
+        p, nullptr, [&](bool success) { ok = success; done = true; }, pending, false);
+    const bool finished = waitFor(done, 1800000);
+    std::printf("render %s\n", finished && ok.load() ? "ok" : "FAILED");
+    std::printf("highs from %.0f Hz (found %.0f, chosen %.0f)\n", p.highsCrossoverHz(),
+                p.getHighsCrossoverFound(), p.getHighsCrossoverChoice());
+    for (auto *n : all)
+    {
+      std::vector<float> voiced;
+      for (int f = n->getStartFrame(); f < n->getEndFrame() && f < static_cast<int>(recordedHz.size()); ++f)
+        if (recordedHz[static_cast<size_t>(f)] > 0.0f)
+          voiced.push_back(recordedHz[static_cast<size_t>(f)]);
+      std::sort(voiced.begin(), voiced.end());
+      std::printf("note %d %d engine %d hz %.1f voiced %d\n", n->getStartFrame(), n->getEndFrame(),
+                  static_cast<int>(fry::resolved(*n)), voiced.empty() ? 0.0 : voiced[voiced.size() / 2],
+                  static_cast<int>(voiced.size()));
+    }
+    juce::WavAudioFormat wav;
+    output.deleteFile();
+    if (auto stream = std::unique_ptr<juce::FileOutputStream>(output.createOutputStream()))
+      if (auto *writer = wav.createWriterFor(stream.get(), data.sampleRate, 1, 24, {}, 0))
+      {
+        stream.release();
+        std::unique_ptr<juce::AudioFormatWriter> owned(writer);
+        owned->writeFromAudioSampleBuffer(data.waveform, 0, data.waveform.getNumSamples());
+      }
+    controller.requestShutdown();
+    return finished && ok.load() ? 0 : 1;
+  }
   if (argc >= 6 && juce::String::fromUTF8(argv[3]) == "--engine-steps")
   {
     Project loaded;
@@ -5041,7 +5233,13 @@ int main(int argc, char **argv)
     {
       Note *note = find();
       const std::vector<Note *> one{note};
-      if (step == "r3" || step == "highs" || step == "auto")
+      if (step.startsWith("from="))
+        // from=<Hz>: the track's choice of where the recording is put back
+        // from, as the synthesis menu's last entry sets it (0: automatic).
+        HighsCrossoverAction(p, p.getHighsCrossoverChoice(),
+                             step.fromFirstOccurrenceOf("=", false, false).getDoubleValue())
+            .redo();
+      else if (step == "r3" || step == "highs" || step == "auto")
         SynthChoiceAction(p, one, SynthChoiceAction::current(one),
                           {SynthChoice::ofMenu(*note, step == "r3"      ? Note::SynthEngine::RubberBand
                                                       : step == "highs" ? Note::SynthEngine::VocoderRecordedHighs

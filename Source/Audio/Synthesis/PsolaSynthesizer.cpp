@@ -337,6 +337,23 @@ PsolaSynthesizer::render(const Request &request,
     return (static_cast<double>(marks[static_cast<size_t>(index)]) - source) / slope;
   };
 
+  // The period a voiced grain on this mark is cut to (see the voiced path
+  // below for why the marks' own spacing, and only within an octave of F0).
+  auto periodOfMark = [&](int index) -> double {
+    const int centre = marks[static_cast<size_t>(index)];
+    const double f0Period = periodAt(request, centre);
+    double period = f0Period;
+    if (marks.size() >= 2) {
+      const int neighbour = index + 1 < static_cast<int>(marks.size()) ? index + 1
+                                                                      : index - 1;
+      const double spacing = std::abs(
+          static_cast<double>(marks[static_cast<size_t>(neighbour)] - centre));
+      if (spacing > 1.0 && spacing > 0.5 * f0Period && spacing < 2.0 * f0Period)
+        period = spacing;
+    }
+    return period;
+  };
+
   // Lay grains along the output timeline. Each one independently asks the time
   // map where it reads from and snaps to the nearest source pitch mark, so a
   // stretch repeats grains and a compression skips them without any special
@@ -385,16 +402,7 @@ PsolaSynthesizer::render(const Request &request,
       // single pulse across the gap and over the following note, and advances
       // the output timeline clean past everything in between. Heard as the
       // previous note doubling under the next one at its original pitch.
-      const double f0Period = periodAt(request, grainCentre);
-      double period = f0Period;
-      if (marks.size() >= 2) {
-        const int neighbour = index + 1 < static_cast<int>(marks.size()) ? index + 1
-                                                                        : index - 1;
-        const double spacing = std::abs(
-            static_cast<double>(marks[static_cast<size_t>(neighbour)] - grainCentre));
-        if (spacing > 1.0 && spacing > 0.5 * f0Period && spacing < 2.0 * f0Period)
-          period = spacing;
-      }
+      const double period = periodOfMark(index);
 
       const double synthesisPeriod = period / ratioAt(outputPosition);
 
@@ -440,6 +448,36 @@ PsolaSynthesizer::render(const Request &request,
         // the onset anchor to take without a visible gap.
         const double maxAdvance = 1.5 * static_cast<double>(unvoicedGrainHalf);
         advance = std::clamp(advance + correction, 4.0, maxAdvance);
+      }
+
+      // The grain after this one may be a voiced one, two periods wide: far
+      // narrower than this. Where it lands (on its pitch mark, once the
+      // onset anchor has moved it) its window only starts where this one
+      // has all but ended, the two sum to less than the floor below, and
+      // the output there is set to nothing with a hard edge each side
+      // (少女レイ 3:55.341, a 307-sample half followed by a 67-sample one:
+      // 67 samples of a 0.26 voice gone, heard as a click; 55 such holes in
+      // the song, whatever the pitch moved by). So that grain's window has
+      // to start before this one is down to half. If it would not, this
+      // grain stops just over a period short of the mark instead: either
+      // another grain like this one goes there, or the voiced one does and
+      // lands on the same mark, now near enough.
+      {
+        const double next = sourcePositionAt(outputPosition + advance);
+        const double nextFrame =
+            frameForSliceSample(next, request.sourceStartSample, hopSize);
+        const int nextIndex =
+            voicedAtFrame(request.sourceVoiced, nextFrame) && !marks.empty() ? nearestMark(next)
+                                                                             : -1;
+        if (nextIndex >= 0) {
+          const double nextHalf = std::max(4.0, std::round(periodOfMark(nextIndex)));
+          double anchor = anchorCorrectionAt(outputPosition + advance);
+          if (std::abs(anchor) > nextHalf)
+            anchor = 0.0; // too far to be anchored: it goes where it is
+          const double landing = advance + anchor; // from this grain's centre
+          if (landing - nextHalf > 0.5 * static_cast<double>(unvoicedGrainHalf))
+            advance = std::clamp(landing - 1.05 * nextHalf - 2.0, 4.0, advance);
+        }
       }
 
       // Widen the grain to at least the hop it is about to take. On a copy

@@ -922,6 +922,7 @@ public:
   // note (and the selected notes), as one history step (SynthChoiceAction.h).
   // Public so that the tests and the tools make the choice the App makes.
   void chooseSynthEngine(Note &note, Note::SynthEngine engine);
+  void chooseHighsCrossover(double hz);
   void beginMacroCurvePreview(const std::vector<Note*>& notes);
   void endMacroCurvePreview();
   std::function<std::vector<TrackPitchMacroTarget>()> getTrackEditTargets;

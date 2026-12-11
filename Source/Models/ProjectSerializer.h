@@ -155,7 +155,13 @@ public:
     // (IncrementalSynthesizer, the vocoder and its inputs, PSOLA, the formant
     // shift, the blend onto the reference, their settings).
     //   2: the first stamp (2026-12-08).
-    static constexpr int SYNTH_RULES = 2;
+    //   3: PSOLA leaves no hole where a stretch with no pitch meets a voiced
+    //      one (the wide grain stops short of the narrow one's mark;
+    //      少女レイ 3:55.341, 2026-12-11).
+    //   4: the recording is put back from where the track's voice stops
+    //      having a pitch, 6 to 10 kHz (HighsCrossover.h), not from 10 kHz
+    //      for every track (2026-12-11).
+    static constexpr int SYNTH_RULES = 4;
     static constexpr int FIRST_WARP_FORMAT_VERSION = 6;
 
     /** True when the last fromJson()/fromBinaryArchive() call refused a

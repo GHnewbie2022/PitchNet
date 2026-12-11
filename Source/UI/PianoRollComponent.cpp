@@ -18,6 +18,8 @@
 #include "../Utils/ScaleUtils.h"
 #include "../Undo/NoteActions.h"
 #include "../Undo/SynthChoiceAction.h"
+#include "../Undo/HighsCrossoverAction.h"
+#include "../Audio/Synthesis/HighsCrossover.h"
 #include "PianoRoll/BreathSibilanceRenderer.h"
 #include "PianoRoll/PaintCulling.h"
 #include "PianoRoll/LayerStrip.h"
@@ -5834,6 +5836,14 @@ void PianoRollComponent::showResetMenu(Note &note)
   });
 }
 
+namespace
+{
+// The synthesis menu's entries for where the recording is put back from.
+constexpr int kHighsMenuAutomatic = 100;
+constexpr int kHighsMenuFirst = 101; // 6 kHz, then a kHz more each
+constexpr int kHighsMenuChoices = 5; // to 10 kHz
+} // namespace
+
 juce::PopupMenu PianoRollComponent::synthMenuFor(Note &note)
 {
   juce::PopupMenu menu;
@@ -5869,8 +5879,16 @@ juce::PopupMenu PianoRollComponent::synthMenuFor(Note &note)
     item.customComponent = component.release();
     menu.addItem(std::move(item));
   };
-  addItem(1, TR("synth.vocoderRecordedHighs"), Note::SynthEngine::VocoderRecordedHighs);
-  addItem(4, TR("synth.vocoderRecordedHighsFry"), Note::SynthEngine::VocoderRecordedHighsFry);
+  // The frequency the recording is put back from is the track's own
+  // (HighsCrossover.h): the entries say which.
+  const auto kHz = [](double hz) { return juce::String(hz / 1000.0, hz == std::round(hz / 1000.0) * 1000.0 ? 0 : 1) + "kHz"; };
+  if (project)
+    highscrossover::ensureFound(*project);
+  const double highsHz = project ? project->highsCrossoverHz() : 10000.0;
+  addItem(1, TR("synth.vocoderRecordedHighs").replace("10kHz", kHz(highsHz)),
+          Note::SynthEngine::VocoderRecordedHighs);
+  addItem(4, TR("synth.vocoderRecordedHighsFry").replace("10kHz", kHz(highsHz)),
+          Note::SynthEngine::VocoderRecordedHighsFry);
   addItem(2, TR("synth.rubberband"), Note::SynthEngine::RubberBand);
   menu.addSeparator();
   {
@@ -5882,7 +5900,49 @@ juce::PopupMenu PianoRollComponent::synthMenuFor(Note &note)
             .release();
     menu.addItem(std::move(item));
   }
+  // Where the recording is put back from, for the whole track: found from
+  // the recording, or one of these.
+  if (project)
+  {
+    menu.addSeparator();
+    juce::PopupMenu& highs = menu; // in the menu itself: every row drawn the same way
+    {
+      juce::PopupMenu::Item item(TR("synth.highsFrom"));
+      item.itemID = kHighsMenuAutomatic - 1;
+      item.isEnabled = false;
+      item.customComponent =
+          std::make_unique<pitchPopupMenu::MenuItemComponent>(TR("synth.highsFrom")).release();
+      menu.addItem(std::move(item));
+    }
+    const double choice = project->getHighsCrossoverChoice();
+    const double found = project->getHighsCrossoverFound();
+    const auto addHighs = [&](int id, const juce::String& label, bool ticked)
+    {
+      juce::PopupMenu::Item item(label);
+      item.itemID = id;
+      item.customComponent =
+          std::make_unique<pitchPopupMenu::MenuItemComponent>(label, ticked).release();
+      highs.addItem(std::move(item));
+    };
+    addHighs(kHighsMenuAutomatic,
+             found > 0.0 ? TR("synth.highsAutomaticFound").replace("{value}", kHz(found))
+                         : TR("synth.highsAutomatic"),
+             !(choice > 0.0));
+    for (int i = 0; i < kHighsMenuChoices; ++i)
+    {
+      const double hz = 6000.0 + 1000.0 * i;
+      addHighs(kHighsMenuFirst + i, kHz(hz), choice == hz);
+    }
+  }
   return menu;
+}
+
+void PianoRollComponent::chooseHighsCrossover(double hz)
+{
+  if (!project || project->getHighsCrossoverChoice() == hz)
+    return;
+  applyRestoreAction(std::make_unique<HighsCrossoverAction>(
+      *project, project->getHighsCrossoverChoice(), hz));
 }
 
 void PianoRollComponent::showSynthMenu(Note &note)
@@ -5895,6 +5955,12 @@ void PianoRollComponent::showSynthMenu(Note &note)
   {
     if (safeThis == nullptr || !safeThis->project || result == 0)
       return;
+    if (result >= kHighsMenuAutomatic)
+    {
+      safeThis->chooseHighsCrossover(
+          result == kHighsMenuAutomatic ? 0.0 : 6000.0 + 1000.0 * (result - kHighsMenuFirst));
+      return;
+    }
     auto& notes = safeThis->project->getNotes();
     if (std::none_of(notes.begin(), notes.end(),
                      [notePtr](const Note& candidate)

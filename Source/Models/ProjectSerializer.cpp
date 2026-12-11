@@ -389,6 +389,8 @@ juce::var ProjectSerializer::toJson(const Project& project,
     // Global parameters
     obj->setProperty("globalPitchOffset", project.getGlobalPitchOffset());
     obj->setProperty("formantShift", project.getFormantShift());
+    obj->setProperty("highsCrossover", project.getHighsCrossoverChoice());
+    obj->setProperty("highsCrossoverFound", project.getHighsCrossoverFound());
     obj->setProperty("volume", project.getVolume());
     obj->setProperty("pitchCenter", project.getPitchCenter());
     obj->setProperty("scaleMode", static_cast<int>(project.getScaleMode()));
@@ -648,6 +650,8 @@ bool ProjectSerializer::fromJson(Project& project, const juce::var& json) {
     // Global parameters
     project.setGlobalPitchOffset(static_cast<float>(json.getProperty("globalPitchOffset", 0.0)));
     project.setFormantShift(static_cast<float>(json.getProperty("formantShift", 0.0)));
+    project.setHighsCrossoverChoice(static_cast<double>(json.getProperty("highsCrossover", 0.0)));
+    project.setHighsCrossoverFound(static_cast<double>(json.getProperty("highsCrossoverFound", 0.0)));
     project.setVolume(static_cast<float>(json.getProperty("volume", 0.0)));
     project.setPitchCenter(static_cast<float>(json.getProperty("pitchCenter", 0.0)));
     {

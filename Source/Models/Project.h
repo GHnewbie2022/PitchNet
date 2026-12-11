@@ -443,6 +443,19 @@ public:
     float getFormantShift() const { return formantShift; }
     void setFormantShift(float shift) { formantShift = shift; }
 
+    // From where the recording is put back over an edited note
+    // (HighsCrossover.h): the track's own choice in Hz (0: found from the
+    // recording), and what was found (0: not looked for yet).
+    double getHighsCrossoverChoice() const { return highsCrossoverChoice; }
+    void setHighsCrossoverChoice(double hz) { highsCrossoverChoice = hz; }
+    double getHighsCrossoverFound() const { return highsCrossoverFound; }
+    void setHighsCrossoverFound(double hz) { highsCrossoverFound = hz; }
+    double highsCrossoverHz() const
+    {
+        return highsCrossoverChoice > 0.0 ? highsCrossoverChoice
+               : highsCrossoverFound > 0.0 ? highsCrossoverFound : 10000.0;
+    }
+
     float getVolume() const { return volume; }
     void setVolume(float vol) { volume = vol; }
 
@@ -623,6 +636,8 @@ private:
 
     float globalPitchOffset = 0.0f;
     float formantShift = 0.0f;
+    double highsCrossoverChoice = 0.0;
+    double highsCrossoverFound = 0.0;
     float volume = 0.0f; // dB
     float pitchCenter = 0.0f;
 

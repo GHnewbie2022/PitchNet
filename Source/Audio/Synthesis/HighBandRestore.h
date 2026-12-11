@@ -97,7 +97,8 @@ inline std::vector<float> outside(std::vector<std::pair<int, int>> ranges, int s
  */
 inline bool restore(std::vector<float> &render, const std::vector<float> &recording,
                     const std::vector<float> &weight, int sampleRate,
-                    const std::atomic<bool> *cancel = nullptr)
+                    const std::atomic<bool> *cancel = nullptr,
+                    double crossoverHz = kCrossoverHz, double halfWidthHz = kHalfWidthHz)
 {
   const int length = static_cast<int>(
       std::min({render.size(), recording.size(), weight.size()}));
@@ -123,7 +124,7 @@ inline bool restore(std::vector<float> &render, const std::vector<float> &record
   for (int k = 0; k < kFftSize; ++k)
   {
     const double hz = static_cast<double>(std::min(k, kFftSize - k)) * sampleRate / kFftSize;
-    const double x = std::clamp((hz - (kCrossoverHz - kHalfWidthHz)) / (2.0 * kHalfWidthHz),
+    const double x = std::clamp((hz - (crossoverHz - halfWidthHz)) / (2.0 * halfWidthHz),
                                 0.0, 1.0);
     const double s = std::sin(x * juce::MathConstants<double>::halfPi);
     high[static_cast<size_t>(k)] = static_cast<float>(s * s);
