@@ -111,9 +111,12 @@ private:
             if (note == nullptr)
                 continue;
             const bool wholeBefore = fry::wholeAsRecorded(*note, found);
+            const bool wasRubberBand = note->getSynthEngine() == Note::SynthEngine::RubberBand;
             choices[i].applyTo(*note);
             if (note->isNeutralForOriginalWaveform())
                 continue;
+            if (wasRubberBand && note->getSynthEngine() != Note::SynthEngine::RubberBand)
+                note->markLeftRubberBand();
             note->markDirty();
             note->markSynthDirty();
             start = std::min(start, note->getStartFrame());

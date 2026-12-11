@@ -4992,6 +4992,132 @@ int main(int argc, char **argv)
     controller.requestShutdown();
     return saved && finished && ok.load() ? 0 : 1;
   }
+  // WarpRender <in.pitchnet> <out.wav> --engine-steps <noteStart> <steps>:
+  // edits of one note made one after another, each rendered as the App
+  // renders after an edit, and after each where the composite is not the
+  // recording (ms from the note's start; the note itself left out). Steps,
+  // comma separated: a number moves the pitch by that many semitones (as a
+  // pitch drag ends); r3 | highs | auto choose the synthesis (the App's own
+  // SynthChoiceAction); restore puts the note's pitch back (as Restore All
+  // Edits does a note with only a pitch edit). The composite is written at
+  // the end. For what one way of rendering a note leaves for the next.
+  if (argc >= 6 && juce::String::fromUTF8(argv[3]) == "--engine-steps")
+  {
+    Project loaded;
+    if (!ProjectSerializer::loadFromFile(loaded, input))
+      return 1;
+    sourceaudio::attachRecording(loaded, input);
+    juce::String ortError;
+    if (!OnnxRuntime::initialise(&ortError))
+      return 1;
+    EditorController controller(false);
+    controller.setProject(std::make_unique<Project>(loaded));
+    auto &p = *controller.getProject();
+    auto &data = p.getAudioData();
+    if (data.melSpectrogram.empty())
+    {
+      MelSpectrogram mel(data.sampleRate, N_FFT, HOP_SIZE, NUM_MELS, FMIN, FMAX);
+      data.melSpectrogram = mel.compute(data.originalWaveform.getReadPointer(0),
+                                        data.originalWaveform.getNumSamples());
+    }
+    const int noteStart = juce::String::fromUTF8(argv[4]).getIntValue();
+    const auto find = [&]() -> Note * {
+      for (auto &n : p.getNotes())
+        if (!n.isRest() && n.getStartFrame() == noteStart)
+          return &n;
+      return nullptr;
+    };
+    if (find() == nullptr)
+    {
+      std::fprintf(stderr, "no note starts at %d\n", noteStart);
+      return 1;
+    }
+    const int noteFrom = find()->getStartFrame() * HOP_SIZE, noteTo = find()->getEndFrame() * HOP_SIZE;
+    juce::StringArray steps;
+    steps.addTokens(juce::String::fromUTF8(argv[5]), ",", "");
+    bool allOk = true;
+    int leftOutside = 0;
+    for (const auto &step : steps)
+    {
+      Note *note = find();
+      const std::vector<Note *> one{note};
+      if (step == "r3" || step == "highs" || step == "auto")
+        SynthChoiceAction(p, one, SynthChoiceAction::current(one),
+                          {SynthChoice::ofMenu(*note, step == "r3"      ? Note::SynthEngine::RubberBand
+                                                      : step == "highs" ? Note::SynthEngine::VocoderRecordedHighs
+                                                                        : Note::SynthEngine::Auto)},
+                          "Set Synthesis Engine")
+            .redo();
+      else
+      {
+        if (step == "restore")
+        {
+          const auto *span = note->exactAnalysisSpan();
+          note->setMidiNote(span != nullptr ? span->midi : note->getOriginalMidiNote());
+          if (span != nullptr)
+          {
+            note->setDeltaPitch(span->originalDelta);
+            note->setOriginalMidiNote(span->midi);
+            note->setOriginalDeltaPitch(span->originalDelta);
+          }
+          note->setBakedDeltaPitch({});
+        }
+        else
+          note->setMidiNote(note->getMidiNote() + static_cast<float>(step.getDoubleValue()));
+        note->setPitchOffset(0.0f);
+        note->markDirty();
+        note->markSynthDirty();
+        PitchCurveProcessor::rebuildBaseFromNotes(p);
+        if (step == "restore")
+          PitchCurveProcessor::refitUntouchedCurves(p, note->getStartFrame() - 12, note->getEndFrame() + 12);
+        p.markNoteEditDirtyRange(note->getStartFrame(), note->getEndFrame());
+      }
+      std::atomic<bool> pending{false}, done{false}, ok{false};
+      controller.resynthesizeIncrementalAsync(
+          p, nullptr, [&](bool success) { ok = success; done = true; }, pending, false);
+      const bool finished = waitFor(done, 600000);
+      allOk = allOk && finished && ok.load();
+      // Where the composite is not the recording, outside the note.
+      const float *now = data.waveform.getReadPointer(0), *recorded = data.originalWaveform.getReadPointer(0);
+      const int total = std::min(data.waveform.getNumSamples(), data.originalWaveform.getNumSamples());
+      int before = -1, after = -1, inside = 0;
+      double worst = 0.0;
+      for (int i = 0; i < total; ++i)
+        if (std::abs(now[i] - recorded[i]) > 1.0e-6f)
+        {
+          if (i < noteFrom)
+          {
+            before = before < 0 ? i : before;
+            worst = std::max(worst, static_cast<double>(std::abs(now[i] - recorded[i])));
+          }
+          else if (i >= noteTo)
+          {
+            after = i;
+            worst = std::max(worst, static_cast<double>(std::abs(now[i] - recorded[i])));
+          }
+          else
+            ++inside;
+        }
+      leftOutside = (before >= 0 ? noteFrom - before : 0) + (after >= 0 ? after - noteTo + 1 : 0);
+      std::printf("after %s (%s): not the recording from %.1f ms before the note to %.1f ms after it "
+                  "(largest %.4f outside), %d samples inside it\n",
+                  step.toRawUTF8(), finished && ok.load() ? "ok" : "failed",
+                  before >= 0 ? (noteFrom - before) * 1000.0 / data.sampleRate : 0.0,
+                  after >= 0 ? (after - noteTo + 1) * 1000.0 / data.sampleRate : 0.0, worst, inside);
+    }
+    std::printf("left outside the note at the end: %d samples\n", leftOutside);
+    juce::WavAudioFormat wav;
+    output.deleteFile();
+    if (auto stream = std::unique_ptr<juce::FileOutputStream>(output.createOutputStream()))
+      if (auto *writer = wav.createWriterFor(stream.get(), data.sampleRate, 1, 24, {}, 0))
+      {
+        stream.release();
+        std::unique_ptr<juce::AudioFormatWriter> owned(writer);
+        owned->writeFromAudioSampleBuffer(data.waveform, 0, data.waveform.getNumSamples());
+      }
+    controller.requestShutdown();
+    return allOk ? 0 : 1;
+  }
   // WarpRender <in.pitchnet> - --time-warp-edit <anchor> <frames>: one
   // anchor of an opened project moved by `frames`, as the warp tool commits
   // it; how long each part of the render after it takes, and how much of
@@ -7161,6 +7287,7 @@ int main(int argc, char **argv)
   juce::String anchorsArg, engine = "vocoder", detector = "fcpe", snapshotPrefix;
   double shift = 0.0, shiftFrom = 0.0, shiftTo = 1.0e9;
   bool playback = false; // write what playback and export use (spec Q5)
+  juce::String saveWarped; // --save-warped <file.pitchnet>: the project with the anchors on it, as the App saves it
   bool saveProject = false; // --save-project: the analysed project, as the App saves a dropped file
   bool ensembleLag = false, dumpNotes = false, separationTest = false, benchPaint = false, testMerge = false, testDraw = false;
   for (int i = 3; i < argc; ++i)
@@ -7170,6 +7297,7 @@ int main(int argc, char **argv)
     if (arg == "--anchors") { anchorsArg = next; ++i; }
     else if (arg == "--playback") playback = true;
     else if (arg == "--save-project") saveProject = true;
+    else if (arg == "--save-warped") { saveWarped = next; ++i; }
     else if (arg == "--shift") { shift = next.getDoubleValue(); ++i; }
     else if (arg == "--shift-range")
     {
@@ -7272,6 +7400,13 @@ int main(int argc, char **argv)
   }
   if (!map.isIdentity())
     warp::apply(project, map);
+  if (saveWarped.isNotEmpty())
+  {
+    const auto file = juce::File::getCurrentWorkingDirectory().getChildFile(saveWarped);
+    const bool saved = ProjectSerializer::saveToFile(project, file);
+    std::printf("%s %s (audio %s)\n", saved ? "saved" : "could not save", file.getFullPathName().toRawUTF8(),
+                project.getFilePath().getFullPathName().toRawUTF8());
+  }
 
   // Pitch shift.
   if (shift != 0.0)

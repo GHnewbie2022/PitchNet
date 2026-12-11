@@ -422,7 +422,14 @@ public:
     bool isDirty() const { return dirty; }
     void setDirty(bool d) { dirty = d; }
     void markDirty() { dirty = true; }
-    void clearDirty() { dirty = false; }
+    void clearDirty() { dirty = false; leftRubberBand = false; }
+    // Its way of synthesis was Rubber Band until the last choice and it is
+    // rendered another way now: the pass that renders it puts the recording
+    // back beside it, where the Rubber Band render handed over
+    // (IncrementalSynthesizer.cpp, restoredReach). Not saved: it lasts from
+    // the choice to the render it asks for.
+    bool hasLeftRubberBand() const { return leftRubberBand; }
+    void markLeftRubberBand() { leftRubberBand = true; }
 
     // Rest note (no pitch, just a placeholder for silence)
     bool isRest() const { return rest; }
@@ -516,6 +523,7 @@ private:
     int renderedEndFrame = 0;
     bool selected = false;
     bool dirty = false;       // For incremental synthesis (display/trigger)
+    bool leftRubberBand = false; // see hasLeftRubberBand()
     bool synthDirty = true;   // Needs re-synthesis (separate from display dirty)
     bool rest = false;        // Rest note (silence placeholder)
 

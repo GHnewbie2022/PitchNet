@@ -106,6 +106,35 @@ bool neutralForRender(const Note &note, const AudioData &audioData) {
   return fry::playsRecording(note, fryCache.of(audioData));
 }
 
+// What a note going back to the recording takes back with it. A Rubber Band
+// note hands over to the recording up to 93 ms into the unedited notes next
+// to it, and its commit is carried over that (kR3HandoverSamples) and
+// spliced there (kCommitSpliceSamples): the composite is R3 audio out to
+// there. Putting the recording back over the note alone left that outside
+// it - R3 audio against the recording at the note's edge, a click on every
+// pass over it (少女レイ 3:56.3, raised 0.23 semitones, set to Rubber Band,
+// then Restore: 127.6 ms before the note and 48.5 ms after it, as large as
+// the voice, 2026-12-11). So the recording goes back that far either side
+// too, over what plays the recording anyway: up to an edited note (its
+// render stays), and no nearer an edited Rubber Band note than its own
+// handover may reach.
+std::pair<int, int> restoredReach(const Project &project, const Note &restored) {
+  const auto &audioData = project.getAudioData();
+  const int reach = (renderreach::kR3HandoverSamples + renderreach::kCommitSpliceSamples + HOP_SIZE) / HOP_SIZE + 1;
+  int from = std::max(0, restored.getStartFrame() - reach);
+  int to = restored.getEndFrame() + reach;
+  for (const auto &other : project.getNotes()) {
+    if (&other == &restored || other.isRest() || neutralForRender(other, audioData))
+      continue;
+    const int keep = other.getSynthEngine() == Note::SynthEngine::RubberBand ? reach : 0;
+    if (other.getEndFrame() <= restored.getStartFrame())
+      from = std::max(from, std::min(restored.getStartFrame(), other.getEndFrame() + keep));
+    else if (other.getStartFrame() >= restored.getEndFrame())
+      to = std::min(to, std::max(restored.getEndFrame(), other.getStartFrame() - keep));
+  }
+  return {from, to};
+}
+
 // The waveform a pass commits: the edited notes. Timing is not a note edit
 // any more - the warp layer lays the whole composite out again (WarpLayer.h)
 // - so a note's commit range is just where it plays now.
@@ -118,7 +147,14 @@ collectCommitFrameRanges(const Project &project, bool hasDirtyNoteAnchors,
     for (const auto &note : project.getNotes()) {
       if (note.isRest() || !note.isDirty())
         continue;
-      if (note.getEndFrame() > note.getStartFrame())
+      if (note.getEndFrame() <= note.getStartFrame())
+        continue;
+      // (A note that was a Rubber Band note until now takes the recording
+      // back beside it as well: the same audio was left there.)
+      if (neutralForRender(note, project.getAudioData()) || note.hasLeftRubberBand()) {
+        const auto [from, to] = restoredReach(project, note);
+        ranges.push_back({from, to});
+      } else
         ranges.push_back({note.getStartFrame(), note.getEndFrame()});
     }
   }
@@ -837,6 +873,8 @@ void IncrementalSynthesizer::runPass(ProgressCallback onProgress, CompleteCallba
     const int hop = (vocoder != nullptr && vocoder->isLoaded()) ? vocoder->getHopSize() : HOP_SIZE;
     endFrame = renderreach::renderEnd(endFrame, lastCommitEnd, hop, audioData.sampleRate);
   }
+  for (const auto &range : commitFrameRanges)
+    startFrame = std::min(startFrame, range.start);
   startFrame = std::max(0, startFrame);
   endFrame =
       std::min(static_cast<int>(audioData.melSpectrogram.size()), endFrame);
@@ -1873,11 +1911,24 @@ void IncrementalSynthesizer::runPass(ProgressCallback onProgress, CompleteCallba
             // sort before looking for contiguity.
             std::vector<std::pair<int, int>> neutralFrameRanges;
             for (const auto &note : capturedProject->getNotes()) {
+              // Beside a note that has just stopped being a Rubber Band
+              // note the recording goes back as beside a restored one; the
+              // note itself is rendered.
+              if (!note.isRest() && note.isDirty() && note.hasLeftRubberBand() &&
+                  !neutralForRender(note, capturedProject->getAudioData())) {
+                const auto [from, to] = restoredReach(*capturedProject, note);
+                if (from < note.getStartFrame())
+                  neutralFrameRanges.emplace_back(from, note.getStartFrame());
+                if (to > note.getEndFrame())
+                  neutralFrameRanges.emplace_back(note.getEndFrame(), to);
+                continue;
+              }
               if (note.isRest() || !note.isDirty() ||
                   !neutralForRender(note, capturedProject->getAudioData()))
                 continue;
-              neutralFrameRanges.emplace_back(note.getStartFrame(),
-                                              note.getEndFrame());
+              // With what a Rubber Band render of it may have left beside
+              // it (restoredReach).
+              neutralFrameRanges.push_back(restoredReach(*capturedProject, note));
             }
             // What an edited vowel leaves under the sibilant after it
             // (BreathSibilanceProtection.h) is taken out of the run even
