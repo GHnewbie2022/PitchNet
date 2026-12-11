@@ -380,12 +380,19 @@ NoiseType classify(const float *source, int sourceSamples, int from, int to, dou
   for (int k = 0; k < kSize / 2; ++k)
     if (k * R / kSize > 4000.0)
       over += power[static_cast<size_t>(k)];
-  return over / total < 0.90 ? NoiseType::Plosive : NoiseType::Affricate;
+  if (over / total >= 0.90)
+    return NoiseType::Affricate;
+  // A plosive's aspiration is short (34 - 92 ms over 少女レイ): a breath that
+  // starts hard after a closure is not one. Taken for one, it played at rate
+  // 1 and the time the stretch adds was filled with noise the colour of its
+  // quiet end - the breath not a moment longer, a dark tail after it (9
+  // breaths of 162 - 441 ms in 煙幕 at 1.40x, the user, 2026-12-11).
+  return to - from > static_cast<int>(0.120 * R) ? NoiseType::Other : NoiseType::Plosive;
 }
 
 void refineRun(const float *source, int sourceSamples,
                const std::function<double(double)> &inputAt,
-               const std::function<double(double)> &timelineAt, const std::vector<Span> &noise,
+               const std::function<double(double)> &timelineAt, const std::vector<Span> &labelled,
                float *rendered, int first, int last, int coreFrom, int coreTo,
                const Settings &settings, Report *report, Memo *memo)
 {
@@ -398,6 +405,102 @@ void refineRun(const float *source, int sourceSamples,
     return static_cast<long long>(std::floor(inputAt(timeline)));
   };
   const auto inside = [&](long long from, long long to) { return from >= first + 1 && to <= last; };
+
+  // 0. Two sounds in one span (a breath, then the "sh" of the word after it:
+  // the labels tell noise from voice, not one noise from the next) are two
+  // spans. Left as one, its one join went into the breath, and the "sh"
+  // played at rate 1 (煙幕 1:11.997, 1:36.996, 3:41.777 at 1.40x, the user,
+  // 2026-12-11: a consonant is stretched too). Cut where the second starts:
+  // the 30 ms after 12 dB or more over the 30 ms before, at the quietest
+  // 10 ms of the 40 ms before that; each part 60 ms or longer.
+  std::vector<Span> noise;
+  std::vector<char> follows; // follows the part before it without a gap
+  {
+    const int w30 = static_cast<int>(0.030 * R), w10 = static_cast<int>(0.010 * R);
+    const int least = static_cast<int>(0.060 * R), step = std::max(1, static_cast<int>(0.001 * R));
+    const auto level = [&](long long from, long long to) {
+      double e = 0.0;
+      for (long long k = from; k < to; ++k)
+        e += static_cast<double>(src(k)) * src(k);
+      return 10.0 * std::log10(e / std::max<long long>(1, to - from) + 1.0e-14);
+    };
+    const std::function<void(long long, long long, std::vector<long long> &)> cut =
+        [&](long long s0, long long s1, std::vector<long long> &at) {
+          double most = 12.0;
+          long long rise = -1;
+          for (long long c = s0 + std::max(least, w30); c + std::max(least, w30) <= s1; c += step)
+          {
+            const double d = level(c, c + w30) - level(c - w30, c);
+            if (d >= most)
+            {
+              most = d;
+              rise = c;
+            }
+          }
+          if (rise < 0)
+            return;
+          long long quiet = rise;
+          double low = 1.0e9;
+          for (long long c = std::max(s0 + least, rise - w30 - w10); c <= rise && c + least <= s1; c += step)
+          {
+            const double l = level(c - w10 / 2, c + w10 / 2);
+            if (l < low)
+            {
+              low = l;
+              quiet = c;
+            }
+          }
+          cut(s0, quiet, at);
+          at.push_back(quiet);
+          cut(quiet, s1, at);
+        };
+    for (const auto &span : labelled)
+    {
+      std::vector<long long> at;
+      const long long s0 = sourceAt(span.start), s1 = sourceAt(span.end);
+      if (span.end - span.start > s1 - s0 && s0 - w30 > 0 && s1 + w30 < sourceSamples)
+        cut(s0, s1, at);
+      // A part before a cut is a sound of its own if it lasts: 10 ms within
+      // 20 dB of its loudest, starting anywhere over 40 ms or more. A vowel's last 60 - 70 ms dying into the quiet is not: cut
+      // off, its gap was made again as noise where the recording has none
+      // (煙幕 2:00.873 and 4:34.668 at 1.40x, the user, 2026-12-11). It stays
+      // with the sound after it.
+      {
+        std::vector<long long> kept;
+        long long before = s0;
+        for (const long long q : at)
+        {
+          double most = -1.0e9;
+          std::vector<double> levels;
+          for (long long c = before; c + w10 <= q; c += step)
+          {
+            levels.push_back(level(c, c + w10));
+            most = std::max(most, levels.back());
+          }
+          long long held = 0;
+          for (const double l : levels)
+            held += l >= most - 20.0 ? step : 0;
+          if (held < static_cast<int>(0.040 * R))
+            continue;
+          kept.push_back(q);
+          before = q;
+        }
+        at = kept;
+      }
+      int from = span.start;
+      for (const long long q : at)
+      {
+        const int t = static_cast<int>(std::llround(timelineAt(static_cast<double>(q))));
+        if (t - from < w30 || span.end - t < w30)
+          continue;
+        noise.push_back({from, t, span.sourceFrame + static_cast<int>((sourceAt(from) - s0) / 256)});
+        follows.push_back(from != span.start);
+        from = t;
+      }
+      noise.push_back({from, span.end, span.sourceFrame + static_cast<int>((sourceAt(from) - s0) / 256)});
+      follows.push_back(from != span.start);
+    }
+  }
 
   // The run as rendered, where the fills below change it: read back by the
   // fades and the onsets (the run before any of this).
@@ -795,8 +898,13 @@ void refineRun(const float *source, int sourceSamples,
     return true;
   };
 
-  for (const auto &span : noise)
+  long long flushAt = -1; // where the part before ended, playing the recording to there
+  bool noiseBefore = false; // ... or a plosive's noise
+  for (size_t index = 0; index < noise.size(); ++index)
   {
+    const auto &span = noise[index];
+    const bool flush = follows[index] && flushAt == span.start && !noiseBefore;
+    const bool onto = follows[index] && flushAt == span.start && noiseBefore;
     Typed t;
     t.span = span;
     t.s0 = sourceAt(span.start);
@@ -850,8 +958,11 @@ void refineRun(const float *source, int sourceSamples,
         const double target = item.target[static_cast<size_t>(x - (t0 - F))];
         if (x < t0 + F)
         {
-          const double w = static_cast<double>(x - (t0 - F)) / (2 * F);
-          put(x, (1.0 - w) * asRendered(x) + w * target);
+          // After another part of the same span both play the recording here:
+          // no fade through the run between them. After a plosive's noise,
+          // from what that left.
+          const double w = flush ? 1.0 : static_cast<double>(x - (t0 - F)) / (2 * F);
+          put(x, (1.0 - w) * (onto ? rendered[x - first] : asRendered(x)) + w * target);
         }
         else if (x >= t1 - F)
         {
@@ -863,6 +974,8 @@ void refineRun(const float *source, int sourceSamples,
           put(x, target);
       }
     }
+    flushAt = t.filled && t1 == span.end ? t1 : -1;
+    noiseBefore = t.type == NoiseType::Plosive;
     typed.push_back(t);
     if (memo != nullptr)
       memo->now.push_back(std::move(item));
@@ -872,7 +985,7 @@ void refineRun(const float *source, int sourceSamples,
       report->spans.push_back({t.span.start, t.span.end, t.type, t.filled});
   for (const auto &t : typed)
     if (t.stretched)
-      say("span " + clock(t.span.start / R) + " " +
+      say("span " + clock(t.span.start / R) + " " + std::to_string(static_cast<int>((t.s1 - t.s0) * 1000.0 / R)) + " ms " +
           (t.type == NoiseType::Plosive ? "plosive" : t.type == NoiseType::Affricate ? "affricate" : "other") +
           (t.filled ? " filled" : " as rendered") +
           (t.gapTo > t.gapFrom ? " (made again " + clock(t.gapFrom / R) + " to " + clock(t.gapTo / R) + ")" : "") +
@@ -901,6 +1014,14 @@ void refineRun(const float *source, int sourceSamples,
   struct Fix
   {
     long long a = 0, end = 0, h = -1, shift = 0, copyAt = 0;
+    long long highsFrom = -1; // a ring over 2 kHz from here that the copy does not cover
+    // Past its onset the copy drops `back` samples behind, over 5 ms from
+    // `backAt`: on the map until there, placed for its hand-back after.
+    long long backAt = -1, back = 0;
+    double backAlike = 1.0; // how alike the two are there: 1 the same, 0 as two noises
+    // Or, in a voice, a period at a time: at each of `periodAt` it drops
+    // the `periodBy` there behind, over 5 ms (rule 28).
+    std::vector<long long> periodAt, periodBy;
     bool plosive = false;
     // Before the onset the copy is the recording `leads[0]` samples further
     // on - where the map is where the copy starts - and at each of `swaps`,
@@ -1006,8 +1127,102 @@ void refineRun(const float *source, int sourceSamples,
     else
     {
       // Hand back where the run and the recording at rate 1 differ least.
-      double bestRatio = -1.0;
-      long long bestH = 0, bestQ = 0;
+      //
+      // Placed for its hand-back all the way the copy is late against the
+      // map by 0.29 of the way to it at 1.40x, 3 - 17 ms: its onset late and
+      // its end where the map has it, a consonant 36 ms long came out 22 ms,
+      // the vowel before it that much longer (the "z" of 煙幕 1:01.498 at
+      // 1.40x, the copy 14.7 ms late; one of 40 onsets off the map by 6 - 16
+      // ms there, 2026-12-11). So the onset is played where the map has it,
+      // and past it the copy drops back to where it is placed for the
+      // hand-back: over 5 ms, where the recording and itself that much
+      // earlier are nearest and within 6 dB of each other (in a noise
+      // anywhere, in a voice whole periods apart), what is played twice
+      // starting 2 ms or more past the onset. How far it drops is set by
+      // where it hands back, so the two are chosen together: in a voice the
+      // hand-back that is a whole number of periods late.
+      //
+      // What is played twice has to be heard once. A vowel 18 ms after its
+      // consonant's onset was reached by the copy on the map, 8 ms of it
+      // played, and played again 15 ms on once the copy had dropped back -
+      // heard as a catch (煙幕 3:30.328 at 1.40x). Kept off the vowel, the
+      // copy dropped back inside the consonant instead, whose 10 ms burst
+      // over 6 kHz, 7 dB over what follows it, then showed twice (the user,
+      // 2026-12-11, both). And a pulse of creak with nothing after it is as
+      // well played on the map: what is played twice there is the silence.
+      // So of all of it, of what is under 2 kHz and of what is over, 5 ms
+      // at a time, each either stays within 6 dB or is 20 dB or more under
+      // the most there is of it around the onset. (Not held as well: a voice
+      // in what is played twice has the two at the drop one wave, 0.85 alike
+      // or more. It sent half the onsets late again and a voiced "z" with
+      // them. Without it 煙幕 1:06.783 and 5:21.265 at 1.40x, 0.83 and 0.52
+      // alike, show a mark of the vowel twice in the spectrogram; whether
+      // that is heard is the user's to say, 2026-12-11.)
+      const long long on = T - p; // the shift that has the onset on the map
+      const long long grid = std::max(1, F / 2), gridFrom = p - F;
+      std::vector<double> levelAt[3];
+      double most[3] = {1.0e-12, 1.0e-12, 1.0e-12};
+      for (long long k = gridFrom; k < p + static_cast<int>(0.085 * R); k += grid)
+      {
+        double e = 1.0e-12;
+        for (long long i = 0; i < F; ++i)
+          e += src(k + i) * src(k + i);
+        const double low = lows(src, k) + 1.0e-12;
+        const double each[3] = {e, low, std::max(e - low, 1.0e-12)};
+        for (int b = 0; b < 3; ++b)
+        {
+          levelAt[b].push_back(each[b]);
+          most[b] = std::max(most[b], each[b]);
+        }
+      }
+      const auto steady = [&](long long from, long long to) {
+        const long long a = std::max<long long>(0, (from - gridFrom) / grid);
+        const long long z = std::min<long long>(static_cast<long long>(levelAt[0].size()) - 1, (to - gridFrom + grid - 1) / grid);
+        if (z < a)
+          return false;
+        for (int b = 0; b < 3; ++b)
+        {
+          double least = levelAt[b][static_cast<size_t>(a)], top = least;
+          for (long long i = a; i <= z; ++i)
+          {
+            least = std::min(least, levelAt[b][static_cast<size_t>(i)]);
+            top = std::max(top, levelAt[b][static_cast<size_t>(i)]);
+          }
+          if (top > 3.98 * least && top > 0.01 * most[b])
+            return false;
+        }
+        return true;
+      };
+      const auto dropBack = [&](long long h, long long shift, long long &at) {
+        const long long late = shift - on;
+        double nearest = -1.0;
+        at = -1;
+        for (long long x = T + late + 2 * w; x + 2 * F <= h; x += std::max(1, w / 4))
+        {
+          // The recording from where the copy lands to where it left.
+          if (!steady(x - shift, x - on))
+            continue;
+          double ea = 1.0e-12, eb = 1.0e-12, ed = 0.0;
+          for (long long k = 0; k < F; k += 2)
+          {
+            const double u = src(x + k - on), v = src(x + k - shift);
+            ea += u * u;
+            eb += v * v;
+            ed += (u - v) * (u - v);
+          }
+          if (ea > 3.98 * eb || eb > 3.98 * ea)
+            continue;
+          const double apart = ed / (ea + eb);
+          if (nearest < 0.0 || apart < nearest)
+          {
+            nearest = apart;
+            at = x;
+          }
+        }
+        return nearest;
+      };
+      double bestRatio = -1.0, bestCost = -1.0, bestApart = -1.0;
+      long long bestH = 0, bestQ = 0, bestAt = -1;
       const int hStep = std::max(1, static_cast<int>(std::lround(0.0005 * R)));
       for (long long h = T + static_cast<int>(0.010 * R); h < T + static_cast<int>(0.060 * R); h += hStep)
       {
@@ -1019,17 +1234,218 @@ void refineRun(const float *source, int sourceSamples,
           e += d * d;
           s2 += src(qq + k) * src(qq + k);
         }
-        if (bestRatio < 0.0 || e / s2 < bestRatio)
+        // Both as a share of the level there: the hand-back's difference, and
+        // the drop back's (as two noises, 1, where it cannot be made).
+        long long at = -1;
+        double apart = 0.0;
+        if ((h - qq) - on >= static_cast<int>(0.0005 * R))
         {
+          apart = dropBack(h, h - qq, at);
+          if (at < 0 || apart > 1.0)
+          {
+            apart = 1.0;
+            at = -1;
+          }
+        }
+        const double cost = e / s2 + apart;
+        if (bestCost < 0.0 || cost < bestCost)
+        {
+          bestCost = cost;
           bestRatio = e / s2;
           bestH = h;
           bestQ = qq;
+          bestAt = at;
+          bestApart = apart;
         }
       }
       fix.h = bestH;
       fix.shift = bestH - bestQ;
       copyAt = bestH - (bestQ - p);
       difference = decibels(bestRatio);
+      // Rule 28. No place to drop back at once: the onset late by all of
+      // it (3 to 17 ms at 1.40x; 23 of 105 onsets of 煙幕 and 73 of 144 of
+      // 少女レイ, 20 and 73 of them with a voice within 60 ms). In a voice
+      // the copy drops back a period at a time instead: each time what is
+      // played twice is one beat of the voice, like the one before it, so
+      // the grain stays (a phase vocoder had it gone: 煙幕 5:18.236, the
+      // user, 2026-12-11) and nothing of the vowel as it changes is played
+      // over. The voice starts where the map has it - the beat is heard at
+      // the vowel - so what is before it, a burst with no steady part to
+      // play twice, is late by its own length times (1 - 1/ratio) only.
+      if (bestAt < 0 && fix.shift - on >= static_cast<int>(0.0005 * R))
+      {
+        const int lagLow = static_cast<int>(R / 600.0), lagHigh = static_cast<int>(R / 75.0);
+        // The period at `q` of the recording and how far apart it and the
+        // one before are (0 the same, 1 as two noises), within `near` of
+        // `guess` when there is one.
+        // The period at `q` of the recording, as a lag: how far on it is
+        // like itself, and how far apart the two are (0 the same, 1 as two
+        // noises); within 12% of `guess` when there is one.
+        const auto periodOf = [&](long long q, int guess, double &apart) {
+          int from = lagLow, to = lagHigh;
+          if (guess > 0)
+          {
+            from = std::max(lagLow, static_cast<int>(guess * 0.88));
+            to = std::max(from, static_cast<int>(guess * 1.12) + 1);
+          }
+          // Any wave is like itself a little further on: a period is where
+          // it is more like itself than a little before or after, and of
+          // those the shortest that is about as near as the nearest (twice
+          // the period is as near as the period).
+          std::vector<double> far(static_cast<size_t>(to - from + 3), 2.0);
+          for (int lag = from - 1; lag <= to + 1; ++lag)
+          {
+            double ea = 1.0e-12, eb = 1.0e-12, ed = 0.0;
+            for (long long k = 0; k < 2 * F; k += 2)
+            {
+              const double u = src(q + k), v = src(q + k + lag);
+              ea += u * u;
+              eb += v * v;
+              ed += (u - v) * (u - v);
+            }
+            if (ea <= 3.98 * eb && eb <= 3.98 * ea)
+              far[static_cast<size_t>(lag - from + 1)] = ed / (ea + eb);
+          }
+          double nearest = 2.0;
+          for (int lag = from; lag <= to; ++lag)
+          {
+            const size_t n = static_cast<size_t>(lag - from + 1);
+            if (far[n] < far[n - 1] && far[n] <= far[n + 1])
+              nearest = std::min(nearest, far[n]);
+          }
+          apart = 2.0;
+          for (int lag = from; lag <= to; ++lag)
+          {
+            const size_t n = static_cast<size_t>(lag - from + 1);
+            if (far[n] < far[n - 1] && far[n] <= far[n + 1] && far[n] <= nearest + 0.05)
+            {
+              apart = far[n];
+              return lag;
+            }
+          }
+          return 0;
+        };
+        // Where the voice starts, in the recording.
+        long long voiceAt = -1;
+        int period = 0;
+        for (long long q = p + 2 * w; q < p + static_cast<int>(0.030 * R); q += std::max(1, w / 2))
+        {
+          double apart = 2.0;
+          const int lag = periodOf(q, 0, apart);
+          if (lag > 0 && apart < 0.15)
+          {
+            voiceAt = q;
+            period = lag;
+            break;
+          }
+        }
+        // Where the run takes over it is the wave of the recording `late`
+        // behind, and in a voice the run before that is the same wave still
+        // (it plays each beat at the recording's own length and some of
+        // them twice). So the copy joins it from any whole number of
+        // periods less behind, and no other: the onset is late by what is
+        // left of `late` after whole periods, under one period.
+        const long long late = fix.shift;
+        // Where the copy starts: the voice's own onset on the map; a voice
+        // that starts later, its start on the map (the beat is heard at the
+        // vowel), and what is before it late by its length times (1 -
+        // 1/ratio).
+        long long wanted = on;
+        if (voiceAt >= 0 && voiceAt - p > F)
+          wanted = std::max<long long>(on, static_cast<long long>(std::floor(timelineAt(static_cast<double>(voiceAt)))) - voiceAt);
+        int whole = voiceAt >= 0 ? static_cast<int>(std::floor(static_cast<double>(late - wanted) / period + 0.5)) : 0;
+        if (whole >= 1)
+        {
+          // The drops: each as many periods as fit under 13 ms, faded over
+          // one period or 5 ms, between a period into the voice and the
+          // hand-back.
+          const int each = std::max(1, lagHigh / period);
+          const long long from = voiceAt + wanted + period, to = bestH - std::min<long long>(F, period) - w;
+          const int all = whole;
+          int drops = (whole + each - 1) / each;
+          long long gap = static_cast<long long>(std::min(each, whole)) * period + F + w;
+          if (to > from)
+            drops = std::min<long long>(drops, (to - from) / gap + 1);
+          else
+            drops = 0;
+          whole = std::min(whole, drops * each);
+          std::vector<long long> at, by;
+          long long behind = late;
+          bool held = false;
+          // Two beats many periods apart are less alike than two next to
+          // each other: where these drops do not hold, more of them and
+          // each of fewer periods, as long as they fit their fades apart.
+          for (int tries = 0; drops >= 1 && !held; ++tries)
+          {
+          if (tries > 0)
+          {
+            ++drops;
+            if (drops > all)
+              break;
+            whole = all;
+            // (A drop fades over its own length or 5 ms.)
+            gap = static_cast<long long>((all + drops - 1) / drops) * period +
+                  std::min<long long>(F, static_cast<long long>((all + drops - 1) / drops) * period) + w;
+            if (to - from < static_cast<long long>(drops - 1) * gap)
+              break;
+            at.clear();
+            by.clear();
+            behind = late;
+          }
+          held = true;
+          for (int i = drops - 1; i >= 0 && held; --i)
+          {
+            const int count = whole / drops + (i < whole % drops ? 1 : 0);
+            // Each drop where the two beats are most alike, of the places
+            // that leave the drops their fades apart: the whole room for
+            // one drop, and for more than one, about its even place by half
+            // of what the spacing has over a drop and its fade.
+            long long first = from, last = to;
+            if (drops > 1)
+            {
+              const long long even = from + (to - from) * i / (drops - 1);
+              const long long slack = std::max<long long>(0, ((to - from) / (drops - 1) - gap) / 2);
+              first = std::max(from, even - slack);
+              last = std::min(to, even + slack);
+            }
+            long long x = first;
+            int lag = 0;
+            double apart = 2.0;
+            for (long long tryAt = first; tryAt <= last; tryAt += std::max(1, w / 2))
+            {
+              double far = 2.0;
+              // Before the drop the copy is `lag` less behind than after it.
+              const int found = periodOf(tryAt - behind, count * period, far);
+              if (found > 0 && far < apart)
+              {
+                apart = far;
+                lag = found;
+                x = tryAt;
+              }
+            }
+            held = lag > 0 && apart < 0.15;
+            at.insert(at.begin(), x);
+            by.insert(by.begin(), lag);
+            behind -= lag;
+          }
+          }
+          if (held && behind >= on - period / 2)
+          {
+            fix.shift = behind;
+            fix.periodAt = at;
+            fix.periodBy = by;
+            copyAt = p + behind;
+          }
+        }
+      }
+      if (bestAt >= 0)
+      {
+        fix.backAt = bestAt;
+        fix.back = fix.shift - on;
+        fix.backAlike = 1.0 - bestApart;
+        fix.shift = on;
+        copyAt = T;
+      }
     }
     // Back from the earlier onset while the run is smeared. After a plosive,
     // from where its fill has faded into the recording: past that the run is
@@ -1106,11 +1522,15 @@ void refineRun(const float *source, int sourceSamples,
     // 5:57.474 of 少女レイ 1.50x; the first difference 1 ms of it).
     const long long startFirst = std::max(stopT, q - 2 * w), startHighs = std::max(stopT, qHighs - 2 * w);
     Fix placed;
-    bool stepped = false, replays = false, plainFar = false;
+    bool stepped = false, replays = false, plainFar = false, ringLeft = false;
     for (int attempt = 0; attempt < 2; ++attempt)
     {
       if (attempt == 1 && !((stepped || !replays) && smearedHighs && startHighs < startFirst))
+      {
+        // Found over 2 kHz and not to be covered: left to the erase (5).
+        ringLeft = smearedHighs && startHighs < startFirst;
         break;
+      }
       const long long start = attempt == 0 ? startFirst : startHighs;
       fix.a = start - F;
       fix.swaps.clear();
@@ -1583,11 +2003,23 @@ void refineRun(const float *source, int sourceSamples,
     if (!inside(fix.a, fix.end) || fix.end <= fix.a)
       continue;
     fix.copyAt = copyAt;
+    // A ring found over 2 kHz that the copy was not taken back over (a voice
+    // goes on under it): left to the erase (5).
+    // Covered from there instead, the ring is still under the copy's fade
+    // in, 10 ms of it: erased as well.
+    if (!fix.plosive && smearedHighs && startHighs < startFirst && startHighs - F <= fix.a)
+      fix.highsFrom = startHighs - F;
     fixes.push_back(std::move(fix));
     if (report != nullptr)
       report->onsets.push_back({static_cast<int>(T), static_cast<int>(copyAt), static_cast<int>(start),
                                 static_cast<int>(fixes.back().h), static_cast<int>(fixes.back().shift),
                                 excess, difference});
+    if (report != nullptr)
+      for (size_t i = 0; i < fixes.back().periodAt.size(); ++i)
+      {
+        report->onsets.back().periodAt.push_back(static_cast<int>(fixes.back().periodAt[i]));
+        report->onsets.back().periodBy.push_back(static_cast<int>(fixes.back().periodBy[i]));
+      }
     char text[160];
     std::snprintf(text, sizeof text, "onset %s excess %+.0f dB covered %.0f ms late %+.1f ms %s",
                   clock(T / R).c_str(), excess, (copyAt - start) * 1000.0 / R, (copyAt - T) * 1000.0 / R,
@@ -1611,8 +2043,21 @@ void refineRun(const float *source, int sourceSamples,
                     (copyAt - x0) * 1000.0 / R, decibels(ea / F), decibels(eb / F), decibels(ed / F));
       steps += one;
     }
-    char more[48];
-    std::snprintf(more, sizeof more, " (late %+.0f dB)", fixes.back().again);
+    char more[96];
+    if (!fixes.back().periodAt.empty())
+    {
+      long long all = 0;
+      for (const long long by : fixes.back().periodBy)
+        all += by;
+      std::snprintf(more, sizeof more, " (late %+.0f dB) %d periods, %.1f ms, from %.1f ms after", fixes.back().again,
+                    static_cast<int>(fixes.back().periodAt.size()), all * 1000.0 / R,
+                    (fixes.back().periodAt.front() - copyAt) * 1000.0 / R);
+    }
+    else if (fixes.back().backAt >= 0)
+      std::snprintf(more, sizeof more, " (late %+.0f dB) back %.1f ms at %.1f ms after (alike %.2f)", fixes.back().again,
+                    fixes.back().back * 1000.0 / R, (fixes.back().backAt - copyAt) * 1000.0 / R, fixes.back().backAlike);
+    else
+      std::snprintf(more, sizeof more, " (late %+.0f dB)", fixes.back().again);
     say(std::string(text) + more + steps);
   }
   // Every fix fades from the run as it stood before any of them.
@@ -1624,6 +2069,24 @@ void refineRun(const float *source, int sourceSamples,
     {
       const double b = fix.base[static_cast<size_t>(x - fix.a)];
       double r = src(x - fix.shift);
+      if (!fix.periodAt.empty() && x >= fix.periodAt.front())
+      {
+        // One beat of a voice faded into the one before it: the same wave.
+        long long behind = fix.shift;
+        size_t i = 0;
+        while (i + 1 < fix.periodAt.size() && x >= fix.periodAt[i + 1])
+          behind += fix.periodBy[i++];
+        const double v = std::clamp(static_cast<double>(x - fix.periodAt[i]) / std::min<long long>(F, fix.periodBy[i]), 0.0, 1.0);
+        r = (1.0 - v) * src(x - behind) + v * src(x - behind - fix.periodBy[i]);
+      }
+      if (fix.backAt >= 0 && x >= fix.backAt)
+      {
+        // Two noises faded across each other dip 3 dB half way: made up by
+        // how unlike the two are, so the level holds.
+        const double v = std::clamp(static_cast<double>(x - fix.backAt) / F, 0.0, 1.0);
+        r = ((1.0 - v) * r + v * src(x - fix.shift - fix.back)) /
+            std::sqrt((1.0 - v) * (1.0 - v) + v * v + 2.0 * v * (1.0 - v) * fix.backAlike);
+      }
       if (!fix.swaps.empty() && x < fix.swaps.back() + F)
       {
         size_t i = 0;
@@ -1671,6 +2134,7 @@ void refineRun(const float *source, int sourceSamples,
   {
     long long copyAt = 0, exact = 0, shift = 0;
     int fix = -1;
+    long long highsFrom = -1; // over 2 kHz only, against the recording where the map has it
   };
   std::vector<Edge> edges;
   for (size_t n = 0; n < fixes.size(); ++n)
@@ -1679,6 +2143,15 @@ void refineRun(const float *source, int sourceSamples,
     edges.push_back({f.copyAt,
                      std::min(f.copyAt, std::max(f.a + 2 * F, f.swaps.empty() ? f.a + 2 * F : f.swaps.back() + F)),
                      f.shift, static_cast<int>(n)});
+    // An onset straight out of a voice (the "z" of 煙幕 1:01.504 at 1.40x):
+    // signalsmith rings its noise back over the vowel's end, 30 ms of it up
+    // to 12 dB over the recording over 3 kHz, seen as a fade-in of noise
+    // that is not in the recording (the user, 2026-12-11). No closure, so
+    // the copy cannot be stepped back over it (it would play the vowel
+    // again) and there is no dark band; over 2 kHz what is more than the
+    // recording holds there is taken away, the voice under it left.
+    if (f.highsFrom >= 0)
+      edges.push_back({f.copyAt, edges.back().exact, f.shift, -1, f.highsFrom});
   }
   for (const auto &t : typed)
   {
@@ -1696,6 +2169,10 @@ void refineRun(const float *source, int sourceSamples,
   for (const auto &edge : edges)
   {
     const long long copyAt = edge.copyAt, on = copyAt - edge.shift;
+    const bool highsOnly = edge.highsFrom >= 0;
+    long long vowelEnd = 0;
+    if (!highsOnly)
+    {
     // The vowel's end: the last millisecond of the 150 before the onset
     // within 15 dB of the loudest, over 2 kHz (a voiced closure hums under
     // it: by the whole band "ho~do" 5:18 of 少女レイ 1.40x had no closure).
@@ -1709,23 +2186,32 @@ void refineRun(const float *source, int sourceSamples,
     for (size_t i = 0; i < lev.size(); ++i)
       if (lev[i] >= most - 15.0)
         lastLoud = i;
-    const long long vowelEnd = on - 150 * ms + static_cast<long long>(lastLoud) * ms;
+    vowelEnd = on - 150 * ms + static_cast<long long>(lastLoud) * ms;
     if (on - vowelEnd < 8 * ms || lastLoud + 1 >= lev.size() ||
         *std::min_element(lev.begin() + static_cast<long>(lastLoud) + 1, lev.end()) > most - 18.0)
       continue;
+    }
     // From `exact` the copy is the recording's sample t - shift; before it
     // the run, or the copy in steps, plays the closure spread out.
     const long long exact = edge.exact;
     const long long exactSource = exact - edge.shift;
-    const long long T0 = static_cast<long long>(std::floor(timelineAt(static_cast<double>(vowelEnd))));
+    const long long T0 = highsOnly ? edge.highsFrom
+                                   : static_cast<long long>(std::floor(timelineAt(static_cast<double>(vowelEnd))));
     const long long T1 = std::min(exact, copyAt - 3 * ms);
-    if (exactSource <= vowelEnd || exact <= T0 || T1 - T0 < 6 * ms)
+    if ((!highsOnly && exactSource <= vowelEnd) || exact <= T0 || T1 - T0 < 6 * ms)
       continue;
     const long long A = T0 - size, B = copyAt + size;
     if (A - size / 2 < first + 1 || B + size / 2 > last)
       continue;
     const size_t frames = static_cast<size_t>((B - A + hop - 1) / hop);
     const auto reference = [&](long long t) -> long long {
+      // Over a voice: what the copy will play, late as it is. Against the
+      // recording where the map has it, the rise into the "z" (the 16 ms
+      // from a click to it) was allowed to stay in the run, and the copy,
+      // 14.7 ms late, then played it again: a fade-in of 36 ms, a dip, the
+      // rise again, the "z" (煙幕 1:01.504 at 1.40x, the user, 2026-12-11).
+      if (highsOnly)
+        return t - edge.shift;
       if (t <= T0)
         return sourceAt(static_cast<double>(t));
       if (t >= exact)
@@ -1760,12 +2246,23 @@ void refineRun(const float *source, int sourceSamples,
       const double in = std::clamp(std::min(static_cast<double>(c - T0) / ramp, static_cast<double>(T1 - c) / rampOut), 0.0, 1.0);
       std::fill(one.begin(), one.end(), Complex(0.0, 0.0));
       if (in > 0.0)
-        for (int b = 1; b < bins; ++b)
+        for (int b = highsOnly ? static_cast<int>(std::ceil(2000.0 * size / R)) : 1; b < bins; ++b)
         {
-          double allowed = 0.0;
+          // Over a voice there is no quiet to compare with, and the ring is
+          // noise 8 - 13 dB over the recording's own: against the largest of
+          // 15 cells of noise (5 dB over their mean) 3 dB more left most of
+          // it. There the cells' mean power.
+          double allowed = 0.0, sum = 0.0;
+          int cells = 0;
           for (size_t i = j >= 2 ? j - 2 : 0; i <= std::min(frames - 1, j + 2); ++i)
             for (int d = std::max(0, b - 1); d <= std::min(bins - 1, b + 1); ++d)
+            {
               allowed = std::max(allowed, held[i][static_cast<size_t>(d)]);
+              sum += held[i][static_cast<size_t>(d)] * held[i][static_cast<size_t>(d)];
+              ++cells;
+            }
+          if (highsOnly)
+            allowed = std::sqrt(sum / cells);
           const double level = std::abs(Y[j][static_cast<size_t>(b)]) + 1.0e-12;
           const double gain = 1.0 - in * (1.0 - std::min(1.0, margin * allowed / level));
           if (gain >= 0.999)
@@ -1812,7 +2309,8 @@ void refineRun(const float *source, int sourceSamples,
       told.erasedDb = erased;
     }
     char text[160];
-    std::snprintf(text, sizeof text, "erase %s from %.1f ms before to %.1f ms before, %+.1f dB", clock(copyAt / R).c_str(),
+    std::snprintf(text, sizeof text, highsOnly ? "erase over 2 kHz %s from %.1f ms before to %.1f ms before, %+.1f dB"
+                                               : "erase %s from %.1f ms before to %.1f ms before, %+.1f dB", clock(copyAt / R).c_str(),
                   (copyAt - T0) * 1000.0 / R, (copyAt - T1) * 1000.0 / R, erased);
     say(text);
   }

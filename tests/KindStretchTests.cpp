@@ -1307,7 +1307,11 @@ void aBreathWhereTheBlocksMeetIsOneBreath()
               "(its gap made again: %d)\n",
               cache.rendered, notCopied, last - first, madeAgain);
   CHECK(cache.rendered >= 2);
-  CHECK(notCopied <= madeAgain + 8);
+  // Within 1 ms of it. (Until rule 22 this breath, starting hard out of the
+  // voice, was taken for a plosive and passed on that path, 3198 samples; as
+  // the breath it is, 4391: the ends of the fades are not the recording to
+  // 1e-7 for 27 samples more.)
+  CHECK(notCopied <= madeAgain + static_cast<int>(0.001 * kRate));
 }
 
 // A breath labelled just long enough to hold one jump and its fade (1.5x:

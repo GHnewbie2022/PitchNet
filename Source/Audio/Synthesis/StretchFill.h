@@ -15,7 +15,8 @@
  *    burst after a closure - its highs (the first difference, 1 ms) rise 20
  *    dB or more over 2 ms, and the 25 ms before are 20 dB or more under the
  *    burst - and from 10 ms after the burst less than 90% of its power lies
- *    above 4 kHz. Its start plays the recording at rate 1, from the span's
+ *    above 4 kHz - and the span is 120 ms or shorter (longer, it is a breath
+ *    that starts hard: point 3). Its start plays the recording at rate 1, from the span's
  *    start to 15 ms before its end; the time the stretch adds is filled from
  *    there to the span's end with noise shaped like the recording: two
  *    noises, one coloured like the 18 ms before that point, one like the
@@ -56,15 +57,37 @@
  *    run, signalsmith rang it back over the span's end, where point 4 does
  *    not go ("sei" 3:38.012 of 少女レイ at 1.50x: 18 ms before the vowel 7 -
  *    11 dB over the recording under 1 kHz, heard as a flam; 2026-12-09).
+ *    Two sounds in one span - a breath, then the "sh" of the word after it:
+ *    the labels tell noise from voice, not one noise from the next - are
+ *    cut apart first and each is a span of its own (points 1 to 3): where
+ *    the 30 ms after are 12 dB or more over the 30 ms before, at the
+ *    quietest 10 ms of the 40 ms before that, each part 60 ms or longer.
+ *    A part before a cut that does not last (10 ms within 20 dB of its
+ *    loudest, starting anywhere over 40 ms or more) is a sound's dying end
+ *    and stays with the sound after it.
+ *    Across the cut the recording plays on. As one span its one join went
+ *    into the breath and the "sh" played at rate 1 (煙幕 1:11.997 at 1.40x,
+ *    the user, 2026-12-11: a consonant is stretched too).
  * 4. A voice starting after a closure (an onset: its highs rise 15 dB or more
  *    over 2 ms and the 12 ms before are 18 dB or more under it, and the 15
  *    ms of the run before it carry 3 dB or more over the recording's):
  *    signalsmith smears it half a window back into the quiet before it,
  *    heard as a ring before the note. The recording plays at rate 1 there
  *    instead, handed back to the run 10 to 60 ms after the onset where both
- *    play the same moment of the recording and differ least (the onset then
- *    comes a few ms late); after a plosive it runs into the plosive's own
- *    recording. Before the onset it covers the run back from the earlier of
+ *    play the same moment of the recording and differ least. Placed for
+ *    that all the way the copy is a few ms late (0.29 of the way to the
+ *    hand-back at 1.40x): its onset late and its end where the map has it,
+ *    a consonant came out shorter. So it starts where the map has the
+ *    onset and, past it, drops back over 5 ms to where it hands back, where
+ *    the recording and itself that much earlier are nearest; the hand-back
+ *    and the drop are chosen together (rule 27). With no such place and a
+ *    voice within 30 ms, it joins the run from whole periods of the voice
+ *    less behind - in a voice the run is the recording's wave at the
+ *    recording's own period - and drops them a period or more at a time,
+ *    one beat faded into the one before; the onset is then within a period
+ *    of the map, or, when the voice starts after it, the voice's start is
+ *    (rule 28). After a plosive it runs
+ *    into the plosive's own recording. Before the onset it covers the run back from the earlier of
  *    the run's onset and its own, as long as the run there is 3 dB or more
  *    over what an ideal stretch holds there (the recording at its place on
  *    the map; a clean stretch of under 3 ms does not end it), and 2 ms
@@ -103,6 +126,18 @@
  * on both sides of the map alone: kept in the run cache (Memo) and taken
  * again on the next render while it lies there, so a drag makes again only
  * the spans it moves.
+ *
+ *    An onset straight out of a voice has no closure: where a ring was
+ *    found over 2 kHz before it and the copy was not taken back over it (it
+ *    would play the voice again), the erase works over 2 kHz only, from
+ *    where the ring starts to where the copy is the recording, against
+ *    what the copy will play (the recording late by the copy's shift: against
+ *    the recording where the map has it the rise into the onset stayed in
+ *    the run and the copy played it again), each cell held to the mean power of
+ *    the cells around it and 3 dB more (noise against noise: against their
+ *    largest most of the ring stayed). Under 2 kHz nothing changes (the "z"
+ *    of 煙幕 1:01.504 at 1.40x, seen as a fade-in of noise before it, up to
+ *    12 dB over the recording over 3 kHz; the user, 2026-12-11).
  *
  * Each of the four is used where its span (or, for an onset, the map where
  * it is) is stretched longer, by at most mostRatio, as the map itself has
@@ -154,6 +189,10 @@ struct Report
     double excessDb = 0.0, differenceDb = 0.0;
     int eraseFrom = 0, eraseTo = 0; // the reference erase's band (point 5), empty where it did nothing
     double erasedDb = 0.0;           // what it took from the band (dB, 0 or under)
+    // In a voice the copy drops back a period or more at a time (rule 28):
+    // from each of `periodAt`, over one period or 5 ms, `periodBy` further
+    // behind than `shift`, and the ones before it.
+    std::vector<int> periodAt, periodBy;
   };
   std::vector<Filled> spans;
   std::vector<Onset> onsets;

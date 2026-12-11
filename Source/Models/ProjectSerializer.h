@@ -118,7 +118,33 @@ public:
     //      or affricate - what the run holds over the recording's closure
     //      is brought down to it, over a short transform (the user, after
     //      listening to the offline prototype on 少女レイ 1.40x; 2026-12-11).
-    static constexpr int STRETCH_RULES = 21;
+    //  22: a noise span over 120 ms is not a plosive's aspiration: a breath
+    //      that starts hard after a closure is made again as a breath, not
+    //      played at rate 1 with a dark tail (煙幕 1.40x; 2026-12-11).
+    //  23: two sounds in one noise span (a breath, then the "sh" of the word
+    //      after it) are cut apart where the second starts and stretched
+    //      each on its own; as one span only the breath grew (煙幕 1.40x;
+    //      2026-12-11).
+    //  24: a sound's dying end before a breath is not cut off as a part of
+    //      its own (its gap was noise where the recording has none; 煙幕
+    //      1.40x, 2026-12-11).
+    //  25: a ring over 2 kHz before an onset that comes straight out of a
+    //      voice (no closure: the copy is not taken back over it) is erased
+    //      over 2 kHz against the recording where the map has it (the "z"
+    //      of 煙幕 1:01.504 at 1.40x; 2026-12-11).
+    //  26: ... against what the copy will play (late), not the recording
+    //      where the map has it: the rise into the "z" stayed in the run
+    //      and the copy played it again (2026-12-11).
+    //  27: an onset's copy starts where the map has the onset, and drops
+    //      back to where it is placed for the hand-back past it (placed
+    //      for the hand-back all the way it was 3 - 17 ms late: a
+    //      consonant shorter, the vowel before it longer; the "z" of 煙幕
+    //      1:01.498 at 1.40x, 2026-12-11). A ring under the copy's fade in
+    //      is erased over 2 kHz as well.
+    // 28: an onset with a voice and no place to drop back at once starts within
+    // a period of the map (a voice that starts later, its start there) and drops
+    // back whole periods of the voice.
+    static constexpr int STRETCH_RULES = 28;
     // The rules a file's edited notes were rendered with ("synth"; none: 1).
     // A file rendered by older rules is laid out again as it is opened, every
     // edited note rendered anew, as for STRETCH_RULES (the user, 2026-12-08:

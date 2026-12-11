@@ -230,6 +230,20 @@ void aBurstIntoMidNoiseIsAPlosiveAndIntoHissAnAffricate()
   CHECK(typeOf(ts, ts.spanFrom, ts.spanTo) == fill::NoiseType::Affricate);
   CHECK(typeOf(breath, at(0.30), at(0.60)) == fill::NoiseType::Other);
   CHECK(typeOf(hard, at(0.30), at(0.60)) == fill::NoiseType::Other);
+  // A breath that starts as hard as a "k" after a closure, 300 ms long: too
+  // long for a plosive's aspiration (煙幕 at 1.40x: 9 such, their ends dark).
+  // The same start over 80 ms is the plosive above.
+  Consonant inhale;
+  inhale.source = room(at(1.0));
+  addVowel(inhale.source, at(0.10), at(0.40), 200.0, 0.15, 0);
+  addBand(inhale.source, at(0.44), at(0.74), 2000.0, 9000.0, 0.08,
+          [](int i) { return std::exp(-i / (0.300 * kRate)); }, 7u);
+  const auto longOne = typeOf(inhale, at(0.44) - at(0.002), at(0.74));
+  const auto shortOne = typeOf(inhale, at(0.44) - at(0.002), at(0.44) + at(0.110));
+  std::printf("a hard start after a closure: over 300 ms %d, over 110 ms %d\n", static_cast<int>(longOne),
+              static_cast<int>(shortOne));
+  CHECK(longOne == fill::NoiseType::Other);
+  CHECK(shortOne == fill::NoiseType::Plosive);
 }
 
 void aPlosiveStartsAsRecordedAndEndsInNoiseOfItsColour()
@@ -458,6 +472,77 @@ std::vector<float> stretched(const std::vector<float> &source, bool refined, dou
   return out;
 }
 
+// A breath, 30 ms of quiet, then the "sh" of the next word, labelled as one
+// span of noise: two sounds, each stretched. As one span its one join went
+// into the breath and the "sh" played at rate 1 (煙幕 1:11.997 at 1.40x, the
+// user, 2026-12-11).
+void twoSoundsInOneSpanAreStretchedEachOnItsOwn()
+{
+  std::vector<float> source = room(at(1.2));
+  addVowel(source, at(0.05), at(0.28), 180.0, 0.12, 0);
+  const int from = at(0.30), quiet = at(0.55), sh = at(0.58), to = at(0.70);
+  addBand(source, from, quiet, 1500.0, 9000.0, 0.02,
+          [](int i) { return std::min(1.0, i / (0.050 * kRate)); }, 11u);
+  addBand(source, sh, to, 2000.0, 9000.0, 0.15, [](int i) { return std::min(1.0, i / (0.004 * kRate)); }, 13u);
+  addVowel(source, to, at(1.1), 180.0, 0.12, 0);
+  std::vector<float> run(static_cast<size_t>(source.size() * kStretch) + 10, 0.0f);
+  const fill::Span span{static_cast<int>(std::ceil(from * kStretch)), static_cast<int>(std::ceil(to * kStretch)), 7};
+  fill::Report report;
+  fill::refineRun(source.data(), static_cast<int>(source.size()), kInputAt, kTimelineAt, {span}, run.data(), 0,
+                  static_cast<int>(run.size()), 0, static_cast<int>(run.size()), settings(), &report);
+  CHECK(report.spans.size() == 2);
+  if (report.spans.size() != 2)
+    return;
+  const int tm = report.spans[1].start, sm = static_cast<int>(std::floor(kInputAt(tm)));
+  CHECK(report.spans[0].end == tm && report.spans[0].filled && report.spans[1].filled);
+  // Cut in the quiet between the two.
+  CHECK(sm >= quiet - at(0.005) && sm <= sh - at(0.005));
+  // Across the cut the recording plays on: no fade through the run (silent
+  // here), and the "sh" starts as recorded from the cut, not from its end.
+  const double across = largestDifference(run.data() + tm - at(0.010), source.data() + sm - at(0.010), at(0.045));
+  // The "sh" lasts longer than recorded: 120 ms within 6 dB of its loudest.
+  const auto loud = [&](const float *x, int a, int b) {
+    double most = -200.0;
+    std::vector<double> levels;
+    for (int k = a; k + at(0.005) <= b; k += at(0.005))
+    {
+      levels.push_back(rmsDb(x, k, k + at(0.005)));
+      most = std::max(most, levels.back());
+    }
+    int count = 0;
+    for (const double l : levels)
+      count += l > most - 6.0;
+    return count * 5;
+  };
+  const int recorded = loud(source.data(), sm, to), played = loud(run.data(), tm, span.end);
+  std::printf("two sounds in a span: cut %.0f ms into the quiet, across it within %.2g of the recording; the "
+              "\"sh\" %d ms recorded, %d ms played\n",
+              (sm - quiet) * 1000.0 / kRate, across, recorded, played);
+  CHECK(across < 1.0e-6);
+  CHECK(played >= recorded * 1.2);
+}
+
+// The end of a sound dying into the quiet, then a breath, labelled as one
+// span: the dying end is not a sound of its own and is not cut off. Cut off,
+// its gap was made again as noise where the recording has none (煙幕
+// 2:00.873 and 4:34.668 at 1.40x, the user, 2026-12-11).
+void aSoundsDyingEndIsNotCutFromTheBreathAfterIt()
+{
+  std::vector<float> source = room(at(1.2));
+  addVowel(source, at(0.05), at(0.30), 180.0, 0.12, 0);
+  const int from = at(0.30), breath = at(0.38), to = at(0.68);
+  addBand(source, from, breath, 1500.0, 9000.0, 0.03, [](int i) { return std::exp(-i / (0.006 * kRate)); }, 11u);
+  addBand(source, breath, to, 1500.0, 9000.0, 0.02, [](int i) { return std::min(1.0, i / (0.010 * kRate)); }, 13u);
+  addVowel(source, to, at(1.1), 180.0, 0.12, 0);
+  std::vector<float> run(static_cast<size_t>(source.size() * kStretch) + 10, 0.0f);
+  const fill::Span span{static_cast<int>(std::ceil(from * kStretch)), static_cast<int>(std::ceil(to * kStretch)), 7};
+  fill::Report report;
+  fill::refineRun(source.data(), static_cast<int>(source.size()), kInputAt, kTimelineAt, {span}, run.data(), 0,
+                  static_cast<int>(run.size()), 0, static_cast<int>(run.size()), settings(), &report);
+  std::printf("a dying end before a breath: %d span(s)\n", static_cast<int>(report.spans.size()));
+  CHECK(report.spans.size() == 1);
+}
+
 void anOnsetIsPlayedAsRecordedNotRungAhead()
 {
   int onset = 0;
@@ -531,10 +616,22 @@ void anOnsetComesOnceAndHandsBackWhereTheTwoAgree()
   // From 2 ms before its onset to the hand-back the recording at rate 1, its
   // onset at copyAt (before that it takes up how late it is, from where the
   // map is, in steps at rate 1).
-  const int shift = o.shift;
-  const int rateOne = o.copyAt - at(0.002);
-  const double asRecorded = largestDifference(run.data() + rateOne, source.data() + rateOne - shift,
-                                              o.handBack - rateOne);
+  // In a voice it drops back a period or more at a time (rule 28): the
+  // recording at rate 1 between the drops, each further behind.
+  int shift = o.shift, rateOne = o.copyAt - at(0.002);
+  double asRecorded = 0.0;
+  for (size_t i = 0; i <= o.periodAt.size(); ++i)
+  {
+    const int to = i < o.periodAt.size() ? o.periodAt[i] : o.handBack;
+    asRecorded = std::max(asRecorded, largestDifference(run.data() + rateOne, source.data() + rateOne - shift, to - rateOne));
+    if (i < o.periodAt.size())
+    {
+      rateOne = o.periodAt[i] + std::min(F, o.periodBy[i]);
+      shift += o.periodBy[i];
+    }
+  }
+  // And where it hands back it is as far behind as the map is there.
+  CHECK(shift == o.handBack - static_cast<int>(std::floor(inputAt(o.handBack))));
   // It covers the run's own onset as well as its own: one onset, not two.
   const int earlier = std::min(o.at, o.copyAt);
   std::printf("onset at %d, the copy's at %d (%+.1f ms), covered from %.1f ms before the earlier, "
@@ -716,7 +813,9 @@ void aVoiceThatGoesOnIsNotSplicedAgainstItself()
     std::printf("  from the copy's start to its onset, off the recording by %.6f at most\n", most);
     worst = std::max(worst, most);
   }
-  CHECK(worst < 1.0e-5);
+  // The erase over 2 kHz under the copy's fade in (rule 27) reaches 2e-5 into
+  // it (-94 dB); a splice was 1e-2 and more.
+  CHECK(worst < 1.0e-4);
 }
 
 // Over a room as loud as a real one (-60 dB), the run rings some 20 ms
@@ -859,6 +958,202 @@ void theEraseOnlyTakesAway()
     most = std::max(most, rmsDb(e.erased.data(), t, t + at(0.004)) - rmsDb(e.kept.data(), t, t + at(0.004)));
   std::printf("the erase: no 4 ms of its band more than %.2f dB over what it was\n", most);
   CHECK(most < 0.5);
+}
+
+// The level from 3 to 9 kHz over [from, to): Hann windows of 256, a plain
+// transform of those bins.
+double overThreeKilohertzDb(const float *x, int from, int to)
+{
+  double e = 0.0;
+  int count = 0;
+  for (int c = from; c + 256 <= to; c += 64, ++count)
+    for (int bin = 16; bin <= 48; ++bin)
+    {
+      double re = 0.0, im = 0.0;
+      for (int k = 0; k < 256; ++k)
+      {
+        const double v = x[c + k] * (0.5 - 0.5 * std::cos(2 * kPi * k / 256));
+        re += v * std::cos(2 * kPi * bin * k / 256);
+        im -= v * std::sin(2 * kPi * bin * k / 256);
+      }
+      e += re * re + im * im;
+    }
+  return 10.0 * std::log10(e / std::max(1, count) + 1.0e-20);
+}
+
+// A "z" straight out of a vowel that goes on under it: no closure. The run
+// rings its noise back over the vowel's end, and the copy is not taken back
+// over a voice that goes on, so over 2 kHz the erase takes away what is more
+// than the recording holds there; under 2 kHz the vowel is left (煙幕
+// 1:01.504 at 1.40x: seen as a fade-in of noise before the "z", the user,
+// 2026-12-11).
+void aRingOverAVoiceThatGoesOnIsTakenAwayOverTwoKilohertz()
+{
+  std::vector<float> source = room(at(1.4));
+  for (int i = at(0.10); i < at(1.2); ++i)
+  {
+    double v = 0.0;
+    for (int k = 1; k <= 8; ++k)
+      v += std::sin(2 * kPi * 220.0 * k * i / kRate + 0.4 * k);
+    // The voice drops as the "z" starts: played late, the copy would play it again.
+    source[static_cast<size_t>(i)] += static_cast<float>((i < at(0.60) ? 0.1 : 0.02) * v);
+  }
+  const int onset = at(0.60);
+  addBand(source, onset, at(0.66), 3000.0, 9000.0, 0.2, [](int i) { return std::min(1.0, i / (0.001 * kRate)); }, 5u);
+  const std::function<double(double)> inputAt = [](double t) {
+    return t < 0.1 * kRate ? t : 0.1 * kRate + (t - 0.1 * kRate) / kStretch;
+  };
+  const std::function<double(double)> timelineAt = [](double s) {
+    return s < 0.1 * kRate ? s : 0.1 * kRate + (s - 0.1 * kRate) * kStretch;
+  };
+  const auto rendered = stretched(source, false);
+  std::vector<float> runs[2];
+  int copyAt = 0, onsets = 0;
+  for (int on = 0; on < 2; ++on)
+  {
+    runs[on] = rendered;
+    fill::Report report;
+    fill::setEraseEnabled(on == 1);
+    fill::refineRun(source.data(), static_cast<int>(source.size()), inputAt, timelineAt, {}, runs[on].data(), 0,
+                    static_cast<int>(runs[on].size()), at(0.1),
+                    at(0.1) + static_cast<int>((source.size() - at(0.2)) * kStretch), settings(), &report);
+    fill::setEraseEnabled(true);
+    onsets = static_cast<int>(report.onsets.size());
+    if (onsets == 1)
+      copyAt = report.onsets[0].copyAt;
+  }
+  CHECK(onsets == 1);
+  if (onsets != 1)
+    return;
+  const int T = static_cast<int>(timelineAt(onset));
+  const int a = T - at(0.025), b = T - at(0.004);
+  const int s = static_cast<int>(inputAt(a));
+  const double recorded = overThreeKilohertzDb(source.data(), s, s + static_cast<int>((b - a) / kStretch));
+  const double was = overThreeKilohertzDb(runs[0].data(), a, b), is = overThreeKilohertzDb(runs[1].data(), a, b);
+  const double lowsWas = lowsDb(runs[0].data(), a, b), lowsIs = lowsDb(runs[1].data(), a, b);
+  const double after = largestDifference(runs[0].data() + copyAt, runs[1].data() + copyAt, at(0.100));
+  std::printf("a ring over a voice going on: highs %.1f -> %.1f dB (the recording %.1f), lows %.2f -> %.2f dB; from "
+              "the onset on changed by %.2g\n",
+              was, is, recorded, lowsWas, lowsIs, after);
+  CHECK(was > recorded + 6.0);
+  // On the map the copy no longer plays the rise a second time (that was 9
+  // dB of what there was to take away, rule 27): 11 dB is left to erase.
+  CHECK(is < was - 10.0);
+  CHECK(std::abs(lowsIs - lowsWas) < 0.1);
+  CHECK(after == 0.0);
+}
+
+// A consonant keeps its place and its length: the copy starts where the map
+// has the onset and drops back past it to where it hands back. Placed for
+// the hand-back all the way it was 12.5 ms late here, the "z" 60 ms long
+// played 71 ms where the map has 84, the vowel before it that much longer
+// (煙幕 1:01.498 at 1.40x, the copy 14.7 ms late: one of 40 onsets off the
+// map; found by comparing the run with the recording along the map,
+// 2026-12-11).
+void anOnsetIsPlayedWhereTheMapHasItAndTheConsonantKeepsItsLength()
+{
+  std::vector<float> source = room(at(1.4));
+  for (int i = at(0.10); i < at(1.2); ++i)
+  {
+    double v = 0.0;
+    for (int k = 1; k <= 8; ++k)
+      v += std::sin(2 * kPi * 220.0 * k * i / kRate + 0.4 * k);
+    source[static_cast<size_t>(i)] += static_cast<float>((i < at(0.60) ? 0.1 : 0.02) * v);
+  }
+  const int onset = at(0.60), ends = at(0.66);
+  addBand(source, onset, ends, 3000.0, 9000.0, 0.2, [](int i) { return std::min(1.0, i / (0.001 * kRate)); }, 5u);
+  const std::function<double(double)> inputAt = [](double t) {
+    return t < 0.1 * kRate ? t : 0.1 * kRate + (t - 0.1 * kRate) / kStretch;
+  };
+  const std::function<double(double)> timelineAt = [](double s) {
+    return s < 0.1 * kRate ? s : 0.1 * kRate + (s - 0.1 * kRate) * kStretch;
+  };
+  auto run = stretched(source, false);
+  fill::Report report;
+  fill::refineRun(source.data(), static_cast<int>(source.size()), inputAt, timelineAt, {}, run.data(), 0,
+                  static_cast<int>(run.size()), at(0.1), at(0.1) + static_cast<int>((source.size() - at(0.2)) * kStretch),
+                  settings(), &report);
+  CHECK(report.onsets.size() == 1);
+  if (report.onsets.size() != 1)
+    return;
+  const int T = static_cast<int>(timelineAt(onset)), end = static_cast<int>(timelineAt(ends));
+  // Where the "z" is in the run: within 12 dB of its level over 3 kHz.
+  const double level = overThreeKilohertzDb(run.data(), T + at(0.020), T + at(0.040));
+  int first = -1, last = -1;
+  for (int c = T - at(0.040); c < end + at(0.040); c += at(0.001))
+    if (overThreeKilohertzDb(run.data(), c, c + 256) > level - 12.0)
+    {
+      if (first < 0)
+        first = c;
+      last = c + 256;
+    }
+  std::printf("an onset on the map: the copy's %+.1f ms from it; the \"z\" from %+.1f ms to %+.1f ms after its end on "
+              "the map, %.1f ms long (the recording's %.1f ms)\n",
+              (report.onsets[0].copyAt - T) * 1000.0 / kRate, (first - T) * 1000.0 / kRate, (last - end) * 1000.0 / kRate,
+              (last - first) * 1000.0 / kRate, (ends - onset) * 1000.0 / kRate);
+  CHECK(std::abs(report.onsets[0].copyAt - T) <= at(0.002)); // the onset is found 1.3 ms before its rise
+  CHECK(std::abs(first - T) <= at(0.006));
+  CHECK(std::abs(last - end) <= at(0.012)); // the run's own end rings on, and the window is 6 ms
+  CHECK(last - first > (ends - onset) * 1.30);
+  // Dropped back, the copy is the recording where the map is at the hand-back.
+  const auto &o = report.onsets[0];
+  const int lag = o.handBack - static_cast<int>(std::llround(inputAt(o.handBack)));
+  double off = 0.0;
+  for (int i = o.handBack - at(0.003); i < o.handBack; ++i)
+    off = std::max(off, std::abs(static_cast<double>(run[static_cast<size_t>(i)]) - source[static_cast<size_t>(i - lag)]));
+  std::printf("  the 3 ms before the hand-back: off the recording where the map is by %.2g\n", off);
+  CHECK(off < 1.0e-5);
+}
+
+// Rule 28: a voice that starts, with nothing steady to play twice. The copy
+// was placed for its hand-back, the onset 3 to 17 ms late at 1.40x. Now it
+// starts within a period of the map and drops back whole periods of the
+// voice, one beat faded into the one before it - the same wave, so each of
+// them is the recording still.
+void aVoiceThatStartsIsOnTheMapAndDropsBackAPeriodAtATime()
+{
+  int onset = 0;
+  const auto source = closureThenOnset(onset); // a 330 Hz voice from `onset`
+  auto run = stretched(source, false);
+  fill::Report report;
+  const std::function<double(double)> inputAt = [](double t) {
+    return t < 0.1 * kRate ? t : 0.1 * kRate + (t - 0.1 * kRate) / kStretch;
+  };
+  const std::function<double(double)> timelineAt = [](double s) {
+    return s < 0.1 * kRate ? s : 0.1 * kRate + (s - 0.1 * kRate) * kStretch;
+  };
+  fill::refineRun(source.data(), static_cast<int>(source.size()), inputAt, timelineAt, {}, run.data(), 0,
+                  static_cast<int>(run.size()), at(0.1), at(0.1) + static_cast<int>((source.size() - at(0.2)) * kStretch),
+                  settings(), &report);
+  CHECK(report.onsets.size() == 1);
+  if (report.onsets.size() != 1)
+    return;
+  const auto &o = report.onsets[0];
+  const double period = kRate / 330.0;
+  CHECK(!o.periodAt.empty());
+  // Within a period of where the map has it.
+  CHECK(std::abs(o.copyAt - o.at) < period);
+  int shift = o.shift;
+  double seam = 0.0, off = 0.0;
+  for (size_t i = 0; i < o.periodAt.size(); ++i)
+  {
+    // Whole periods, and past the first beat of the voice.
+    const double beats = o.periodBy[i] / period;
+    off = std::max(off, std::abs(beats - std::round(beats)));
+    CHECK(std::round(beats) >= 1.0);
+    CHECK(o.periodAt[i] >= o.copyAt + static_cast<int>(period));
+    // Over the fade the two are one wave: it is the recording throughout.
+    shift += o.periodBy[i];
+    const int fade = std::min(at(0.005), o.periodBy[i]);
+    seam = std::max(seam, largestDifference(run.data() + o.periodAt[i], source.data() + o.periodAt[i] - shift, fade));
+  }
+  std::printf("a voice's onset: the copy's %+.1f ms from the map, %d drops, off whole periods by %.3f, "
+              "the fades within %.2g of the recording\n",
+              (o.copyAt - o.at) * 1000.0 / kRate, static_cast<int>(o.periodAt.size()), off, seam);
+  CHECK(off < 0.03);
+  // (A period here is 145.45 samples and a drop a whole number of them:
+  // 0.36 of a sample off at three periods, 0.025 of the 0.2 the voice is.)
+  CHECK(seam < 0.05);
 }
 
 void offIsTheRunAsRendered()
@@ -1322,18 +1617,54 @@ void aClickInTheClosureOfTheRecordingIsHeardOnce()
   for (int k = onset - at(0.015); k < onset - at(0.006); k += at(0.0005))
     click = std::max(click, aboveDb(source.data(), k, k + at(0.003)));
   // How often the run rises within 6 dB of it from 40 ms before the map's
-  // onset to 20 ms after (the copy late plays it after the map's onset).
+  // onset to 20 ms after. The burst is where the map has it (rule 27; late,
+  // the copy played it 5 ms and more after): the 3 ms from 1 ms before it
+  // already hold it, 6 dB over the click.
   int rises = 0;
   bool up = false;
   for (int k = T - at(0.040); k < T + at(0.020); k += at(0.0005))
   {
     const double e = aboveDb(run.data(), k, k + at(0.003));
-    if (k > T + at(0.005) && e > click + 6.0)
+    if (k > T - at(0.004) && e > click + 3.0)
       break; // the burst
     rises += e >= click - 6.0 && !up ? 1 : 0;
     up = e >= click - 6.0;
   }
   std::printf("the click before \"ki\" (146.908 s) at 1.30x: heard %d times (%.1f dB as recorded)\n", rises, click);
+  CHECK(rises == 1);
+}
+
+// 煙幕 (the lead vocal) from 149.9 to 151.0 s, 5 ms faded in and 20 ms out:
+// a consonant at 150.212 s and its vowel 18 ms after. At 1.40x, on the map,
+// the copy reaches the vowel 7 ms before the map has it; dropped back 14.9
+// ms after that it played the vowel's first 8 ms, a gap, and the vowel
+// again - heard as a catch (3:30.328 of the song at 1.40x; the user,
+// 2026-12-11). Nothing may start in what is played twice: the vowel is
+// heard to start once. Cut out of the song the run differs and the copy
+// drops back inside the vowel (15.5 ms at 43.7 ms after the onset) with or
+// without the rule, so this holds the outcome and does not catch the rule
+// taken out; that is checked on the whole song (along.py, 2026-12-11).
+void aVowelRightAfterItsConsonantStartsOnce()
+{
+  const auto source = recording("enmaku_vowel_after_consonant_149900-151000.wav");
+  CHECK(source.size() == 52800);
+  if (source.size() != 52800)
+    return;
+  const auto run = stretched(source, true, 1.4);
+  const int onset = at(0.312);
+  const int T = static_cast<int>(0.1 * kRate + (onset - 0.1 * kRate) * 1.4);
+  // How often the level under 2 kHz rises to within 12 dB of the vowel's,
+  // from 10 ms after the consonant's onset.
+  const double level = lowsDb(run.data(), T + at(0.080), T + at(0.100));
+  int rises = 0;
+  bool up = false;
+  for (int k = T + at(0.010); k < T + at(0.080); k += at(0.0005))
+  {
+    const bool now = lowsDb(run.data(), k, k + at(0.003)) > level - 12.0;
+    rises += now && !up ? 1 : 0;
+    up = now;
+  }
+  std::printf("the vowel 18 ms after its consonant (150.212 s) at 1.40x: heard to start %d times\n", rises);
   CHECK(rises == 1);
 }
 
@@ -1652,6 +1983,10 @@ int main()
   whatTheRunHoldsOverTheClosureIsBroughtDownToIt();
   theEraseLeavesTheOnsetAndTheVowel();
   theEraseOnlyTakesAway();
+  aRingOverAVoiceThatGoesOnIsTakenAwayOverTwoKilohertz();
+  anOnsetIsPlayedWhereTheMapHasItAndTheConsonantKeepsItsLength();
+  aVowelRightAfterItsConsonantStartsOnce();
+  aVoiceThatStartsIsOnTheMapAndDropsBackAPeriodAtATime();
   offIsTheRunAsRendered();
   theVowelBeforeAShortClosureIsNotHeardAgain();
   aVoicedClosureIsSplicedWithoutAJumpOrADip();
@@ -1666,6 +2001,8 @@ int main()
   aBrightVowelsEndIsNotPlayedAgainInTheClosure();
   aRingBeforeAVoicedClosuresBurstIsCoveredWithoutSteps();
   aClickInTheClosureOfTheRecordingIsHeardOnce();
+  twoSoundsInOneSpanAreStretchedEachOnItsOwn();
+  aSoundsDyingEndIsNotCutFromTheBreathAfterIt();
   aBreathsLowsAreNotPlayedTwiceInItsGap();
   theLowsOfAGapAreTheBreathsOwn();
   anAffricatesGapDoesNotPlayTheVowelAfterIt();
