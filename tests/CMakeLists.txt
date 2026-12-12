@@ -64,6 +64,7 @@ set(PITCHNET_TEST_SOURCES
     SourceAudioTests.cpp
     SpliceAlignmentTests.cpp
     RenderReachTests.cpp
+    ResetSpansTests.cpp
     BlockResamplerTests.cpp
     VisualWaveformEnvelopeTests.cpp
     PlayheadClockTests.cpp

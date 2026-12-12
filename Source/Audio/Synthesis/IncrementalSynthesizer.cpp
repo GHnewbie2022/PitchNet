@@ -12,6 +12,7 @@
 #include "HighBandRestore.h"
 #include "HighsCrossover.h"
 #include "RenderReach.h"
+#include "ResetSpans.h"
 #include "../../Utils/EditClock.h"
 #include "ToneMatch.h"
 #include "../../Utils/FryDetector.h"
@@ -1918,6 +1919,7 @@ void IncrementalSynthesizer::runPass(ProgressCallback onProgress, CompleteCallba
             int startSample;
             int endSample;
             bool rubberBand = false; // a Rubber Band note (Q12) or kept fry, not a restore
+            bool recording = true;   // plays the recording itself (a restore, kept fry)
           };
           std::vector<ResetSpan> resetSpans;
           if (!hasGlobalFormant) {
@@ -1999,7 +2001,7 @@ void IncrementalSynthesizer::runPass(ProgressCallback onProgress, CompleteCallba
           // restores go on to the exact restore of the recording further down.
           std::vector<ResetSpan> handoverSpans = resetSpans;
           for (const auto &[first, last] : rubberBandSamples)
-            handoverSpans.push_back({first, last, true});
+            handoverSpans.push_back({first, last, true, false});
           // Vocal fry kept as recorded hands over the same way, with the
           // note's own gains like a Rubber Band note.
           for (const auto &[from, to] : fryKeptFrames) {
@@ -2007,8 +2009,19 @@ void IncrementalSynthesizer::runPass(ProgressCallback onProgress, CompleteCallba
                 std::max(0, (from - capturedStartFrame) * hopSize);
             const int last =
                 std::min(samplesToWrite, (to - capturedStartFrame) * hopSize);
-            if (last > first)
-              handoverSpans.push_back({first, last, true});
+            // Fry kept at the start of a note that is being restored lies
+            // inside the restore: the restore has those samples, and the fry
+            // keeps what is outside it. The two were taken for neighbours,
+            // each stopped where the other began, and what lay between the
+            // restore's start and the fry's end was written by neither - the
+            // render of the restored note, met by the recording with a step
+            // (六等星 stretched 1.40x at 78.495 s, every note lowered and one
+            // restored: 0.045 between two samples, 2026-12-12).
+            std::vector<std::pair<int, int>> restored;
+            for (const auto &span : resetSpans)
+              restored.emplace_back(span.startSample, span.endSample);
+            for (const auto &piece : resetspans::outside(first, last, std::move(restored)))
+              handoverSpans.push_back({piece.first, piece.second, true});
           }
           std::sort(handoverSpans.begin(), handoverSpans.end(),
                     [](const ResetSpan &a, const ResetSpan &b) {
@@ -2027,8 +2040,18 @@ void IncrementalSynthesizer::runPass(ProgressCallback onProgress, CompleteCallba
             const int searchRadius =
                 std::min(kResetSpliceSearchRadiusSamples,
                          std::max(0, bodySamples / 2 - fadeHalf));
-            const bool fadeLeft = span.startSample > 0;
-            const bool fadeRight = span.endSample < samplesToWrite;
+            // Where two spans that both play the recording touch there is
+            // nothing to hand over: a fade there let the render in between
+            // the recording and itself.
+            const bool recordingBefore =
+                span.recording && spanIndex > 0 && handoverSpans[spanIndex - 1].recording &&
+                handoverSpans[spanIndex - 1].endSample == span.startSample;
+            const bool recordingAfter =
+                span.recording && spanIndex + 1 < handoverSpans.size() &&
+                handoverSpans[spanIndex + 1].recording &&
+                handoverSpans[spanIndex + 1].startSample == span.endSample;
+            const bool fadeLeft = span.startSample > 0 && !recordingBefore;
+            const bool fadeRight = span.endSample < samplesToWrite && !recordingAfter;
 
             const int leftCenter =
                 fadeLeft ? findBestCommitSpliceCenter(
@@ -2656,13 +2679,47 @@ void IncrementalSynthesizer::runPass(ProgressCallback onProgress, CompleteCallba
       }
       if (firstAfter < 0)
         continue;
+      // (On the timeline the curve may still be climbing there: climbedTo.)
+      int most = firstAfter;
+      while (most + 1 < endFrame && warp::sourceFrameAt(audioData, most + 1) < arrived + 4)
+        ++most;
+      firstAfter = startFrame + fry::climbedTo(adjustedF0Range, firstAfter - startFrame, most - startFrame);
       const float pitch = adjustedF0Range[static_cast<size_t>(firstAfter - startFrame)];
       for (int frame = std::max(0, startFrame); frame < firstAfter; ++frame) {
         const int source = warp::sourceFrameAt(audioData, frame);
         auto &value = adjustedF0Range[static_cast<size_t>(frame - startFrame)];
-        if (source >= from && source < arrived && value > 0.0f)
+        if (source >= from && value > 0.0f)
           value = pitch;
       }
+    }
+    // Before it, the voice the fry breaks out of: its pitch up to the middle
+    // of the kept frames, not the curve's fall to the fry (fry::fellFrom),
+    // nor the pitch of the voice after it from the first kept frame on: the
+    // recording still holds the voice where the vocoder hands over to it.
+    for (const auto &[from, to] : onsetHeld) {
+      int firstKept = -1, endKept = endFrame, least = -1;
+      for (int frame = std::max(0, startFrame); frame < endFrame; ++frame) {
+        const int source = warp::sourceFrameAt(audioData, frame);
+        if (least < 0 && source >= from - 4)
+          least = frame;
+        if (firstKept < 0 && source >= from)
+          firstKept = frame;
+        if (source >= to) {
+          endKept = frame;
+          break;
+        }
+      }
+      if (firstKept <= startFrame || least < 0 || endKept <= firstKept)
+        continue;
+      const int last = firstKept - 1 - startFrame;
+      if (!(adjustedF0Range[static_cast<size_t>(last)] > 0.0f))
+        continue;
+      const int held = fry::fellFrom(adjustedF0Range, last, least - startFrame);
+      const float pitch = adjustedF0Range[static_cast<size_t>(held)];
+      const int until = firstKept + (endKept - firstKept) / 2 - startFrame;
+      for (int k = held + 1; k < until; ++k)
+        if (adjustedF0Range[static_cast<size_t>(k)] > 0.0f)
+          adjustedF0Range[static_cast<size_t>(k)] = pitch;
     }
   }
 

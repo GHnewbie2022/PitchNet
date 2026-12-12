@@ -557,6 +557,51 @@ inline int voiceArrivesAt(const std::vector<float>& rawF0,
     return arrived;
 }
 
+/**
+ * Where the curve the vocoder sings has stopped climbing to the voice, from
+ * `at` on (frames of `sung`, the timeline's; up to `most`). voiceArrivesAt
+ * counts frames of the recording, and stretched, the first timeline frame of
+ * the one it names is a value between the fry and the voice: 331.8 Hz where
+ * the voice is 359.6 ("bo", 六等星 1.40x at 78.55 s), 269.7 where it is 287
+ * ("wo" at 79.88 s). Given to the vocoder as the voice's pitch, it sang 156
+ * and 107 cents under the recording for a frame after the handover and then
+ * stepped up: heard as the pitch split in two, in these and not in every fry
+ * (the user, 2026-12-12; all notes 0.1 lower). The next frame as long as it
+ * is voiced and kStillClimbing of a semitone or more higher.
+ */
+constexpr float kStillClimbing = 0.15f;
+inline int climbedTo(const std::vector<float>& sung, int at, int most)
+{
+    while (at + 1 <= most && at + 1 < static_cast<int>(sung.size()) && at >= 0 &&
+           sung[static_cast<size_t>(at)] > 0.0f && sung[static_cast<size_t>(at + 1)] > 0.0f &&
+           12.0f * std::log2(sung[static_cast<size_t>(at + 1)] / sung[static_cast<size_t>(at)]) >= kStillClimbing)
+        ++at;
+    return at;
+}
+
+/**
+ * The other side: where the curve the vocoder sings starts falling into fry
+ * kept as a word starts, back from `at`, the last frame before the kept
+ * ones (down to `least`). The fry's pitch is an octave under the voice
+ * before it and the curve is drawn down to it over 2 or 3 frames, where the
+ * recording holds the voice and then breaks: 439 Hz sung where the voice is
+ * 474 ("bo", 六等星 1.40x at 78.41 s; 140 to 290 cents under it for 20 ms
+ * before the handover). The frame before as long as this one is
+ * kFallingIntoFry of a semitone or more under it: a voice's own fall
+ * before it breaks is slower ("wo" at 79.70 to 79.72 s falls 0.16 to 0.23
+ * of a semitone a frame in the recording, and is left as the curve has it;
+ * the curve's fall to the fry is 0.9 to 3.6 a frame).
+ */
+constexpr float kFallingIntoFry = 0.5f;
+inline int fellFrom(const std::vector<float>& sung, int at, int least)
+{
+    while (at - 1 >= least && at - 1 >= 0 && at < static_cast<int>(sung.size()) &&
+           sung[static_cast<size_t>(at)] > 0.0f && sung[static_cast<size_t>(at - 1)] > 0.0f &&
+           12.0f * std::log2(sung[static_cast<size_t>(at - 1)] / sung[static_cast<size_t>(at)]) >= kFallingIntoFry)
+        --at;
+    return at;
+}
+
 /** The frames of the recording that notes on Auto keep as recorded for the
  *  fry a word starts with (onsets()): each onset a note on Auto reaches
  *  into, less the frames of notes with a choice of their own, which are

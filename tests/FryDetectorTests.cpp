@@ -579,8 +579,48 @@ void stretchesKeptByHand()
   }
 }
 
+// The curve the vocoder sings after an onset kept as recorded, stretched
+// 1.40x: the frame the voice "arrives" at is still part way up from the fry
+// ("bo" and "wo" of 六等星, 78.55 and 79.88 s). The voice's pitch is where
+// the curve stops climbing.
+void theVoicesPitchIsWhereTheCurveStopsClimbing()
+{
+  // "bo": from frame 3 (331.8), the voice is 359.6.
+  const std::vector<float> bo{177.5f, 201.5f, 269.8f, 331.8f, 359.6f, 358.8f, 359.0f, 360.5f, 362.8f};
+  CHECK(fry::climbedTo(bo, 3, 8) == 4);
+  // "wo": from frame 2 (269.7), settled at 286.8.
+  const std::vector<float> wo{176.8f, 226.4f, 269.7f, 277.9f, 283.6f, 286.8f, 287.2f, 287.0f};
+  CHECK(fry::climbedTo(wo, 2, 7) == 5);
+  // Already there: stays.
+  CHECK(fry::climbedTo(bo, 4, 8) == 4);
+  // A voice that goes down or holds: stays.
+  const std::vector<float> down{300.0f, 298.0f, 296.0f};
+  CHECK(fry::climbedTo(down, 0, 2) == 0);
+  // Not past `most`, an unvoiced frame, or the end.
+  CHECK(fry::climbedTo(wo, 2, 3) == 3);
+  const std::vector<float> gap{200.0f, 250.0f, 0.0f, 300.0f};
+  CHECK(fry::climbedTo(gap, 0, 3) == 1);
+  const std::vector<float> rising{200.0f, 250.0f, 300.0f};
+  CHECK(fry::climbedTo(rising, 0, 9) == 2);
+  // Before the fry: "bo" falls from frame 3 (465.4), the last before the
+  // kept frames is 4 (439.1); "wo" from frame 4 (308.5), the voice's own
+  // slower fall before it left as it is.
+  const std::vector<float> intoBo{476.6f, 474.9f, 471.1f, 465.4f, 439.1f, 348.3f};
+  CHECK(fry::fellFrom(intoBo, 4, 0) == 3);
+  const std::vector<float> intoWo{323.2f, 321.3f, 318.4f, 314.1f, 308.5f, 293.0f, 264.9f};
+  CHECK(fry::fellFrom(intoWo, 5, 0) == 4);
+  // Not before `least`, an unvoiced frame or the start; a voice that holds stays.
+  CHECK(fry::fellFrom(intoWo, 5, 5) == 5);
+  const std::vector<float> afterGap{300.0f, 0.0f, 280.0f, 250.0f};
+  CHECK(fry::fellFrom(afterGap, 3, 0) == 2);
+  CHECK(fry::fellFrom(intoBo, 1, 0) == 1);
+  const std::vector<float> falling{300.0f, 250.0f, 200.0f};
+  CHECK(fry::fellFrom(falling, 2, 0) == 0);
+}
+
 int main()
 {
+  theVoicesPitchIsWhereTheCurveStopsClimbing();
   theEndOfAPhraseIsFound();
   aFramePartWayDoesNotHideIt();
   aDropTheVoiceComesBackFromIsNot();

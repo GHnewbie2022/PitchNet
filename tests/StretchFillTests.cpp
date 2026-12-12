@@ -1341,6 +1341,197 @@ void aCopyIsNotDroppedBackAtOnceOutOfAVoice()
   }
 }
 
+// Rule 39. A "ta": a burst, 45 ms of aspiration whose colour moves, then the
+// voice. The copy dropped back in the aspiration played 16.6 ms of it again,
+// its bright patch twice (六等星 0:37.090 at 1.40x, the user, 2026-12-12).
+// The time the drop makes room for is made again as noise that follows the
+// recording; nothing is played twice, and the rest is the recording.
+void aDropBackInANoiseIsMadeAgainAndNothingIsPlayedTwice()
+{
+  // (45 ms of aspiration, and 26: there the drop is next to the burst and
+  // the noise steady for less than two colours' reach.)
+  for (const double aspiration : {0.045, 0.026})
+  {
+  std::vector<float> source = room(at(1.4));
+  addVowel(source, at(0.10), at(0.50), 220.0, 0.15, 0);
+  const int onset = at(0.56), voice = onset + at(aspiration);
+  Random noise;
+  for (int i = onset; i < onset + at(0.003); ++i)
+    source[static_cast<size_t>(i)] += static_cast<float>(0.4 * std::exp(-(i - onset) / (0.0008 * kRate)) * (noise.next() - 0.5));
+  // The aspiration: a band that slides down, and a patch at 3 kHz 20 ms in.
+  addBand(source, onset + at(0.002), voice + at(0.010), 5000.0, 9000.0, 0.05,
+          [&](int i) { return std::max(0.0, 1.0 - i / (0.030 * kRate)); }, 9u);
+  addBand(source, onset + at(0.002), voice + at(0.010), 2500.0, 6000.0, 0.05,
+          [&](int i) { return std::min(1.0, i / (0.030 * kRate)); }, 10u);
+  for (int i = voice; i < at(1.2); ++i)
+  {
+    double v = 0.0;
+    for (int k = 1; k <= 10; ++k)
+    {
+      const double off = (200.0 * k - 900.0) / 300.0;
+      v += std::sin(2 * kPi * 200.0 * k * i / kRate + 0.4 * k) / k * (0.3 + 6.0 * std::exp(-off * off));
+    }
+    source[static_cast<size_t>(i)] += static_cast<float>(
+        0.1 * std::min(1.0, (i - voice) / (0.015 * kRate)) * std::min(1.0, (at(1.2) - i) / (0.005 * kRate)) * v);
+  }
+  auto run = stretched(source, false);
+  const std::function<double(double)> inputAt = [](double t) {
+    return t < 0.1 * kRate ? t : 0.1 * kRate + (t - 0.1 * kRate) / kStretch;
+  };
+  const std::function<double(double)> timelineAt = [](double s) {
+    return s < 0.1 * kRate ? s : 0.1 * kRate + (s - 0.1 * kRate) * kStretch;
+  };
+  fill::Report report;
+  fill::refineRun(source.data(), static_cast<int>(source.size()), inputAt, timelineAt, {}, run.data(), 0,
+                  static_cast<int>(run.size()), at(0.1), at(0.1) + static_cast<int>((source.size() - at(0.2)) * kStretch),
+                  settings(), &report);
+  CHECK(report.onsets.size() == 1);
+  if (report.onsets.size() != 1)
+    continue;
+  const auto &o = report.onsets[0];
+  std::printf("a drop back in a noise of %.0f ms: back %.1f ms at %.1f ms after the onset, made again from %.1f to %.1f ms after it\n",
+              aspiration * 1000.0, o.back * 1000.0 / kRate, (o.backAt - o.copyAt) * 1000.0 / kRate, (o.madeFrom - o.copyAt) * 1000.0 / kRate,
+              (o.madeTo - o.copyAt) * 1000.0 / kRate);
+  CHECK(o.backAt >= 0 && o.back >= at(0.005));
+  CHECK(o.madeFrom >= o.copyAt + at(0.002) && o.madeTo > o.madeFrom && o.madeTo <= o.handBack);
+  // The rest is the recording: on the map before, where it left after.
+  double off = 0.0;
+  for (int x = o.copyAt; x < o.madeFrom; ++x)
+    off = std::max(off, std::abs(static_cast<double>(run[static_cast<size_t>(x)]) - source[static_cast<size_t>(x - o.shift)]));
+  // (Up to where the hand-back's own fade starts: in a voice it is made in
+  // each frequency, from 8 ms before, rule 31.)
+  for (int x = o.madeTo; x < o.handBack - at(0.008); ++x)
+    off = std::max(off, std::abs(static_cast<double>(run[static_cast<size_t>(x)]) - source[static_cast<size_t>(x - o.shift - o.back)]));
+  // Nothing twice: over 2 kHz, no 8 ms from 3 ms after the onset to the
+  // voice is the wave of what is 3 to 40 ms after it (played again as it
+  // was, the two were one wave: 1.00; this noise, 80 sines, is 0.62 like
+  // itself somewhere as recorded).
+  const int from = o.copyAt - 4096, count = 16384;
+  std::vector<double> high(static_cast<size_t>(count));
+  {
+    // The first difference twice: what is under 2 kHz goes down 12 dB an octave.
+    for (int i = 0; i < count; ++i)
+      high[static_cast<size_t>(i)] = run[static_cast<size_t>(from + i)] - 2.0 * run[static_cast<size_t>(from + i - 1)] +
+                                     run[static_cast<size_t>(from + i - 2)];
+  }
+  double most = 0.0;
+  const int W = at(0.008), voiceAt = voice + o.shift + o.back;
+  for (int t = o.copyAt + at(0.003); t + W < voiceAt - at(0.040) + at(0.040); t += at(0.001))
+    for (int lag = at(0.003); lag < at(0.040) && t + lag + W < voiceAt; lag += 2)
+    {
+      double ab = 0.0, aa = 1.0e-20, bb = 1.0e-20;
+      for (int k = 0; k < W; ++k)
+      {
+        const double u = high[static_cast<size_t>(t - from + k)], v = high[static_cast<size_t>(t - from + lag + k)];
+        ab += u * v;
+        aa += u * u;
+        bb += v * v;
+      }
+      most = std::max(most, ab / std::sqrt(aa * bb));
+    }
+  // The level of what is made: that of the recording it stands between.
+  const auto level = [&](const float *x, int a, int b) {
+    double e = 1.0e-20;
+    for (int i = a; i < b; ++i)
+    {
+      const double d = x[i] - 2.0 * x[i - 1] + x[i - 2];
+      e += d * d;
+    }
+    return 10.0 * std::log10(e / (b - a));
+  };
+  const int inFrom = o.madeFrom + at(0.006), inTo = o.madeTo - at(0.006);
+  const double made = level(run.data(), inFrom, inTo);
+  const double recorded = level(source.data(), o.madeFrom - o.shift - at(0.010), o.madeTo - o.shift - o.back + at(0.010));
+  std::printf("  off the recording outside what is made by %.2g; over 2 kHz the most alike two places are %.2f; what is made "
+              "%.1f dB, the recording about it %.1f dB\n",
+              off, most, made, recorded);
+  // Nothing before the burst: the 3 ms before it as quiet as recorded.
+  const double quiet = level(run.data(), o.copyAt - at(0.003), o.copyAt) - level(source.data(), onset - at(0.003), onset);
+  std::printf("  the 3 ms before the burst %+.1f dB of the recording's\n", quiet);
+  CHECK(quiet < 6.0);
+  CHECK(off < 1.0e-5);
+  CHECK(most < 0.8);
+  CHECK(std::abs(made - recorded) < 3.0);
+  }
+}
+
+// Rule 40. A vowel that opens out of a nasal ("me", "ni" of 六等星 0:37.683
+// and 0:37.968 at 1.40x, the user in RX, 2026-12-12): the nasal hums on
+// under it, so nothing rises fast enough by the whole band for an onset, and
+// the run kept signalsmith's ring of the vowel's highs before it. Over 1 kHz
+// what the run holds over the recording's own before the rise is taken away;
+// the voice under it and everything from the rise on stay as they were.
+void theRingBeforeAVowelOutOfANasalIsTakenAway()
+{
+  std::vector<float> source = room(at(1.4));
+  const int onset = at(0.56);
+  for (int i = at(0.15); i < at(1.2); ++i)
+  {
+    // The nasal: 200 Hz and two more, on through the vowel; the vowel adds
+    // what is over 1 kHz from the onset, at once.
+    double v = 0.0;
+    for (int k = 1; k <= 3; ++k)
+      v += std::sin(2 * kPi * 200.0 * k * i / kRate + 0.4 * k) / k;
+    double high = 0.0;
+    if (i >= onset)
+      for (int k = 6; k <= 40; ++k)
+        high += std::sin(2 * kPi * 200.0 * k * i / kRate + 1.3 * k * k) / std::sqrt(static_cast<double>(k));
+    const double in = std::min(1.0, (i - at(0.15)) / (0.02 * kRate)) * std::min(1.0, (at(1.2) - i) / (0.02 * kRate));
+    source[static_cast<size_t>(i)] += static_cast<float>(0.1 * in * (v + 0.5 * std::min(1.0, (i - onset) / (0.001 * kRate)) * high));
+  }
+  const auto before = stretched(source, false);
+  auto run = before;
+  const std::function<double(double)> inputAt = [](double t) {
+    return t < 0.1 * kRate ? t : 0.1 * kRate + (t - 0.1 * kRate) / kStretch;
+  };
+  const std::function<double(double)> timelineAt = [](double s) {
+    return s < 0.1 * kRate ? s : 0.1 * kRate + (s - 0.1 * kRate) * kStretch;
+  };
+  fill::Report report;
+  fill::refineRun(source.data(), static_cast<int>(source.size()), inputAt, timelineAt, {}, run.data(), 0,
+                  static_cast<int>(run.size()), at(0.1), at(0.1) + static_cast<int>((source.size() - at(0.2)) * kStretch),
+                  settings(), &report);
+  // No onset by the whole band: nothing is copied.
+  CHECK(report.onsets.empty());
+  const int T = static_cast<int>(timelineAt(onset));
+  // Over 1 kHz or so: the second difference's power.
+  const auto highs = [](const float *x, int a, int b) {
+    double e = 1.0e-20;
+    for (int i = a; i < b; ++i)
+    {
+      const double d = x[i] - 2.0 * x[i - 1] + x[i - 2];
+      e += d * d;
+    }
+    return 10.0 * std::log10(e / (b - a));
+  };
+  const double was = highs(before.data(), T - at(0.018), T - at(0.005)), is = highs(run.data(), T - at(0.018), T - at(0.005));
+  const double recorded = highs(source.data(), onset - at(0.015), onset - at(0.002));
+  double changedAfter = 0.0, changedLow = 0.0, low = 1.0e-20;
+  for (int i = T; i < T + at(0.1); ++i)
+    changedAfter = std::max(changedAfter, std::abs(static_cast<double>(run[static_cast<size_t>(i)]) - before[static_cast<size_t>(i)]));
+  // Under it: a mean over 2.5 ms (200 Hz and 400 Hz stay, what is over 1 kHz goes).
+  const int box = at(0.0025);
+  for (int c = T - at(0.020); c < T - at(0.004); c += box / 4)
+  {
+    double a = 0.0, b = 0.0;
+    for (int i = c - box / 2; i < c + box / 2; ++i)
+    {
+      a += before[static_cast<size_t>(i)];
+      b += run[static_cast<size_t>(i)];
+    }
+    changedLow += (a - b) * (a - b);
+    low += a * a;
+  }
+  std::printf("a vowel out of a nasal: the 18 to 5 ms before it hold, over 1 kHz, %.1f dB over the recording as run and %.1f "
+              "dB after; under it changed by %.1f dB of itself; from the rise on by %.2g\n",
+              was - recorded, is - recorded, 10.0 * std::log10(changedLow / low + 1.0e-20), changedAfter);
+  CHECK(was - recorded > 8.0);
+  CHECK(is < was - 6.0);
+  CHECK(is - recorded > -3.0);
+  CHECK(10.0 * std::log10(changedLow / low + 1.0e-20) < -30.0);
+  CHECK(changedAfter == 0.0);
+}
+
 void aVowelThatOpensIsNotDroppedBackOntoAnotherWave()
 {
   std::vector<float> source = room(at(1.4));
@@ -2714,6 +2905,8 @@ int main()
   aVoiceThatStartsIsOnTheMapAndDropsBackAPeriodAtATime();
   aVowelThatOpensIsNotDroppedBackOntoAnotherWave();
   aCopyIsNotDroppedBackAtOnceOutOfAVoice();
+  aDropBackInANoiseIsMadeAgainAndNothingIsPlayedTwice();
+  theRingBeforeAVowelOutOfANasalIsTakenAway();
   aVoiceHandedBackToAnotherWaveOfItselfLosesNoHarmonic();
   aVoiceThatStartsOnEveryOtherBeatHandsBackInStep();
   aSoundAndTheQuietAfterItAreNotOneNoise();

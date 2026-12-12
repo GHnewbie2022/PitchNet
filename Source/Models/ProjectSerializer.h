@@ -184,7 +184,16 @@ public:
     // in phase (六等星 1:18.567 at 1.40x, a catch in a "bo", 2026-12-12).
     // 38: an onset is handed back by the shortest period the recording has
     // there (晚餐歌 1:15.682 at 1.40x, found by the whole-song scan, 2026-12-12).
-    static constexpr int STRETCH_RULES = 38;
+    // 39: a copy dropped back in a noise plays nothing twice; the time is
+    // made again as noise that follows the recording (六等星 0:37.090 at
+    // 1.40x, a "ta" whose aspiration played twice, the user in RX, 2026-12-12).
+    // 40: over 1 kHz the ring before a vowel that opens out of a nasal is
+    // taken down to the recording's (六等星 0:37.683 "me" and 0:37.968 "ni"
+    // at 1.40x, the user in RX, 2026-12-12).
+    // 41: rule 39 also where the noise is steady for 5 ms only, nothing made
+    // before the burst, at the level of the recording next to it (六等星
+    // 0:43.342, 1:46.151, 4:52.329, the user in RX, 2026-12-12).
+    static constexpr int STRETCH_RULES = 41;
     // The rules a file's edited notes were rendered with ("synth"; none: 1).
     // A file rendered by older rules is laid out again as it is opened, every
     // edited note rendered anew, as for STRETCH_RULES (the user, 2026-12-08:
@@ -204,7 +213,14 @@ public:
     //   5: Rubber Band changes the pitch where the curve does, not 82 to
     //      105 ms before it, and its audio keeps one alignment from one
     //      handover to the other (晚餐歌 1.40x 35.17 s, 2026-12-12).
-    static constexpr int SYNTH_RULES = 5;
+    //   6: a note put back whose start is fry kept as the recording has no
+    //      frames left to the vocoder between the two (六等星 1.40x 78.495 s,
+    //      a click after 還原音高, the user, 2026-12-12).
+    //   7: after fry kept as a word starts the vocoder is given the pitch the
+    //      curve stops climbing at, not the first timeline frame of the one
+    //      the voice arrives in (stretched, a value part way up: 六等星 1.40x
+    //      78.55 and 79.88 s, the pitch heard split, the user, 2026-12-12).
+    static constexpr int SYNTH_RULES = 7;
     static constexpr int FIRST_WARP_FORMAT_VERSION = 6;
 
     /** True when the last fromJson()/fromBinaryArchive() call refused a

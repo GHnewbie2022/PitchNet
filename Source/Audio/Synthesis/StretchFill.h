@@ -205,6 +205,11 @@ struct Report
     // voice that can be dropped a beat at a time (rule 30).
     int backAt = -1, back = 0;
     double backAlike = 1.0;
+    // Or, in a noise, nothing twice (rule 39): from `madeFrom` to `madeTo`
+    // the time the drop makes room for is made again as noise that follows
+    // the recording, and past it the copy goes on from where it left, `back`
+    // further behind. (-1: not made.)
+    int madeFrom = -1, madeTo = -1;
   };
   // Every place the fills fade one signal into another (the run into a
   // copy of the recording, the copy into itself further behind, the copy
