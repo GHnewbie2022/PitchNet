@@ -7164,6 +7164,19 @@ int main(int argc, char **argv)
       }
       std::printf("laid out again: stretched before format 9\n");
       rendered = &p.getAudioData();
+      // PROJECT_SAVE_AS=<file.pitchnet>: the project as the App would save
+      // it after opening it and laying it out again by the rules of today.
+      if (const char *saveAs = std::getenv("PROJECT_SAVE_AS"))
+      {
+        const auto file = juce::File::getCurrentWorkingDirectory().getChildFile(
+            juce::String::fromUTF8(saveAs));
+        if (!ProjectSerializer::saveToFile(p, file))
+        {
+          std::fprintf(stderr, "could not save %s\n", file.getFullPathName().toRawUTF8());
+          return 1;
+        }
+        std::printf("saved %s\n", file.getFullPathName().toRawUTF8());
+      }
     }
     if (resynthAsked)
     {
