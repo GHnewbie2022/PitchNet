@@ -193,7 +193,12 @@ public:
     // 41: rule 39 also where the noise is steady for 5 ms only, nothing made
     // before the burst, at the level of the recording next to it (六等星
     // 0:43.342, 1:46.151, 4:52.329, the user in RX, 2026-12-12).
-    static constexpr int STRETCH_RULES = 41;
+    // 42: rule 39 with a voice under the noise - the noise over it made
+    // again, the voice dropped back as before; fades of 2.5 ms where 5 leave
+    // no room; made only where what is over 1 kHz is one level (六等星
+    // 1:21.275, 2:27.016, 4:07.143, 5:16.136 and 煙幕 2:18.959 at 1.40x, the
+    // user in RX, 2026-12-13).
+    static constexpr int STRETCH_RULES = 42;
     // The rules a file's edited notes were rendered with ("synth"; none: 1).
     // A file rendered by older rules is laid out again as it is opened, every
     // edited note rendered anew, as for STRETCH_RULES (the user, 2026-12-08:

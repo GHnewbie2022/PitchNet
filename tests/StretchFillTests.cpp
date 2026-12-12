@@ -1112,9 +1112,13 @@ void anOnsetIsPlayedWhereTheMapHasItAndTheConsonantKeepsItsLength()
   const auto &o = report.onsets[0];
   const int lag = o.handBack - static_cast<int>(std::llround(inputAt(o.handBack)));
   double off = 0.0;
-  for (int i = o.handBack - at(0.003); i < o.handBack; ++i)
+  // (Past what is made again of the "z" over the voice, rule 42: that is
+  // noise, and may end at the hand-back.)
+  const int checked = std::max(o.handBack - at(0.003), o.madeTo);
+  for (int i = checked; i < o.handBack; ++i)
     off = std::max(off, std::abs(static_cast<double>(run[static_cast<size_t>(i)]) - source[static_cast<size_t>(i - lag)]));
-  std::printf("  the 3 ms before the hand-back: off the recording where the map is by %.2g\n", off);
+  std::printf("  the %.1f ms before the hand-back: off the recording where the map is by %.2g\n",
+              (o.handBack - checked) * 1000.0 / kRate, off);
   CHECK(off < 1.0e-5);
 }
 

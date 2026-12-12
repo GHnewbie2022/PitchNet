@@ -2408,20 +2408,71 @@ void refineRun(const float *source, int sourceSamples,
     const long long back = fix.back, w1 = static_cast<long long>(0.001 * R);
     long long colour = window; // a colour's window: half where the steady noise is shorter than one
     const long long W10 = static_cast<long long>(0.010 * R);
+    // One level, whatever it is: over 1 kHz, every 3 ms of it (1 ms apart)
+    // within 12 dB of the others (8 dB left an aspiration that dies away
+    // playing twice again: 六等星 4:17.935, 晚餐歌 1:46.031). `steady` passes anything 20 dB under the
+    // loudest around, and a closure with the vowel's start 4 ms after the
+    // drop was made again as noise rising to that vowel, 29 dB over the
+    // quiet that had been played twice and not heard (晚餐歌 0:44.082 at
+    // 1.40x, found by comparing each place with what was played twice,
+    // 2026-12-13). Over 1 kHz, what is made: under it a voice goes up and
+    // down with each period, and from 2 kHz the start of a voiced closure
+    // is not seen (that one: -81 to -60 dB over 1 kHz).
+    const int flatSize = 1 << bitLength(2 * w3 - 1);
+    const int flatFrom = static_cast<int>(std::ceil(1000.0 * flatSize / R));
+    const auto flat = [&](long long from, long long to) {
+      // (Each one the middle of itself and the two beside it: 3 ms of noise
+      // is some dB off its own level by chance, and one such in the middle
+      // of an aspiration is no change of level - 晚餐歌 1:46.031, -9 dB for
+      // 1 ms. The first and the last stand as they are: where a voice
+      // starts is at an end.)
+      std::vector<double> each;
+      std::vector<Complex> x(static_cast<size_t>(flatSize));
+      // (Up to the window about `to`: one that ends at `to` has its taper
+      // over the last of it, where the voice starts.)
+      for (long long c = from; c + w3 / 2 <= to; c += w1)
+      {
+        std::fill(x.begin(), x.end(), Complex(0.0, 0.0));
+        for (int i = 0; i < w3; ++i)
+          x[static_cast<size_t>(i)] = src(c + i) * (0.5 - 0.5 * std::cos(2.0 * kPi * (i + 0.5) / w3));
+        fft(x, false);
+        double e = 1.0e-18;
+        for (int b = flatFrom; b <= flatSize / 2; ++b)
+          e += std::norm(x[static_cast<size_t>(b)]);
+        each.push_back(e);
+      }
+      double least = 1.0e300, top = 0.0;
+      for (size_t n = 0; n < each.size(); ++n)
+      {
+        double e = each[n];
+        if (n > 0 && n + 1 < each.size())
+          e = std::max(std::min(each[n - 1], each[n]), std::min(std::max(each[n - 1], each[n]), each[n + 1]));
+        least = std::min(least, e);
+        top = std::max(top, e);
+      }
+      return top <= 15.85 * least;
+    };
     long long g0 = -1, s1 = 0, mL = 0, mR = 0, eL = 0, eR = 0;
     int noSteady = 0, tooShort = 0, noRoom = 0;
-    for (long long at = fix.backAt; g0 < 0 && at >= T + 2 * w1 + F; at -= w1)
+    // Its fades are 5 ms, or 2.5 where that leaves no room (a drop of 5 to
+    // 7 ms next to the burst or the hand-back: 六等星 5:16.126 at 1.40x was
+    // half a millisecond short and played twice, seen in RX by the user,
+    // 2026-12-13).
+    long long fade = F;
+    for (const long long tryFade : {static_cast<long long>(F), static_cast<long long>(F / 2)})
+    for (long long at = fix.backAt; g0 < 0 && at >= T + 2 * w1 + tryFade; at -= w1)
     {
+      fade = tryFade;
       const long long s = at - on;
       long long before = std::min<long long>(2 * W10, s - (T - on) - 2 * w1), after = W10 + F;
-      while (before >= F && !steady(s - before, s))
+      while (before >= F && !(steady(s - before, s) && flat(s - before, s)))
         before -= w1;
       if (before < F)
       {
         ++noSteady;
         continue;
       }
-      while (after > 0 && !steady(s - before, s + after))
+      while (after > 0 && !(steady(s - before, s + after) && flat(s - before, s + after)))
         after -= w1;
       // (As long as one colour's window: a steady noise shorter than two
       // colours' reach is one colour, that of its middle. The "t" and "k" of
@@ -2440,9 +2491,9 @@ void refineRun(const float *source, int sourceSamples,
       // with the 5 ms before a drop 7 ms after the onset made again, the
       // fade put noise into the 3 ms of quiet before the burst, 30 dB over
       // it (六等星 0:08.539 at 1.40x, seen in the difference, 2026-12-12).
-      const long long left = std::min({static_cast<long long>(F), before, at - T - 2 * w1 - F});
-      const long long right = std::min({static_cast<long long>(F), after, fix.h - F - back - at, limit - F - s});
-      if (right < 0 || back + left + right < 2 * F)
+      const long long left = std::min({static_cast<long long>(F), before, at - T - 2 * w1 - fade});
+      const long long right = std::min({static_cast<long long>(F), after, fix.h - fade - back - at, limit - fade - s});
+      if (right < 0 || back + left + right < 2 * fade)
       {
         ++noRoom;
         continue;
@@ -2454,6 +2505,7 @@ void refineRun(const float *source, int sourceSamples,
       eL = before;
       eR = after;
     }
+    double voiceUnder = 0.0; // a voice under this (Hz) that is not made again; 0: none
     const auto why = [&](const std::string &text) {
       char line[200];
       std::snprintf(line, sizeof line, "played twice %s: %.1f ms at %.1f ms after, hand-back %.1f ms after, voice %.1f ms after: %s",
@@ -2491,8 +2543,44 @@ void refineRun(const float *source, int sourceSamples,
         if (aa <= 3.98 * bb && bb <= 3.98 * aa)
           most = std::max(most, ab / std::sqrt(aa * bb));
       }
+      // A voice under it and a noise over it (a voiced consonant, a vowel's
+      // end under an aspiration): the noise alone is made again, from the
+      // lowest of 1, 2 and 4 kHz over which nothing is like itself a period
+      // on (under 0.5); under that the copy drops back as it did, one wave
+      // onto the next. Played twice whole, the noise over the voice showed
+      // twice (六等星 1:21.275, 2:27.016, 4:07.143 and 煙幕 2:18.959 at
+      // 1.40x, the user in RX, 2026-12-13: under 500 Hz 0.90 to 0.94 like
+      // themselves, over 2 kHz 0.2 to 0.5). A voice in every band (fry): as
+      // it was.
       if (most >= 0.65)
-        return why("a voice under it (" + std::to_string(most) + ")");
+      {
+        for (const double hz : {1000.0, 2000.0, 4000.0})
+        {
+          const auto under_ = under(seg, R, 0.7 * hz, 1.3 * hz);
+          double like = 0.0;
+          for (int lag = static_cast<int>(R / 600.0); lag <= static_cast<int>(R / 75.0); ++lag)
+          {
+            double ab = 0.0, aa = 1.0e-18, bb = 1.0e-18;
+            for (int k = 0; k < W; ++k)
+            {
+              const size_t i = static_cast<size_t>(pad + k), j = static_cast<size_t>(pad + k + lag);
+              const double u = seg[i] - under_[i], v = seg[j] - under_[j];
+              ab += u * v;
+              aa += u * u;
+              bb += v * v;
+            }
+            if (aa <= 3.98 * bb && bb <= 3.98 * aa)
+              like = std::max(like, ab / std::sqrt(aa * bb));
+          }
+          if (like < 0.5)
+          {
+            voiceUnder = hz;
+            break;
+          }
+        }
+        if (voiceUnder <= 0.0)
+          return why("a voice in every band (" + std::to_string(most) + ")");
+      }
     }
     const long long r0 = g0 - mL, r1 = g0 + back + mR; // made again
     const long long A = r0 - 4 * F, B = r1 + 4 * F;
@@ -2577,26 +2665,41 @@ void refineRun(const float *source, int sourceSamples,
     };
     // (Within the steady noise: under 1 kHz the level is of that alone, a
     // voice 20 ms off is in a filter that long.)
+    // Where the steady noise ends with what is made again: its last 2.5 ms.
     const long long wL = span(s1 - mL, -1, eL - mL), wR = span(s1 + mR, +1, eR - mR);
-    const double levelL = level(s1 - mL - wL, s1 - mL), levelR = level(s1 + mR, s1 + mR + wR);
-    const double lowL = lowLevel(s1 - mL - wL, s1 - mL), lowR = lowLevel(s1 + mR, s1 + mR + wR);
+    const long long inL = eL - mL >= chunk ? 0 : chunk, inR = eR - mR >= chunk ? 0 : chunk;
+    const double levelL = level(s1 - mL - wL + inL, s1 - mL + inL), levelR = level(s1 + mR - inR, s1 + mR + wR - inR);
+    const double lowL = lowLevel(s1 - mL - wL + inL, s1 - mL + inL), lowR = lowLevel(s1 + mR - inR, s1 + mR + wR - inR);
     fix.backAt = g0;
     const long long airFrom = s1 - F - 4 * lowSize;
     const auto slowAir = airflow(segment(src, airFrom, s1 + F + 4 * lowSize), R);
     const auto mixedAir = airflow(mixed, R);
-    fix.gapFrom = r0 - F;
-    fix.gap.resize(static_cast<size_t>(r1 + F - fix.gapFrom));
-    for (long long x = r0 - F; x < r1 + F; ++x)
+    {
+      char line[240];
+      std::snprintf(line, sizeof line,
+                    "made %s: %.1f ms at %.1f ms after; voice under %.0f Hz; fades %.1f ms; %.1f ms before and %.1f after made with it; "
+                    "steady %.1f ms before, %.1f after; levels %.0f and %.0f dB over %.1f and %.1f ms",
+                    clock(T / R).c_str(), back * 1000.0 / R, (g0 - T) * 1000.0 / R, voiceUnder, fade * 1000.0 / R, mL * 1000.0 / R,
+                    mR * 1000.0 / R, eL * 1000.0 / R, eR * 1000.0 / R, decibels(levelL * levelL), decibels(levelR * levelR),
+                    wL * 1000.0 / R, wR * 1000.0 / R);
+      say(line);
+    }
+    fix.gapFrom = r0 - fade;
+    fix.gap.resize(static_cast<size_t>(r1 + fade - fix.gapFrom));
+    // (All of [A, B): outside what is made it is the copy, for the filter
+    // that takes the voice out from under it.)
+    std::vector<double> all(mixed);
+    for (long long x = r0 - fade; x < r1 + fade; ++x)
     {
       const size_t i = static_cast<size_t>(x - A);
       const double v = std::clamp(static_cast<double>(x - r0) / (r1 - r0), 0.0, 1.0);
       // Each made part against the recording's own over the 10 ms about
       // either end of what is made again.
       double in = 1.0;
-      if (x < r0 + F)
-        in = static_cast<double>(x - (r0 - F)) / (2 * F);
-      else if (x >= r1 - F)
-        in = 1.0 - static_cast<double>(x - (r1 - F)) / (2 * F);
+      if (x < r0 + fade)
+        in = static_cast<double>(x - (r0 - fade)) / (2 * fade);
+      else if (x >= r1 - fade)
+        in = 1.0 - static_cast<double>(x - (r1 - fade)) / (2 * fade);
       const double keep = std::cos(in * kPi / 2), made = std::sin(in * kPi / 2);
       const double high = keep * (mixed[i] - lo[i]) + made * std::sqrt((1.0 - v) * levelL * levelL + v * levelR * levelR) * zf[i];
       const double between =
@@ -2609,8 +2712,31 @@ void refineRun(const float *source, int sourceSamples,
         const double frac = at - std::floor(at);
         air = (1.0 - frac) * slowAir[k] + frac * slowAir[k + 1];
       }
-      fix.gap[static_cast<size_t>(x - fix.gapFrom)] = air + between + high;
+      all[i] = air + between + high;
     }
+    if (voiceUnder > 0.0)
+    {
+      // Under the voice's top the copy as it dropped back, over 5 ms from
+      // where it did; over it what is made.
+      std::vector<double> dropped(mixed.size());
+      for (long long x = A; x < B; ++x)
+      {
+        const double u = std::clamp(static_cast<double>(x - g0) / F, 0.0, 1.0);
+        dropped[static_cast<size_t>(x - A)] = (1.0 - u) * src(x - on) + u * src(x - on - back);
+      }
+      const auto voice = under(dropped, R, 0.7 * voiceUnder, 1.3 * voiceUnder);
+      const auto madeUnder = under(all, R, 0.7 * voiceUnder, 1.3 * voiceUnder);
+      const long long edge = std::max<long long>(1, w1);
+      for (long long x = r0 - fade; x < r1 + fade; ++x)
+      {
+        const size_t i = static_cast<size_t>(x - A);
+        // (The two filters' ends: into the copy over 1 ms.)
+        const double in = std::clamp(static_cast<double>(std::min(x - (r0 - fade), r1 + fade - 1 - x)) / edge, 0.0, 1.0);
+        all[i] = in * (voice[i] + all[i] - madeUnder[i]) + (1.0 - in) * mixed[i];
+      }
+    }
+    for (long long x = r0 - fade; x < r1 + fade; ++x)
+      fix.gap[static_cast<size_t>(x - fix.gapFrom)] = all[static_cast<size_t>(x - A)];
     return true;
   };
   const auto lvx = [&](const auto &s, long long k) { return decibels(highs(s, k, k + w3) / 3.0); };
