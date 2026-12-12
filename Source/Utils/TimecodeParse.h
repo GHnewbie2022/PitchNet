@@ -1,6 +1,8 @@
 #pragma once
 
 #include <cctype>
+#include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <optional>
 #include <string>
@@ -9,19 +11,32 @@
 /**
  * Parses a time typed into the toolbar's time field, in seconds.
  *
- *   "01:02:345"  minutes : seconds : milliseconds (the field's own format)
- *   "01:02.345"  minutes : seconds . fraction
- *   "62.345"     seconds . fraction
- *   "62"         seconds
+ *   "00:01:02.345"  hours : minutes : seconds . fraction (the field's own
+ *                   format, and iZotope RX's: a time copied from either
+ *                   pastes into the other; the user, 2026-12-12)
+ *   "01:02.345"     minutes : seconds . fraction
+ *   "62.345"        seconds . fraction
+ *   "62"            seconds
  *
- * The part after the last ':' of three parts, or after '.', is a decimal
- * fraction: "1:02:5" is 62.5 s, "1:02:005" is 62.005 s. Surrounding spaces
- * are ignored. Anything else, or a negative time, gives nothing.
+ * The part after '.' is a decimal fraction: "1:02.5" is 62.5 s. Surrounding
+ * spaces are ignored. Anything else, or a negative time, gives nothing.
+ * (Until 2026-12-12 the field read MM:SS:mmm and three parts were minutes,
+ * seconds and milliseconds.)
  *
  * JUCE-free so it can be unit tested on its own.
  */
 namespace timecode
 {
+/** `seconds` as the field shows it: hh:mm:ss.mmm, rounded to the millisecond. */
+inline std::string format(double seconds)
+{
+  const long long total = seconds > 0.0 ? std::llround(seconds * 1000.0) : 0LL;
+  char text[40];
+  std::snprintf(text, sizeof(text), "%02lld:%02lld:%02lld.%03lld", total / 3600000,
+                (total / 60000) % 60, (total / 1000) % 60, total % 1000);
+  return text;
+}
+
 inline std::optional<double> parse(std::string text)
 {
   while (!text.empty() && std::isspace(static_cast<unsigned char>(text.front())))
@@ -72,10 +87,12 @@ inline std::optional<double> parse(std::string text)
 
   if (parts.size() == 3)
   {
-    if (!digitsOnly(parts[0]) || !digitsOnly(parts[1]) || !digitsOnly(parts[2]))
+    if (!digitsOnly(parts[0]) || !digitsOnly(parts[1]))
       return std::nullopt;
-    return std::atof(parts[0].c_str()) * 60.0 + std::atof(parts[1].c_str()) +
-           std::atof(("0." + parts[2]).c_str());
+    const auto s = seconds(parts[2]);
+    if (!s)
+      return std::nullopt;
+    return std::atof(parts[0].c_str()) * 3600.0 + std::atof(parts[1].c_str()) * 60.0 + *s;
   }
   if (parts.size() == 2)
   {

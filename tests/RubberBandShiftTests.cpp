@@ -242,10 +242,69 @@ void stretchesAlongTheMap()
               hz, worst * 1000.0);
   CHECK(worst < 0.010);
 }
+
+// Where the pitch of `x` passes `hz` (seconds), from the spacing of its
+// rising zero crossings; -1 if it never does.
+double crossesAt(const std::vector<float> &x, double hz, bool rising, double from, double to)
+{
+  double last = -1.0;
+  for (int i = static_cast<int>(from * kRate) + 1; i < static_cast<int>(to * kRate); ++i)
+  {
+    const float a = x[static_cast<size_t>(i - 1)], b = x[static_cast<size_t>(i)];
+    if (!(a < 0.0f && b >= 0.0f))
+      continue;
+    const double at = (i - 1 + a / (a - b)) / kRate;
+    if (last >= 0.0)
+    {
+      const double now = 1.0 / (at - last);
+      if (rising ? now >= hz : now <= hz)
+        return 0.5 * (at + last);
+    }
+    last = at;
+  }
+  return -1.0;
+}
+
+// A change of the ratio is heard where it is asked for, stretched or not.
+void changesThePitchWhereAsked()
+{
+  const int hop = 512;
+  const double seconds = 4.0, change = 2.0;
+  const float up = static_cast<float>(std::pow(2.0, 2.0 / 12.0));
+  for (const double stretch : {0.0, 1.0, 1.4, 0.8})
+    for (const bool preserveFormant : {false, true})
+      for (const bool rising : {true, false})
+      {
+        const int outSamples = static_cast<int>(seconds * kRate) / hop * hop;
+        std::vector<float> ratio(static_cast<size_t>(outSamples));
+        for (int i = 0; i < outSamples; ++i)
+          ratio[static_cast<size_t>(i)] = (i >= change * kRate) == rising ? up : 1.0f;
+        std::vector<float> out;
+        if (stretch == 0.0)
+          out = rubberbandshift::shift(tone(440.0, outSamples), ratio, kRate, nullptr, preserveFormant);
+        else
+        {
+          const int samples = static_cast<int>(outSamples / stretch) + kRate;
+          const auto source = tone(440.0, samples);
+          std::vector<double> sourceAt(static_cast<size_t>(outSamples / hop) + 1);
+          for (size_t f = 0; f < sourceAt.size(); ++f)
+            sourceAt[f] = static_cast<double>(f) * hop / stretch;
+          out = rubberbandshift::warpShift(source.data(), samples, sourceAt, hop, ratio, kRate,
+                                           nullptr, preserveFormant);
+        }
+        CHECK(out.size() == ratio.size());
+        const double at = crossesAt(out, 440.0 * std::sqrt(up), rising, change - 0.5, change + 0.5);
+        std::printf("  ratio %s at %.1f s, %s, %s: heard %+.1f ms\n", rising ? "up" : "down", change,
+                    stretch == 0.0 ? "not stretched" : (std::to_string(stretch).substr(0, 4) + "x").c_str(),
+                    preserveFormant ? "formants kept" : "formants moved", (at - change) * 1000.0);
+        CHECK(at >= 0.0 && std::abs(at - change) < 0.006);
+      }
+}
 } // namespace
 
 int main()
 {
+  changesThePitchWhereAsked();
   stretchesAlongTheMap();
   juce::ScopedJuceInitialiser_GUI juce;
   for (const bool preserveFormant : {false, true})

@@ -917,16 +917,16 @@ void typedOnTheToolbar()
   auto &left = toolbar.locatorLabel(false);
   auto &right = toolbar.locatorLabel(true);
   CHECK(left.isVisible() && right.isVisible());
-  CHECK(left.getText() == "00:30:000" && right.getText() == "00:45:500");
+  CHECK(left.getText() == "00:00:30.000" && right.getText() == "00:00:45.500");
   CHECK(left.getBounds().getBottom() <= right.getY()); // the left over the right
   CHECK(!left.isEditableOnSingleClick() && left.isEditableOnDoubleClick());
   std::vector<std::pair<bool, double>> said;
   toolbar.onLocatorEntered = [&](bool isRight, double seconds) { said.push_back({isRight, seconds}); };
-  right.setText("01:02:500", juce::sendNotificationSync);
+  right.setText("00:01:02.500", juce::sendNotificationSync);
   CHECK(said.size() == 1 && said[0].first && std::abs(said[0].second - 62.5) < 1.0e-9);
-  CHECK(right.getText() == "00:45:500"); // shown as the window says until it does
+  CHECK(right.getText() == "00:00:45.500"); // shown as the window says until it does
   left.setText("garbage", juce::sendNotificationSync);
-  CHECK(said.size() == 1 && left.getText() == "00:30:000");
+  CHECK(said.size() == 1 && left.getText() == "00:00:30.000");
   toolbar.setLocatorsShown(false);
   CHECK(!left.isVisible() && !right.isVisible());
 }

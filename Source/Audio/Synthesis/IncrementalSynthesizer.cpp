@@ -1659,8 +1659,8 @@ void IncrementalSynthesizer::runPass(ProgressCallback onProgress, CompleteCallba
             //    93 ms into the neighbour, each with its own shift and rotation
             //    (splicealign), scored by what is left of their difference -
             //    in silence that is the silence (a note after a rest), sung
-            //    legato the closest match. The alignment glides in over the
-            //    46 ms before, the crossfade takes 512 samples, and the commit
+            //    legato the closest match. The whole run of R3 audio holds that
+            //    alignment (below), the crossfade takes 512 samples, and the commit
             //    is carried past it with no render up to the reach of its own
             //    fade, so it ends where both sides are the recording. Ending
             //    the commit at the note edge crossfaded the R3 audio into the
@@ -1758,30 +1758,37 @@ void IncrementalSynthesizer::runPass(ProgressCallback onProgress, CompleteCallba
               if (outerLeft)
                 left = bestHandover(std::max(kOuterHalf, first - kOuterSearchOut),
                                     std::min(last - glide / 2, first + kOuterSearchIn));
+              // One alignment for the whole span, the outer handover's: a
+              // shift and a rotation that stay put change nothing that is
+              // heard. With a handover at each end it goes from the left one
+              // to the right one over everything between them, the right
+              // angle taken the short way round. (Until 2026-12-12 each
+              // handover's alignment was let go to none over the 46 ms
+              // inside it: half a period and half a turn undone that fast
+              // is a pitch bend. 晚餐歌 1.40x at 35.17 s, an R3 note sung
+              // legato after B3: 77 samples and 3.04 rad let go over 2048
+              // samples sang 58.2 - 59.98 - 58.2 where the line is level,
+              // 88 ms before the note - "起飛後驟降".)
+              if (left.at >= 0 || right.at >= 0) {
+                const auto across = splicealign::acrossSpan(
+                    left.at >= 0 ? &left.alignment : nullptr,
+                    right.at >= 0 ? &right.alignment : nullptr,
+                    left.at >= 0 ? left.at + kOuterHalf : first,
+                    right.at >= 0 ? right.at - kOuterHalf : last, 2 * kOuterHalf);
+                const int alignFrom = std::max(0, left.at >= 0 ? left.at - kOuterHalf - 64
+                                                              : first - kReach - ramp);
+                const int alignTo = std::min(total, right.at >= 0 ? right.at + kOuterHalf + 64
+                                                                 : last + kReach + ramp);
+                for (int n = alignFrom; n < alignTo; ++n)
+                  aligned[static_cast<size_t>(n)] =
+                      splicealign::sample(shifted, shiftedHilbert, n, across.at(n));
+              }
               if (right.at >= 0) {
-                const int glideStart = std::max(first, right.at - kOuterHalf - glide);
-                for (int n = glideStart; n < std::min(total, right.at + kOuterHalf + 64); ++n) {
-                  const float g = n < right.at - kOuterHalf
-                                      ? smooth(static_cast<float>(n - glideStart) /
-                                               std::max(1, right.at - kOuterHalf - glideStart))
-                                      : 1.0f;
-                  aligned[static_cast<size_t>(n)] = splicealign::sample(
-                      shifted, shiftedHilbert, n, {g * right.alignment.lag, g * right.alignment.angle});
-                }
                 const int reachTo = std::min(total, right.at + kOuterHalf);
                 renderless.emplace_back(last, std::min(total, reachTo + 2 * kCommitReach + hopSize));
                 extensions.push_back({last, true, reachTo});
               }
               if (left.at >= 0) {
-                const int glideEnd = std::min(last, left.at + kOuterHalf + glide);
-                for (int n = std::max(0, left.at - kOuterHalf - 64); n < glideEnd; ++n) {
-                  const float g = n >= left.at + kOuterHalf
-                                      ? smooth(static_cast<float>(glideEnd - n) /
-                                               std::max(1, glideEnd - (left.at + kOuterHalf)))
-                                      : 1.0f;
-                  aligned[static_cast<size_t>(n)] = splicealign::sample(
-                      shifted, shiftedHilbert, n, {g * left.alignment.lag, g * left.alignment.angle});
-                }
                 const int reachTo = std::max(0, left.at - kOuterHalf);
                 renderless.emplace_back(std::max(0, reachTo - 2 * kCommitReach - hopSize), first);
                 extensions.push_back({first, false, reachTo});

@@ -26,6 +26,12 @@ namespace rubberbandshift
  * recorded pitch: with it the formant envelope is smoothed across the
  * voice's own harmonics (Rubber Band's fixed envelope assumes a voice
  * under about 450 Hz and pulls higher notes down).
+ * A change of the ratio is heard where it is asked for, within 4 ms: R3
+ * applies the pitch scale to what comes out next, which is the input of
+ * one start delay earlier, so the ratio is read where the output has got
+ * to. (Read where the input had, until 2026-12-12, every change came 82 to
+ * 90 ms early, 105 ms at 1.40x: a tilt was sung before its note and let go
+ * before the end.)
  * Time is unchanged: the result has the same length and lines up with
  * `source` sample for sample (the stretcher's delay is removed). Empty if
  * cancelled or the input is unusable.

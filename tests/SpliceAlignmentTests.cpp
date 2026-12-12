@@ -291,8 +291,46 @@ void hilbertIsLocal()
 }
 } // namespace
 
+// A run of R3 audio keeps its handover's alignment; with two, it goes from
+// one to the other over everything between, never faster.
+void aRunHoldsItsHandoversAlignment()
+{
+  const splicealign::Alignment left{77.0, 3.04}, right{47.0, -3.10};
+  // One handover: the same everywhere.
+  for (const auto *only : {&left, &right})
+  {
+    const auto span = splicealign::acrossSpan(only == &left ? only : nullptr,
+                                              only == &right ? only : nullptr, 1000, 30000, 512);
+    for (int n = 0; n < 40000; n += 997)
+    {
+      CHECK(span.at(n).lag == only->lag);
+      CHECK(span.at(n).angle == only->angle);
+    }
+  }
+  // Two: each its own at its end, the angle the short way round
+  // (3.04 to -3.10 is 0.14 rad on through pi, not 6.14 back).
+  const auto span = splicealign::acrossSpan(&left, &right, 1000, 30000, 512);
+  CHECK(span.at(0).lag == 77.0 && span.at(1000).angle == 3.04);
+  CHECK(span.at(30000).lag == 47.0 && span.at(40000).lag == 47.0);
+  CHECK(std::abs(span.at(30000).angle - (-3.10 + 6.283185307179586)) < 1.0e-9);
+  double steepestLag = 0.0, steepestAngle = 0.0;
+  for (int n = 1; n <= 31000; ++n)
+  {
+    steepestLag = std::max(steepestLag, std::abs(span.at(n).lag - span.at(n - 1).lag));
+    steepestAngle = std::max(steepestAngle, std::abs(span.at(n).angle - span.at(n - 1).angle));
+  }
+  // 30 samples over 29000: 0.16 % at the steepest; 0.14 rad: 0.05 Hz.
+  CHECK(steepestLag < 0.002);
+  CHECK(steepestAngle * 44100.0 / 6.283185307179586 < 0.1);
+  // Handovers closer than a crossfade: the left one's throughout.
+  const auto close = splicealign::acrossSpan(&left, &right, 1000, 1400, 512);
+  CHECK(close.at(0).lag == 77.0 && close.at(1200).lag == 77.0 && close.at(5000).lag == 77.0);
+  CHECK(close.at(5000).angle == 3.04);
+}
+
 int main()
 {
+  aRunHoldsItsHandoversAlignment();
   hilbertMatchesTheIdealOverTheVoice();
   hilbertIsLocal();
   fractionalShiftKeepsLevelAndTime();

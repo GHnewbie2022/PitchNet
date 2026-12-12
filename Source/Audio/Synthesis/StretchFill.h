@@ -178,6 +178,10 @@ struct Report
     int start = 0, end = 0;
     NoiseType type = NoiseType::Other;
     bool filled = false; // false: left as rendered
+    // Played on through an onset after it (3): where it hands back, and how
+    // far behind the recording is there (timeline sample - the recording's).
+    int handBack = -1, handBackLag = 0;
+    int handBackBeats = -1; // the beats it dropped on the way (rule 30; -1: not a beat at a time)
   };
   struct Onset
   {
@@ -193,7 +197,31 @@ struct Report
     // from each of `periodAt`, over one period or 5 ms, `periodBy` further
     // behind than `shift`, and the ones before it.
     std::vector<int> periodAt, periodBy;
+    // Or all at once (rule 27): from `backAt`, `back` samples, the two
+    // `backAlike` alike there (1 the same wave, 0 as two noises). Not in a
+    // voice that can be dropped a beat at a time (rule 30).
+    int backAt = -1, back = 0;
+    double backAlike = 1.0;
   };
+  // Every place the fills fade one signal into another (the run into a
+  // copy of the recording, the copy into itself further behind, the copy
+  // back into the run), and how alike the two are over the fade: 1 one wave,
+  // 0 as two noises, under 0 out of step. In a voice, out of step the two
+  // cancel as they cross - a break across the harmonics, heard as the
+  // onset twice (晚餐歌 at 1.40x, the user in RX, 2026-12-12: the 9 heard
+  // were -0.22 to 0.41 alike but one, the 10 of 少女レイ heard as clean 0.63
+  // to 0.97 but one).
+  struct Seam
+  {
+    int at = 0, length = 0;   // the fade (timeline samples)
+    const char *kind = "";    // "into" / "step" / "back" / "beat" / "hand-back" / "span-in" / "span-beat" / "span-out"
+    double alike = 0.0;       // of the two over the fade (10 ms or more)
+    double voiced = 0.0;      // how periodic what is there is (1 a steady voice)
+    double levelDb = -120.0;  // the quieter of the two
+    double dipDb = 0.0;       // what is played half way against the quieter of the two, in the band that loses most
+    bool joined = false;      // faded in each frequency (rule 31), not sample by sample
+  };
+  std::vector<Seam> seams;
   std::vector<Filled> spans;
   std::vector<Onset> onsets;
 };
@@ -215,7 +243,13 @@ struct Memo
     bool equalPowerOut = false; // its end fades into the run in power (noise) or in level
     long long gapFrom = 0, gapTo = 0;
     long long te = 0; // where the fill ends: t1, or a hand-back past an onset after the span
-    long long handBack = -1, handBackAt = 0; // that hand-back, and the recording's sample there
+    // That hand-back, the recording's sample there on the map, and how far
+    // behind the recording the fill plays there (in step with the run).
+    long long handBack = -1, handBackAt = 0, handBackLag = 0;
+    int handBackBeats = -1; // the beats it dropped in the voice it plays on into (-1: not a beat at a time)
+    std::vector<long long> beatAt, beatBy; // those drops: where, and how far each
+    long long tailLag = 0;                 // how far behind the recording the fill's end is
+    bool tailKnown = false;                // (a breath's fill: its end is the recording at rate 1)
     std::vector<float> target; // what takes the run's place, [t0 - 5 ms, te + 5 ms)
   };
   std::vector<Item> last, now;
@@ -257,6 +291,12 @@ void setEnabled(bool enabled);
 bool enabled();
 /** The reference erase alone (point 5) off, to compare with (PITCHNET_REFERENCE_ERASE=0 in WarpRender). */
 void setEraseEnabled(bool enabled);
+/**
+ * A candidate (2026-12-12, not yet heard by the user): past an onset in a
+ * voice the copy drops back all at once only where the two waves are this
+ * alike (0.85), else a period at a time or late. -1, the default: wherever
+ * the levels allow (rule 27). PITCHNET_BACK_ALIKE in WarpRender.
+ */
 bool eraseEnabled();
 /** Told what refineRun did, one line per span and onset (WarpRender's log). */
 void setLog(std::function<void(const std::string &)> log);

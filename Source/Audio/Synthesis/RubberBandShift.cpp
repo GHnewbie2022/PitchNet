@@ -21,6 +21,7 @@ constexpr double kFormantMargin = 1.5;
 // from 140 ms back to 50 ms ahead of the block, past that on both sides.
 constexpr double kHintBackSeconds = 0.14;
 constexpr double kHintAheadSeconds = 0.05;
+constexpr long long kHeardAhead = 96;
 } // namespace
 
 std::vector<float> shift(const std::vector<float> &source, const std::vector<float> &ratio,
@@ -66,6 +67,13 @@ std::vector<float> shift(const std::vector<float> &source, const std::vector<flo
       output.resize(start + stretcher.retrieve(out, static_cast<size_t>(ready)));
     }
   };
+  // The pitch scale is applied to what comes out next (R3 resamples after
+  // it stretches), and that is the input of one start delay ago: the ratio
+  // is read where the output has got to, not where the input has.
+  const auto heardNext = [&]() {
+    const long long next = static_cast<long long>(output.size()) - static_cast<long long>(delay) + kHeardAhead;
+    return static_cast<size_t>(std::clamp<long long>(next, 0, static_cast<long long>(length) - 1));
+  };
   for (size_t done = 0; done < pad;)
   {
     const size_t n = std::min(kBlock, pad - done);
@@ -94,7 +102,7 @@ std::vector<float> shift(const std::vector<float> &source, const std::vector<flo
     if (cancel != nullptr && cancel->load())
       return {};
     const size_t n = std::min(kBlock, length - at);
-    stretcher.setPitchScale(std::clamp(static_cast<double>(ratio[at]), 0.25, 4.0));
+    stretcher.setPitchScale(std::clamp(static_cast<double>(ratio[heardNext()]), 0.25, 4.0));
     if (preserveFormant && sourceHz != nullptr)
       stretcher.setFormantPitchHint(hintAt(at));
     const float *in[1] = {source.data() + at};
@@ -175,6 +183,13 @@ std::vector<float> warpShift(const float *recording, int recordingSamples,
       output.resize(start + stretcher.retrieve(out, static_cast<size_t>(ready)));
     }
   };
+  // The pitch scale is applied to what comes out next (R3 resamples after
+  // it stretches), and that is the input of one start delay ago: the ratio
+  // is read where the output has got to, not where the input has.
+  const auto heardNext = [&]() {
+    const long long next = static_cast<long long>(output.size()) - static_cast<long long>(delay) + kHeardAhead;
+    return static_cast<size_t>(std::clamp<long long>(next, 0, static_cast<long long>(length) - 1));
+  };
   for (size_t done = 0; done < pad;)
   {
     const size_t n = std::min(kBlock, pad - done);
@@ -205,7 +220,7 @@ std::vector<float> warpShift(const float *recording, int recordingSamples,
     const size_t at = static_cast<size_t>(
         std::clamp(outputAt(source), 0.0, static_cast<double>(length - 1)));
     stretcher.setTimeRatio(timeRatioAt(source - behind));
-    stretcher.setPitchScale(std::clamp(static_cast<double>(ratio[at]), 0.25, 4.0));
+    stretcher.setPitchScale(std::clamp(static_cast<double>(ratio[heardNext()]), 0.25, 4.0));
     if (preserveFormant && sourceHz != nullptr)
       stretcher.setFormantPitchHint(hintAt(at));
     const auto first = static_cast<long long>(std::llround(source));

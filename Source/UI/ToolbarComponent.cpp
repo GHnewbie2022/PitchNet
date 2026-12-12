@@ -175,7 +175,7 @@ ToolbarComponent::ToolbarComponent()
     sourceLabel.setInterceptsMouseClicks(true, false);
 
     addAndMakeVisible(timeLabel);
-    timeLabel.setText("00:00:000", juce::dontSendNotification);
+    timeLabel.setText(juce::String(timecode::format(0.0)), juce::dontSendNotification);
     timeLabel.setJustificationType(juce::Justification::centredLeft);
     timeLabel.setFont(TimecodeFont::getBoldFont(17.0f).withHorizontalScale(0.92f));
     // Click to edit: the time is selected, ready to copy (Cmd+C) or to type
@@ -677,8 +677,11 @@ void ToolbarComponent::resized()
     {
         const int left = transportCapsuleBounds.getRight() + 14;
         const int right = toolContainerBounds.getX() - 10;
-        const int width = std::min(120, right - left);
-        timeLabel.setVisible(width >= 90);
+        // Room for hh:mm:ss.mmm whole, or not shown.
+        const int needed = static_cast<int>(std::ceil(juce::GlyphArrangement::getStringWidth(
+                               timeLabel.getFont(), "00:00:00.000"))) + 10;
+        const int width = std::min(needed + 12, right - left);
+        timeLabel.setVisible(width >= needed);
         timeLabel.setBounds(left, transportCapsuleY, std::max(0, width),
                             transportCapsuleH);
     }
@@ -687,7 +690,9 @@ void ToolbarComponent::resized()
     // name after them.
     int afterLocators = toolContainerBounds.getRight() + 14;
     {
-        constexpr int locatorWidth = 92, tagWidth = 12;
+        constexpr int tagWidth = 12;
+        const int locatorWidth = tagWidth + 8 + static_cast<int>(std::ceil(
+            juce::GlyphArrangement::getStringWidth(leftLocatorLabel.getFont(), "00:00:00.000")));
         const int locatorLeft = afterLocators;
         const bool locatorsFit = locatorsShown && locatorLeft + locatorWidth <= freeRight() - 12;
         const int half = transportCapsuleH / 2;
@@ -1230,12 +1235,8 @@ void ToolbarComponent::updateTimeDisplay()
 
 juce::String ToolbarComponent::formatTime(double seconds)
 {
-    // MM:SS:mmm, rounded to the millisecond.
-    const long long total = std::max(0LL, std::llround(seconds * 1000.0));
-    const int mins = static_cast<int>(total / 60000);
-    const int secs = static_cast<int>((total / 1000) % 60);
-    const int ms = static_cast<int>(total % 1000);
-    return juce::String::formatted("%02d:%02d:%03d", mins, secs, ms);
+    // hh:mm:ss.mmm, as iZotope RX writes a time.
+    return juce::String(timecode::format(seconds));
 }
 
 void ToolbarComponent::mouseDown(const juce::MouseEvent &e)

@@ -7042,6 +7042,33 @@ int main(int argc, char **argv)
                 session.editableCount(), session.referenceCount());
     return 0;
   }
+  // WarpRender <project.pitchnet> - --r3-probe <fromFrame> <toFrame>: per
+  // frame, the pitch an R3 note is asked for (MIDI), the unedited curve its
+  // ratio is measured against, and the shift in cents.
+  if (argc >= 6 && juce::String::fromUTF8(argv[3]) == "--r3-probe")
+  {
+    Project project;
+    if (!ProjectSerializer::loadFromFile(project, input))
+      return 1;
+    sourceaudio::attachRecording(project, input);
+    const int from = juce::String::fromUTF8(argv[4]).getIntValue();
+    const int to = juce::String::fromUTF8(argv[5]).getIntValue();
+    const auto target = project.getAdjustedF0ForRange(from, to);
+    const auto unedited = PitchCurveProcessor::uneditedPitchOnMovedNotes(project, from, to);
+    const auto &audio = project.getAudioData();
+    for (int f = from; f < to; ++f)
+    {
+      const size_t i = static_cast<size_t>(f - from);
+      const double t = i < target.size() && target[i] > 0.0f ? freqToMidi(target[i]) : 0.0;
+      const double u = i < unedited.size() ? unedited[i] : 0.0;
+      const double base = static_cast<size_t>(f) < audio.basePitch.size() ? audio.basePitch[static_cast<size_t>(f)] : 0.0;
+      const double delta = static_cast<size_t>(f) < audio.deltaPitch.size() ? audio.deltaPitch[static_cast<size_t>(f)] : 0.0;
+      std::printf("%d\t%.3f\ttarget %.3f\tunedited %.3f\tshift %+.0f\tbase %.3f\tdelta %+.3f\n", f,
+                  f * static_cast<double>(HOP_SIZE) / SAMPLE_RATE, t, u, t > 0 && u > 0 ? 100.0 * (t - u) : 0.0, base, delta);
+    }
+    return 0;
+  }
+
   // WarpRender <project.pitchnet> - --notes [from:to]: the notes (index,
   // seconds, recorded and current pitch, offset, edited, synthesis engine),
   // to pick one for a listening test.

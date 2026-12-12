@@ -42,6 +42,7 @@ set(PITCHNET_TEST_SOURCES
     HighBandRestoreTests.cpp
     PsolaSynthesizerTests.cpp
     HighsCrossoverTests.cpp
+    TimecodeTests.cpp
     ToneMatchTests.cpp
     StreamResamplerTests.cpp
     RequantizeTests.cpp

@@ -144,7 +144,21 @@ public:
     // 28: an onset with a voice and no place to drop back at once starts within
     // a period of the map (a voice that starts later, its start there) and drops
     // back whole periods of the voice.
-    static constexpr int STRETCH_RULES = 28;
+    // 29: a noise span is cut where a sound in it ends as well (12 dB down), and
+    // the quiet after it, 20 dB under, is left to the run; a span with its
+    // plosive's closure starts 5 ms before the burst (晚餐歌 3:00.377 and
+    // 3:13.774 at 1.40x, the user, 2026-12-12).
+    // 30: in a voice an onset's copy drops back one beat at a time, each time
+    // it is a period ahead of the map, and every hand-back is in step with the
+    // run where it takes over, not with the map (晚餐歌 0:48.669, 3:01.977 and
+    // 3:13.774 at 1.40x, the user in RX, 2026-12-12: a seam in the harmonics).
+    // 31: in a voice the fades between an onset's copy (or a breath's fill) and
+    // the run are made in each frequency, the phase turned from the one to the
+    // other, not sample by sample (the run is not the recording's wave: its
+    // harmonics out of step cancelled half way, 晚餐歌 1:49.786 and 3:13.774
+    // at 1.40x, the user in RX, 2026-12-12); and no copy drops back at once
+    // where it leaves or lands in a voice (0:51.114, 1:56.762, 2:02.839).
+    static constexpr int STRETCH_RULES = 31;
     // The rules a file's edited notes were rendered with ("synth"; none: 1).
     // A file rendered by older rules is laid out again as it is opened, every
     // edited note rendered anew, as for STRETCH_RULES (the user, 2026-12-08:
@@ -161,7 +175,10 @@ public:
     //   4: the recording is put back from where the track's voice stops
     //      having a pitch, 6 to 10 kHz (HighsCrossover.h), not from 10 kHz
     //      for every track (2026-12-11).
-    static constexpr int SYNTH_RULES = 4;
+    //   5: Rubber Band changes the pitch where the curve does, not 82 to
+    //      105 ms before it, and its audio keeps one alignment from one
+    //      handover to the other (晚餐歌 1.40x 35.17 s, 2026-12-12).
+    static constexpr int SYNTH_RULES = 5;
     static constexpr int FIRST_WARP_FORMAT_VERSION = 6;
 
     /** True when the last fromJson()/fromBinaryArchive() call refused a

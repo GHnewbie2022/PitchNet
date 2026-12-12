@@ -1,5 +1,7 @@
 #pragma once
 
+#include <algorithm>
+#include <cmath>
 #include <vector>
 
 /**
@@ -40,6 +42,50 @@ struct Alignment
   double lag = 0.0;   // render sample n is taken from n - lag
   double angle = 0.0; // radians
 };
+
+/**
+ * The alignment a run of Rubber Band audio holds from one handover to the
+ * recording to the other (IncrementalSynthesizer, the R3 notes): `left`
+ * until `from`, `right` from `to`, gliding between. With one handover both
+ * are that one and nothing moves; a shift and a rotation that stay put are
+ * not heard. The right angle is taken the short way round from the left.
+ * Handovers closer than `least` samples hold the left one's throughout: a
+ * glide that short is a pitch bend (77 samples and 3.04 rad let go over
+ * 2048 samples sang 1.8 semitones sharp for 50 ms, 2026-12-12).
+ */
+struct SpanAlignment
+{
+  Alignment left, right;
+  int from = 0, to = 0;
+
+  Alignment at(int n) const
+  {
+    if (to <= from)
+      return left;
+    const double x = std::min(1.0, std::max(0.0, static_cast<double>(n - from) / (to - from)));
+    const double g = x * x * (3.0 - 2.0 * x);
+    return {left.lag + g * (right.lag - left.lag), left.angle + g * (right.angle - left.angle)};
+  }
+};
+
+inline SpanAlignment acrossSpan(const Alignment *left, const Alignment *right, int from, int to,
+                                int least)
+{
+  SpanAlignment span;
+  span.left = left != nullptr ? *left : right != nullptr ? *right : Alignment{};
+  span.right = right != nullptr ? *right : span.left;
+  span.from = from;
+  span.to = to;
+  if (left == nullptr || right == nullptr || to < from + least)
+  {
+    span.right = span.left;
+    span.to = span.from;
+    return span;
+  }
+  constexpr double kTurn = 6.283185307179586;
+  span.right.angle += kTurn * std::round((span.left.angle - span.right.angle) / kTurn);
+  return span;
+}
 
 /**
  * The Hilbert transform of `x` (the imaginary part of its analytic signal:
