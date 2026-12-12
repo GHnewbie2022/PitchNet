@@ -765,6 +765,63 @@ void fryMeetsTheVoiceWithoutADip()
   }
 }
 
+void fryHandsBackToTheVoiceInPhase()
+{
+  // Pulses, then a voice that starts while the frames are still called fry
+  // (the start of a "bo"): where the fry hands back, the voice's fundamental
+  // keeps its phase - it does not move part of a period within the fade
+  // (heard as a catch, not seen in a spectrogram).
+  const int samples = 5 * 44100;
+  const double f0 = 180.0;
+  for (const double voiceFrom : {1.52, 1.55, 1.58})
+  {
+    std::vector<int> starts;
+    const auto pulses = fry(samples, starts);
+    const auto held = voice(samples, f0);
+    std::vector<float> source(static_cast<size_t>(samples), 0.0f);
+    const int pulsesFrom = static_cast<int>(1.25 * kRate), voiceStart = static_cast<int>(voiceFrom * kRate);
+    const int rise = static_cast<int>(0.02 * kRate);
+    for (int i = pulsesFrom; i < samples; ++i)
+    {
+      const double in = std::clamp((i - voiceStart) / static_cast<double>(rise), 0.0, 1.0);
+      source[static_cast<size_t>(i)] = static_cast<float>(
+          (1.0 - in) * 0.4 * pulses[static_cast<size_t>(i)] + in * held[static_cast<size_t>(i)]);
+    }
+    const auto layout = stretchedInTheMiddle(samples);
+    const auto kinds = kindsBetween(samples, 1.40, 1.70, warp::SourceKind::Pulses);
+    const auto laid = render(source, layout.map, &kinds);
+    // The phase of the fundamental, against a clock at f0, every 2 ms.
+    const auto phase = [&](int centre)
+    {
+      const int half = static_cast<int>(1.5 * kRate / f0);
+      double re = 0.0, im = 0.0;
+      for (int i = centre - half; i < centre + half; ++i)
+      {
+        const double w = 0.5 + 0.5 * std::cos(kPi * (i - centre) / half);
+        re += w * laid[static_cast<size_t>(i)] * std::cos(2 * kPi * f0 * i / kRate);
+        im -= w * laid[static_cast<size_t>(i)] * std::sin(2 * kPi * f0 * i / kRate);
+      }
+      return std::atan2(im, re) / (2 * kPi);
+    };
+    const int from = static_cast<int>(layout.map.destinationAt((voiceFrom + 0.05) * layout.second) * kHop);
+    const int to = static_cast<int>(layout.map.destinationAt(1.70 * layout.second) * kHop) +
+                   static_cast<int>(0.10 * kRate);
+    double moved = 0.0, last = phase(from), turned = 0.0;
+    const double first = last;
+    for (int at = from; at < to; at += static_cast<int>(0.002 * kRate))
+    {
+      double step = phase(at) - last;
+      step -= std::round(step);
+      turned += step;
+      last += step;
+      moved = std::max(moved, std::abs(last - first));
+    }
+    std::printf("fry handed back, voice from %.2f s: the fundamental moves %.2f of a period\n",
+                voiceFrom, moved);
+    CHECK(moved < 0.2);
+  }
+}
+
 void aBreathCutByAnAnchorKeepsItsLevel()
 {
   // A breath with the anchor at 1 s in the middle of it, stretched further
@@ -1385,6 +1442,7 @@ int main()
   kindsComeFromTheBreathLabelsAndTheFry();
   eachKindIsLaidOverItsOwnFramesOnly();
   fryMeetsTheVoiceWithoutADip();
+  fryHandsBackToTheVoiceInPhase();
   aBreathCutByAnAnchorKeepsItsLevel();
   aSplicedBreathGoesOnPastTheAnchorAsRecorded();
   aSibilantAfterAFadingVowelIsSplicedWithinItsLabel();

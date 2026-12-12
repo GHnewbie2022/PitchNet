@@ -180,7 +180,11 @@ public:
     // closure is not the burst; a span off the map is made again in two
     // halves where that is nearer the map than the run; a gap in a quiet is
     // made at the join's own level (2026-12-12).
-    static constexpr int STRETCH_RULES = 36;
+    // 37: the fry is laid from its end as well and meets the voice after it
+    // in phase (六等星 1:18.567 at 1.40x, a catch in a "bo", 2026-12-12).
+    // 38: an onset is handed back by the shortest period the recording has
+    // there (晚餐歌 1:15.682 at 1.40x, found by the whole-song scan, 2026-12-12).
+    static constexpr int STRETCH_RULES = 38;
     // The rules a file's edited notes were rendered with ("synth"; none: 1).
     // A file rendered by older rules is laid out again as it is opened, every
     // edited note rendered anew, as for STRETCH_RULES (the user, 2026-12-08:

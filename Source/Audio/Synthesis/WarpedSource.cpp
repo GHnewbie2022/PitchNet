@@ -1,5 +1,7 @@
 #include "../../Utils/LaneHash.h"
 #include "WarpedSource.h"
+#include <cstdio>
+#include <cstdlib>
 
 #include "BreathSplice.h"
 #include "NoiseStretch.h"
@@ -340,6 +342,10 @@ int breathLeadIn(const float *source, int sourceSamples,
   return std::max(earliest, std::min(plain, quietFrom));
 }
 
+// The fry laid from its end as well, to meet the voice after it in phase
+// (layKindsOver). A switch for the tests.
+constexpr bool kFryMeetsTheVoiceAfterIt = true;
+
 // Lays the fry and then the breath of `spans` over `rendered`, signalsmith's
 // rendering of timeline samples [first, last), one block of the run
 // [runFirst, runLast) whose stretched part in this block is [coreFrom,
@@ -419,10 +425,104 @@ void layKindsOver(const float *source, int sourceSamples,
     overlap.sampleRate = settings.sampleRate;
     overlapStretch(source, sourceSamples, inputAt, otherFirst, otherLast, other.data(),
                    overlap, rendered.data(), first, static_cast<int>(rendered.size()));
-    const int out = leastDifferenceWindow(
-        rendered.data(), first, other.data(), otherFirst,
-        std::max(otherFirst, std::min(span.end - half, otherLast - fade)), otherLast, fade,
-        false);
+    // How alike the fry and signalsmith's rendering are across the fade where
+    // the fry would hand back.
+    const auto handBack = [&]()
+    {
+      return leastDifferenceWindow(
+          rendered.data(), first, other.data(), otherFirst,
+          std::max(otherFirst, std::min(span.end - half, otherLast - fade)), otherLast, fade,
+          false);
+    };
+    const auto likeAt = [&](int at)
+    {
+      return likeness(rendered.data(), first, other.data(), otherFirst, at,
+                      std::min(fade, otherLast - at));
+    };
+    const double likeForwards = likeAt(handBack());
+    const std::vector<float> forwards = other;
+    // The fry starts in phase with signalsmith's rendering (its first window
+    // is placed against it) and keeps its own phase from there, so where it
+    // ends the two are apart by whatever part of a period it came to: a fade
+    // between them in the voice that follows moves the fundamental by that
+    // much within 20 ms (六等星 1:18.567, a "bo": one period 4.06 ms among
+    // 2.77 ms ones, heard as a catch and not seen in a spectrogram; the two
+    // were alike by 0.34 there, and by 0 to 0.76 at the song's 14 fry ends).
+    // So the fry is laid a second time from its end backwards, its last
+    // window placed against signalsmith's rendering past the end, and the
+    // two layings meet inside the fry where they differ least - between two
+    // of its pulses, where there is little of either.
+    if (kFryMeetsTheVoiceAfterIt)
+    {
+      const int window = std::max(4, static_cast<int>(overlap.windowSeconds * overlap.sampleRate) / 2 * 2);
+      const int alignEnd = std::min(last, otherLast + 2 * window);
+      const int count = otherLast - otherFirst;
+      const int joinLength = std::min(fade, count / 3);
+      if (alignEnd - otherLast >= window && joinLength >= 2)
+      {
+        const int margin = static_cast<int>(0.1 * settings.sampleRate);
+        const long long low = std::max<long long>(
+            0, std::llround(std::floor(inputAt(static_cast<double>(otherFirst - window)))) - margin);
+        const long long high = std::min<long long>(
+            sourceSamples, std::llround(std::ceil(inputAt(static_cast<double>(alignEnd)))) + margin);
+        if (high > low)
+        {
+          // Time turned round: the recording, the map and signalsmith's
+          // rendering, so that the same stretch runs from the end.
+          std::vector<float> turned(static_cast<size_t>(high - low));
+          for (long long k = 0; k < high - low; ++k)
+            turned[static_cast<size_t>(k)] = source[static_cast<size_t>(high - 1 - k)];
+          std::vector<float> against(static_cast<size_t>(alignEnd - otherFirst));
+          for (int j = 0; j < alignEnd - otherFirst; ++j)
+            against[static_cast<size_t>(j)] = rendered[static_cast<size_t>(alignEnd - 1 - j - first)];
+          const auto turnedInputAt = [&](double t) {
+            return static_cast<double>(high - 1) - inputAt(static_cast<double>(otherLast - 1) - t);
+          };
+          std::vector<float> back(static_cast<size_t>(count));
+          overlapStretch(turned.data(), static_cast<int>(turned.size()), turnedInputAt, 0, count,
+                         back.data(), overlap, against.data(), -(alignEnd - otherLast),
+                         static_cast<int>(against.size()));
+          std::reverse(back.begin(), back.end());
+          // Where the two layings differ least across a fade.
+          const int from = std::max(0, std::min(span.start - otherFirst, count - joinLength));
+          const int to = std::max(from, std::min(span.end - otherFirst, count) - joinLength);
+          int join = from;
+          double least = -1.0;
+          for (int start = from; start <= to; start += 16)
+          {
+            double energy = 0.0;
+            for (int i = start; i < start + joinLength; ++i)
+            {
+              const double d = static_cast<double>(back[static_cast<size_t>(i)]) - other[static_cast<size_t>(i)];
+              energy += d * d;
+            }
+            if (least < 0.0 || energy < least)
+            {
+              least = energy;
+              join = start;
+            }
+          }
+          for (int i = join; i < count; ++i)
+          {
+            const double w = raisedCosine((i - join + 0.5) / joinLength);
+            auto &sample = other[static_cast<size_t>(i)];
+            sample = static_cast<float>(sample + w * (back[static_cast<size_t>(i)] - sample));
+          }
+        }
+      }
+    }
+    // Laid from its end it is kept where that leaves the two more alike at
+    // the hand-back; where it does not (nothing to place its last window
+    // against, or a voice that changes there), the fry stays as it was.
+    if (likeAt(handBack()) < likeForwards)
+      other = forwards;
+    const int out = handBack();
+    if (std::getenv("PITCHNET_WARP_LOG") != nullptr)
+      std::fprintf(stderr, "WARP fry %.3f to %.3f laid %.3f to %.3f back at %.3f like %.2f (forwards alone %.2f)\n",
+                   span.start / settings.sampleRate, span.end / settings.sampleRate,
+                   otherFirst / settings.sampleRate, otherLast / settings.sampleRate,
+                   out / settings.sampleRate,
+                   likeAt(out), likeForwards);
     mix(otherFirst, otherLast, span.start - half, out, first, last);
   }
 
@@ -923,6 +1023,10 @@ std::vector<StretchedRun> renderWarpedSource(const float *source,
       cut.fadeFrom = leastDifferenceWindow(blocks[k].data(), keys[k].first, blocks[k + 1].data(),
                                            keys[k + 1].first, cut.from, cut.to, length, false);
       cut.fadeTo = cut.fadeFrom + length;
+      if (std::getenv("PITCHNET_WARP_LOG") != nullptr)
+        std::fprintf(stderr, "WARP cut %.3f to %.3f fade %.3f to %.3f\n",
+                     cut.from / settings.sampleRate, cut.to / settings.sampleRate,
+                     cut.fadeFrom / settings.sampleRate, cut.fadeTo / settings.sampleRate);
     }
     if (settings.cache != nullptr)
       for (size_t k = 0; k < keys.size(); ++k)

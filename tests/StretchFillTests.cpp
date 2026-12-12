@@ -1449,6 +1449,89 @@ void aVowelThatOpensIsNotDroppedBackOntoAnotherWave()
     CHECK(std::abs(by / (kRate / 200.0) - 1.0) < 0.05);
 }
 
+// Rule 38: a voice that starts with every other beat the stronger (twice its
+// period, as the recording has it for its first beats) and then is itself.
+// The period the hand-back is placed by is kept near the one the voice
+// started with, so it stays twice the voice's own: a mean over half of that
+// is over a whole period of the fundamental and leaves nothing of it to
+// place by (晚餐歌 1:15.682 at 1.40x: one beat 4.65 ms among beats of 3.2 ms).
+// Placed by the shortest period the recording has there, the copy and the
+// run are in step in the fundamental where it hands back.
+void aVoiceThatStartsOnEveryOtherBeatHandsBackInStep()
+{
+  for (const double hz : {200.0, 240.0, 300.0})
+  {
+    std::vector<float> source = room(at(1.4));
+    addVowel(source, at(0.10), at(0.50), 220.0, 0.15, 0);
+    const int onset = at(0.56);
+    for (int i = onset; i < at(1.2); ++i)
+    {
+      const double seconds = static_cast<double>(i - onset) / kRate;
+      double v = 0.0;
+      for (int k = 1; k <= 10; ++k)
+      {
+        const double off = (hz * k - 900.0) / 300.0;
+        v += std::sin(2 * kPi * hz * k * i / kRate + 0.4 * k) / k * (0.3 + 6.0 * std::exp(-off * off));
+      }
+      // Every other beat the stronger, less of it over the first 40 ms.
+      const double other = 0.6 * std::max(0.0, 1.0 - seconds / 0.040);
+      v *= 1.0 + other * std::sin(2 * kPi * 0.5 * hz * i / kRate);
+      const double rise = std::min(1.0, (i - onset) / (0.001 * kRate)), fall = std::min(1.0, (at(1.2) - i) / (0.005 * kRate));
+      source[static_cast<size_t>(i)] += static_cast<float>(0.1 * rise * fall * v);
+    }
+    auto run = stretched(source, false);
+    const auto engine = run;
+    fill::Report report;
+    const std::function<double(double)> inputAt = [](double t) {
+      return t < 0.1 * kRate ? t : 0.1 * kRate + (t - 0.1 * kRate) / kStretch;
+    };
+    const std::function<double(double)> timelineAt = [](double s) {
+      return s < 0.1 * kRate ? s : 0.1 * kRate + (s - 0.1 * kRate) * kStretch;
+    };
+    fill::refineRun(source.data(), static_cast<int>(source.size()), inputAt, timelineAt, {}, run.data(), 0,
+                    static_cast<int>(run.size()), at(0.1), at(0.1) + static_cast<int>((source.size() - at(0.2)) * kStretch),
+                    settings(), &report);
+    CHECK(report.onsets.size() == 1);
+    if (report.onsets.size() != 1)
+      continue;
+    const auto &o = report.onsets[0];
+    int behind = o.shift;
+    for (const int by : o.periodBy)
+      behind += by;
+    const int period = static_cast<int>(kRate / hz), box = period / 2;
+    const auto low = [&](const std::vector<float> &wave, int i) {
+      double sum = 0.0;
+      for (int k = i - box / 2; k < i - box / 2 + box; ++k)
+        sum += wave[static_cast<size_t>(k)];
+      return sum / box;
+    };
+    const auto apartAt = [&](int lag) {
+      double e = 0.0, s2 = 1.0e-12;
+      for (int k = 0; k < at(0.010); ++k)
+      {
+        const double u = low(engine, o.handBack + k), v = low(source, o.handBack + k - lag);
+        e += (u - v) * (u - v);
+        s2 += v * v;
+      }
+      return e / s2;
+    };
+    double best = 1.0e9;
+    int bestLag = behind;
+    for (int lag = behind - period / 2; lag <= behind + period / 2; ++lag)
+      if (apartAt(lag) < best)
+      {
+        best = apartAt(lag);
+        bestLag = lag;
+      }
+    std::printf("a %.0f Hz voice that starts on every other beat: handed back %.1f ms in, %d beats dropped; in the fundamental "
+                "%.3f of the level apart, %.2f of a period from the nearest (%.3f)\n",
+                hz, (o.handBack - o.copyAt) * 1000.0 / kRate, static_cast<int>(o.periodAt.size()), apartAt(behind),
+                static_cast<double>(behind - bestLag) / period, best);
+    CHECK(o.handBack > 0);
+    CHECK(std::abs(behind - bestLag) <= 0.1 * period);
+  }
+}
+
 // Rule 29: an "s" and the quiet after it labelled as one span. Its one join
 // went into the quiet - the "s" at rate 1, its end 0.29 of its length before
 // the map has it, and the time the stretch adds made again as noise after it
@@ -2632,6 +2715,7 @@ int main()
   aVowelThatOpensIsNotDroppedBackOntoAnotherWave();
   aCopyIsNotDroppedBackAtOnceOutOfAVoice();
   aVoiceHandedBackToAnotherWaveOfItselfLosesNoHarmonic();
+  aVoiceThatStartsOnEveryOtherBeatHandsBackInStep();
   aSoundAndTheQuietAfterItAreNotOneNoise();
   theRunsRingAfterASoundIsNotHeardAgain();
   aFillThatIsNotTheRecordingOnTheMapIsLeftToTheRun();

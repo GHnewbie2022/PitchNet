@@ -1153,6 +1153,7 @@ void refineRun(const float *source, int sourceSamples,
   };
   constexpr bool kBeatAtATime = true;
   constexpr bool kAlignTheFundamental = true;
+  constexpr bool kTheShortestPeriod = true;
   constexpr double kLateWeighs = 1.0;
   const auto beatAtATime = [&](long long voiceAt, int period, long long wanted, long long hFrom, long long hTo,
                                long long hLimit, long long notBefore, long long lead) {
@@ -1190,7 +1191,28 @@ void refineRun(const float *source, int sourceSamples,
       // 一下，但頻譜看不出來", the user, 2026-12-12). What is over the
       // fundamental the join turns each by itself, and less of its own
       // period.
-      const int box = kAlignTheFundamental ? std::max(2, per / 2) : 1;
+      // (Rule 38) The period here may be two or three of the voice's own: it
+      // is kept within 12% of the one the voice started with, and a voice
+      // can start with every other beat the stronger (晚餐歌 1:15.620 at
+      // 1.40x: 6.35 ms where the voice is 3.2 ms from 30 ms in). Half of
+      // that is a whole period of the fundamental, and a mean over it leaves
+      // nothing of the fundamental to place by: the hand-back went where
+      // the two were 0.45 of a period apart (one beat 4.65 ms among beats of
+      // 3.2 ms, found by the whole-song scan, catch.py). The mean is over
+      // half the shortest period the recording has here.
+      int fundamental = per;
+      if (kTheShortestPeriod)
+        for (const int part : {4, 3, 2})
+        {
+          double partFar = 2.0;
+          const int shorter = periodOf(qq, per / part, partFar);
+          if (shorter > 0 && partFar <= far + 0.05)
+          {
+            fundamental = shorter;
+            break;
+          }
+        }
+      const int box = kAlignTheFundamental ? std::max(2, fundamental / 2) : 1;
       std::vector<double> runLow(static_cast<size_t>(2 * F)), recLow(static_cast<size_t>(per + 2 * F + 1));
       {
         double sum = 0.0;
