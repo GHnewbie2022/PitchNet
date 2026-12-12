@@ -742,6 +742,7 @@ void refineRun(const float *source, int sourceSamples,
   constexpr bool kToTheRecordingsOwnQuiet = true;
   constexpr bool kOnlyTheQuietOnTheMap = true;
   constexpr bool kLongOver = true;
+  constexpr bool kAheadOfTheNextSound = true;
   const int joinSize = 1 << bitLength(static_cast<long long>(0.020 * R) - 1), joinHalf = joinSize / 2;
   // Over one frame's length: every sample of a fade is in frames from all
   // over it when it is shorter, their phases up to all of the turn apart.
@@ -1795,7 +1796,8 @@ void refineRun(const float *source, int sourceSamples,
       const double least = 1.0e-9 * w, heard = 3.16e-5 * w;
       const long long from = std::max(range.first, done);
       std::vector<double> runAll, runHigh, recAll, recHigh;
-      for (long long x = from - near; x + w <= range.second + near; x += ms)
+      const int lookAhead = kAheadOfTheNextSound ? 20 : 5; // ms
+      for (long long x = from - near; x + w <= range.second + lookAhead * ms; x += ms)
       {
         const bool in = inside(x - 1, x + w);
         double a = 0.0, b = 0.0;
@@ -1810,15 +1812,20 @@ void refineRun(const float *source, int sourceSamples,
         recHigh.push_back(in ? highs(mapped, x, x + w) : 0.0);
       }
       const int count = static_cast<int>(runAll.size());
-      for (int i = 5; i + 5 < count; ++i)
+      for (int i = 5; i + lookAhead < count; ++i)
       {
         const long long x = from - near + static_cast<long long>(i) * ms;
         double most = 0.0, mostHigh = 0.0, fewest = 1.0e9;
-        for (int k = i - 5; k <= i + 5; ++k)
+        // (Over: against the 20 ms after too. The run brings a sound in 10
+        // to 20 ms before the map has it - all 7 told in 晚餐歌 at rule 33
+        // were that, each seen by the user in RX and fine. That is not
+        // something after a sound that should not be there.)
+        for (int k = i - 5; k <= i + lookAhead; ++k)
         {
           most = std::max(most, recAll[k]);
           mostHigh = std::max(mostHigh, recHigh[k]);
-          fewest = std::min(fewest, recAll[k]);
+          if (k <= i + 5)
+            fewest = std::min(fewest, recAll[k]);
         }
         const double byAll = 10.0 * std::log10((runAll[i] + 1.0e-14) / (most + 1.0e-14));
         const double byHigh = 10.0 * std::log10((runHigh[i] + 1.0e-14) / (mostHigh + 1.0e-14));
