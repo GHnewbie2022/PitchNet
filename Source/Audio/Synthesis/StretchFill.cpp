@@ -439,6 +439,7 @@ void refineRun(const float *source, int sourceSamples,
   // burst.
   constexpr bool kCutWhereItEnds = true, kStartAtTheBurst = true;
   constexpr double kQuietAfter = 20.0;
+  constexpr bool kQuietEndsWhereItEnds = true;
   std::vector<Span> trimmed;
   for (auto span : labelled)
   {
@@ -597,8 +598,46 @@ void refineRun(const float *source, int sourceSamples,
         std::sort(levels.begin(), levels.end());
         if (endedBefore && level(sourceAt(from), sourceAt(from) + w30) <= loudest - kQuietAfter)
         {
+          // Rule 32. The quiet lasts while it is quiet: a breath 43 ms after
+          // an "s", too near its end to be cut off (each part 60 ms or
+          // longer), was left to the run with the quiet, its first 25 ms 8
+          // to 11 dB under the recording (晚餐歌 1:29.100 at 1.40x, "吸氣被
+          // 切一刀", the user, 2026-12-12). From the first 30 ms that are no
+          // longer 20 dB under the sound before, what is left is a span
+          // again if it is 60 ms or longer: cut at the quietest 10 ms of the
+          // 40 ms before the sound in it.
+          const long long sFrom = sourceAt(from), sTo = sourceAt(to);
+          int until = to;
+          if (kQuietEndsWhereItEnds)
+            for (long long c = sFrom + step; c + w30 <= sTo; c += step)
+              if (level(c, c + w30) > loudest - kQuietAfter)
+              {
+                long long quiet = c;
+                double low = 1.0e9;
+                for (long long k = std::max(sFrom + w10 / 2, c - w10); k <= c + w30; k += step)
+                  if (level(k - w10 / 2, k + w10 / 2) < low)
+                  {
+                    low = level(k - w10 / 2, k + w10 / 2);
+                    quiet = k;
+                  }
+                const int t = static_cast<int>(std::llround(timelineAt(static_cast<double>(quiet))));
+                if (sTo - quiet >= least && t > from && t < to)
+                  until = t;
+                break;
+              }
           leftOut = true;
-          quietAfter.push_back({from, to, span.sourceFrame});
+          quietAfter.push_back({from, until, span.sourceFrame});
+          say("quiet " + clock(from / R) + " to " + clock(until / R) + " after a sound, left to the run");
+          if (until < to)
+          {
+            noise.push_back({until, to, span.sourceFrame + static_cast<int>((sourceAt(until) - s0) / 256)});
+            follows.push_back(false);
+            leftOut = false;
+            levels.clear();
+            for (long long c = sourceAt(until); c + w10 <= sTo; c += 5 * step)
+              levels.push_back(level(c, c + w10));
+            std::sort(levels.begin(), levels.end());
+          }
         }
         else
         {
@@ -699,6 +738,10 @@ void refineRun(const float *source, int sourceSamples,
     double at(long long x) const { return samples[static_cast<size_t>(x - from)]; }
   };
   constexpr bool kJoinInEachFrequency = true;
+  constexpr bool kHandBackWhereTheRunHasEnded = true;
+  constexpr bool kToTheRecordingsOwnQuiet = true;
+  constexpr bool kOnlyTheQuietOnTheMap = true;
+  constexpr bool kLongOver = true;
   const int joinSize = 1 << bitLength(static_cast<long long>(0.020 * R) - 1), joinHalf = joinSize / 2;
   // Over one frame's length: every sample of a fade is in frames from all
   // over it when it is shorter, their phases up to all of the turn apart.
@@ -872,6 +915,7 @@ void refineRun(const float *source, int sourceSamples,
     long long gapFrom = 0, gapTo = 0; // the gap a breath leaves, made again with its margins
     long long handBack = -1;          // past an onset after the span (3)
     long long handBackLag = 0;
+    long long handedBack = 0; // where its fill ends (past the span's end: played on into the quiet, rule 32)
     int handBackBeats = -1;
   };
   std::vector<Typed> typed;
@@ -1530,8 +1574,79 @@ void refineRun(const float *source, int sourceSamples,
     t.handBack = item.handBack;
     t.handBackLag = item.handBackLag;
     t.handBackBeats = item.handBackBeats;
-    const long long t0 = span.start, t1 = item.te > t0 ? item.te : span.end; // where the fill ends
-    t.filled = t.stretched && item.filled && inside(t0 - F, t1 + F);
+    const long long t0 = span.start, made = item.te > t0 ? item.te : span.end; // where the fill made ends
+    t.filled = t.stretched && item.filled && inside(t0 - F, made + F);
+    // Rule 32. Where a sound ends the run is not quiet yet: it rings the
+    // sound on past where the map ends it, and the fill, ending on the map,
+    // handed back to that - the "s" ended, then 20 to 30 ms more of it 20 dB
+    // over the recording (晚餐歌 3:57.387 and 4:10.400 at 1.40x, "S 尾巴被切
+    // 一刀", the user, 2026-12-12; 1:20.754 found by the same measure and
+    // seen by the user in RX). So into the quiet after it the fill plays on,
+    // the recording as far behind as its end, while the run is not quiet
+    // yet - by what made the recording quiet there: 20 dB under the sound's
+    // loudest 10 ms - and 3 dB or more over the recording, until 3 ms are
+    // not: as an onset's copy is taken back while the run rings ahead of
+    // it. (By the 3 dB alone it played on over the run's own floor to the
+    // quiet's end, where the recording at rate 1 is already at the next
+    // sound: its first ms 22 dB over, 20 ms early, 3:57.449.) Never to
+    // where the recording it plays is past the quiet.
+    long long t1 = made; // where the fill ends
+    if (t.filled && item.tailKnown && kHandBackWhereTheRunHasEnded)
+      for (const auto &quiet : quietAfter)
+        if (quiet.start == span.end && made == span.end)
+        {
+          const int ms = std::max(1, static_cast<int>(0.001 * R));
+          const Wave ran = [&](long long x) { return asRendered(x); };
+          const Wave recorded = [&](long long x) { return src(x - item.tailLag); };
+          long long over = -1;
+          int clean = 0;
+          double loudest = 0.0;
+          for (long long q = t.s0; q + 2 * F <= t.s1; q += ms)
+          {
+            double e = 0.0;
+            for (long long k = q; k < q + 2 * F; ++k)
+              e += src(k) * src(k);
+            loudest = std::max(loudest, e / (2 * F));
+          }
+          const double heard = loudest * std::pow(10.0, -kQuietAfter / 10.0) * 3 * ms;
+          const long long quietTo = sourceAt(static_cast<double>(quiet.end));
+          for (long long x = made; x + 3 * ms + 2 * F <= quiet.end && x + 3 * ms + 2 * F - item.tailLag <= quietTo &&
+                                   inside(x, x + 3 * ms + 3 * F);
+               x += ms)
+          {
+            // What it plays on is the recording ahead of the map: only
+            // while that is the quiet the map has here too (not the next
+            // sound, which the recording at rate 1 comes to first).
+            double ahead = 1.0e-14, onTheMap = 1.0e-14;
+            for (long long k = x; k < x + 3 * ms + 2 * F; ++k)
+            {
+              const double m = src(sourceAt(static_cast<double>(k)));
+              ahead += recorded(k) * recorded(k);
+              onTheMap += m * m;
+            }
+            const Wave mapped = [&](long long k) { return src(sourceAt(static_cast<double>(k))); };
+            if (kOnlyTheQuietOnTheMap &&
+                (ahead > 4.0 * onTheMap ||
+                 highs(recorded, x, x + 3 * ms + 2 * F) > 4.0 * highs(mapped, x, x + 3 * ms + 2 * F) + 1.0e-14))
+              break;
+            double eRun = 1.0e-14, eRec = 1.0e-14;
+            for (long long k = x; k < x + 3 * ms; ++k)
+            {
+              eRun += ran(k) * ran(k);
+              eRec += recorded(k) * recorded(k);
+            }
+            if (kToTheRecordingsOwnQuiet || eRun > heard) if ((eRun >= 2.0 * eRec || highs(ran, x, x + 3 * ms) >= 2.0 * highs(recorded, x, x + 3 * ms) + 1.0e-14))
+            {
+              over = x + ms;
+              clean = 0;
+            }
+            else if (++clean >= 3)
+              break;
+          }
+          if (over >= 0)
+            t1 = over + F;
+        }
+    t.handedBack = t1;
     if (t.filled)
     {
       t.gapFrom = item.gapFrom;
@@ -1539,7 +1654,9 @@ void refineRun(const float *source, int sourceSamples,
       Joined joinedOut;
       {
         const auto fill = [&](long long x) {
-          return x >= t0 - F && x < t1 + F ? static_cast<double>(item.target[static_cast<size_t>(x - (t0 - F))]) : 0.0;
+          if (x >= t0 - F && x < made + F)
+            return static_cast<double>(item.target[static_cast<size_t>(x - (t0 - F))]);
+          return x >= made + F && x < t1 + F && item.tailKnown ? src(x - item.tailLag) : 0.0;
         };
         const auto run = [&](long long x) { return inside(x, x + 1) ? asRendered(x) : 0.0; };
         if (!flush && !onto)
@@ -1547,9 +1664,11 @@ void refineRun(const float *source, int sourceSamples,
         // (Rule 31) Ending in a voice: handed back in each frequency. Past
         // its end the fill is the recording as far behind still.
         Joined out;
-        if (item.tailKnown)
+        // (Not after it played on into the quiet: no voice to join there,
+        // and past its end the recording that far ahead is the next sound.)
+        if (item.tailKnown && t1 == made)
         {
-          const auto on = [&](long long x) { return x < t1 + F ? fill(x) : src(x - item.tailLag); };
+          const auto on = [&](long long x) { return x < made + F ? fill(x) : src(x - item.tailLag); };
           // (Not into the span after this one: its fill is written over it.)
           long long room = last;
           for (const auto &other : noise)
@@ -1577,7 +1696,7 @@ void refineRun(const float *source, int sourceSamples,
       }
       for (long long x = t0 - F; x < t1 + F; ++x)
       {
-        const double target = item.target[static_cast<size_t>(x - (t0 - F))];
+        const double target = x < made + F ? item.target[static_cast<size_t>(x - (t0 - F))] : src(x - item.tailLag);
         if (x < t0 + F)
         {
           // After another part of the same span both play the recording here:
@@ -1616,7 +1735,133 @@ void refineRun(const float *source, int sourceSamples,
           (t.gapTo > t.gapFrom ? " (made again " + clock(t.gapFrom / R) + " to " + clock(t.gapTo / R) + ")" : "") +
           (t.filled && t.handBack >= 0 ? " on through an onset to " + clock(t.handBack / R) +
                                                  (t.handBackBeats >= 0 ? ", " + std::to_string(t.handBackBeats) + " beats" : "")
-                                           : ""));
+                                           : "") +
+          (t.filled && t.handedBack > t.span.end && t.handBack < 0 ? " played on into the quiet to " + clock(t.handedBack / R) : ""));
+
+  // What is left to the run is checked against the recording when all is
+  // done (Report::Off): the quiet after each sound and the 30 ms after each
+  // fill, 5 ms at a time, the run against the recording where the map has
+  // it. A rule that leaves a place to the run takes the run to be the
+  // recording there; where it is not, 10 dB or more over it or 8 dB or more
+  // under what is heard (-45 dB), it is told - the three places of rule 32
+  // were heard by the user first, and are found by this.
+  struct AtExit
+  {
+    std::function<void()> run;
+    ~AtExit() { run(); }
+  } check{[&] {
+    if (report == nullptr && !logging())
+      return;
+    std::vector<std::pair<long long, long long>> ranges;
+    for (const auto &quiet : quietAfter)
+      ranges.push_back({quiet.start, quiet.end});
+    for (const auto &t : typed)
+      if (t.filled && t.handBack < 0)
+        ranges.push_back({t.handedBack + F, t.handedBack + F + static_cast<long long>(0.030 * R)});
+    std::sort(ranges.begin(), ranges.end());
+    long long done = 0;
+    for (const auto &range : ranges)
+    {
+      long long at = -1, length = 0, strong = 0; // strong: how much of it by 8 dB
+      double worst = 0.0;
+      const auto tell = [&] {
+        if (at < 0)
+          return;
+        const long long began = at;
+        at = -1;
+        // 8 dB off for 4 ms, or 3 dB over for 30 ms (the three the user saw
+        // were 39 to 52 ms; 3 dB over for under 30 ms is all over a song).
+        const int ms = std::max(1, static_cast<int>(0.001 * R));
+        if (strong < 4 * ms && length < 30 * ms)
+          return;
+        at = began;
+        if (report != nullptr)
+          report->offs.push_back({static_cast<int>(at), static_cast<int>(length), worst});
+        char text[160];
+        std::snprintf(text, sizeof text, "off %s %d ms left to the run: %.0f dB %s the recording", clock(at / R).c_str(),
+                      static_cast<int>(length * 1000.0 / R), std::abs(worst), worst > 0.0 ? "over" : "under");
+        say(text);
+        at = -1;
+      };
+      // 1 ms at a time, 3 ms of it, all of it and its highs (the first
+      // check, 5 ms of all of it over -45 dB, did not see what the user saw
+      // in RX after 3:57.387: 8 ms of the next sound 10 dB over a quiet at
+      // -80 dB). Over: 8 dB over the loudest the recording is within 5 ms
+      // of there on the map, for 4 ms or longer. Under: 8 dB under the
+      // quietest it is within 5 ms, where that is heard, for 4 ms or longer.
+      const int ms = std::max(1, static_cast<int>(0.001 * R)), w = 3 * ms, near = 5 * ms;
+      const Wave ran = [&](long long x) { return static_cast<double>(rendered[x - first]); };
+      const Wave mapped = [&](long long x) { return src(sourceAt(static_cast<double>(x))); };
+      const double least = 1.0e-9 * w, heard = 3.16e-5 * w;
+      const long long from = std::max(range.first, done);
+      std::vector<double> runAll, runHigh, recAll, recHigh;
+      for (long long x = from - near; x + w <= range.second + near; x += ms)
+      {
+        const bool in = inside(x - 1, x + w);
+        double a = 0.0, b = 0.0;
+        for (long long k = x; in && k < x + w; ++k)
+        {
+          a += ran(k) * ran(k);
+          b += mapped(k) * mapped(k);
+        }
+        runAll.push_back(a);
+        recAll.push_back(b);
+        runHigh.push_back(in ? highs(ran, x, x + w) : 0.0);
+        recHigh.push_back(in ? highs(mapped, x, x + w) : 0.0);
+      }
+      const int count = static_cast<int>(runAll.size());
+      for (int i = 5; i + 5 < count; ++i)
+      {
+        const long long x = from - near + static_cast<long long>(i) * ms;
+        double most = 0.0, mostHigh = 0.0, fewest = 1.0e9;
+        for (int k = i - 5; k <= i + 5; ++k)
+        {
+          most = std::max(most, recAll[k]);
+          mostHigh = std::max(mostHigh, recHigh[k]);
+          fewest = std::min(fewest, recAll[k]);
+        }
+        const double byAll = 10.0 * std::log10((runAll[i] + 1.0e-14) / (most + 1.0e-14));
+        const double byHigh = 10.0 * std::log10((runHigh[i] + 1.0e-14) / (mostHigh + 1.0e-14));
+        const double byUnder = 10.0 * std::log10((runAll[i] + 1.0e-14) / (fewest + 1.0e-14));
+        // Or 3 dB over it for the 15 ms around: less, but longer (the run
+        // 3 to 6 dB over the quiet for 20 ms after 4:10.400 and 1:20.754,
+        // "些微殘留", the user).
+        double longRun = 0.0, longRec = 0.0, longRunHigh = 0.0, longRecHigh = 0.0;
+        for (int k = std::max(0, i - 7); k <= std::min(count - 1, i + 7); ++k)
+        {
+          longRun += runAll[k];
+          longRec += recAll[k];
+          longRunHigh += runHigh[k];
+          longRecHigh += recHigh[k];
+        }
+        const bool longOver = kLongOver && ((longRun > 15 * least && longRun >= 2.0 * longRec) ||
+                                            (longRunHigh > 15 * 0.05 * least && longRunHigh >= 2.0 * longRecHigh));
+        const bool by8 = (runAll[i] > least && byAll >= 8.0) || (runHigh[i] > 0.05 * least && byHigh >= 8.0);
+        const bool over = by8 || longOver;
+        const bool under = !over && fewest > heard && byUnder <= -8.0;
+        const double by = over ? std::max({byAll, byHigh, 3.0}) : byUnder;
+        if ((over || under) && at >= 0 && (worst > 0.0) == over && at + length >= x)
+        {
+          length = x + ms - at;
+          strong += by8 || under ? ms : 0;
+          worst = over ? std::max(worst, by) : std::min(worst, by);
+        }
+        else
+        {
+          tell();
+          if (over || under)
+          {
+            at = x;
+            length = ms;
+            strong = by8 || under ? ms : 0;
+            worst = by;
+          }
+        }
+        done = x + ms;
+      }
+      tell();
+    }
+  }};
 
   // 4. Onsets.
   const Signal run{rendered, first, last}; // the run with its fills

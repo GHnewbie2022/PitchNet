@@ -158,7 +158,17 @@ public:
     // harmonics out of step cancelled half way, 晚餐歌 1:49.786 and 3:13.774
     // at 1.40x, the user in RX, 2026-12-12); and no copy drops back at once
     // where it leaves or lands in a voice (0:51.114, 1:56.762, 2:02.839).
-    static constexpr int STRETCH_RULES = 31;
+    // 32: after a sound the fill plays on into the quiet until the run is
+    // quiet too (the run rang an "s" on 25 ms past its end on the map: 晚餐歌
+    // 3:57.387 and 4:10.400 at 1.40x), and the quiet ends where the next
+    // sound starts (a breath 43 ms after an "s" was left to the run, 1:29.100;
+    // the user, 2026-12-12).
+    // 33: playing on into the quiet goes on to the recording's own quiet
+    // (not only until the run is 20 dB under the sound), stops before the
+    // recording it plays is the next sound, and is not joined in each
+    // frequency (which read 21 ms more of it): 8 ms of the next sound 10 dB
+    // over the quiet after 3:57.387, seen by the user in RX, 2026-12-12.
+    static constexpr int STRETCH_RULES = 33;
     // The rules a file's edited notes were rendered with ("synth"; none: 1).
     // A file rendered by older rules is laid out again as it is opened, every
     // edited note rendered anew, as for STRETCH_RULES (the user, 2026-12-08:

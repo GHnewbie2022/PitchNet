@@ -222,6 +222,14 @@ struct Report
     bool joined = false;      // faded in each frequency (rule 31), not sample by sample
   };
   std::vector<Seam> seams;
+  // Where what is left to the run is not the recording (the quiet after a
+  // sound, the 30 ms after a fill): how far over it (+) or under it (-).
+  struct Off
+  {
+    int at = 0, length = 0;
+    double db = 0.0;
+  };
+  std::vector<Off> offs;
   std::vector<Filled> spans;
   std::vector<Onset> onsets;
 };

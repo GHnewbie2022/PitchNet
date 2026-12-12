@@ -1456,6 +1456,106 @@ void aSoundAndTheQuietAfterItAreNotOneNoise()
   CHECK(after < level - 40.0);
 }
 
+// Rule 32: the run rings an "s" on past where the map ends it. The fill,
+// ending on the map, handed back to that: the "s" ended and 25 ms more of
+// it came after (晚餐歌 3:57.387 and 4:10.400 at 1.40x). The fill plays on
+// into the quiet until the run is quiet too. And what is left to the run
+// and is not the recording is told (Report::Off): a blip of the run 45 ms
+// into the quiet, which nothing covers.
+void theRunsRingAfterASoundIsNotHeardAgain()
+{
+  for (const bool blip : {false, true})
+  {
+    std::vector<float> source = room(at(1.0));
+    addVowel(source, at(0.05), at(0.25), 180.0, 0.12, 0);
+    const int from = at(0.30), ends = at(0.42), to = at(0.52);
+    const int length = ends - from;
+    addBand(source, from, ends, 4000.0, 9000.0, 0.05,
+            [length](int i) { return std::min({1.0, i / (0.005 * kRate), (length - i) / (0.005 * kRate)}); }, 21u);
+    addVowel(source, to, at(0.9), 180.0, 0.12, 0);
+    std::vector<float> run(static_cast<size_t>(source.size() * kStretch) + 10, 0.0f);
+    const int onTheMap = static_cast<int>(ends * kStretch);
+    // The run: its "s" goes on 25 ms past the map's end.
+    const int ring = at(0.055);
+    addBand(run, onTheMap - at(0.030), onTheMap + at(0.025), 4000.0, 9000.0, 0.05,
+            [ring](int i) { return std::min(1.0, (ring - i) / (0.003 * kRate)); }, 33u);
+    if (blip)
+      addBand(run, onTheMap + at(0.045), onTheMap + at(0.060), 4000.0, 9000.0, 0.05, [](int) { return 1.0; }, 35u);
+    const auto rung = run;
+    const fill::Span span{static_cast<int>(std::ceil(from * kStretch)), static_cast<int>(std::ceil(to * kStretch)), 7};
+    fill::Report report;
+    fill::refineRun(source.data(), static_cast<int>(source.size()), kInputAt, kTimelineAt, {span}, run.data(), 0,
+                    static_cast<int>(run.size()), 0, static_cast<int>(run.size()), settings(), &report);
+    CHECK(report.spans.size() == 1 && report.spans[0].filled);
+    const double level = highsDb(source.data(), from + at(0.020), ends - at(0.020));
+    const double was = highsDb(rung.data(), onTheMap + at(0.008), onTheMap + at(0.022));
+    const double now = highsDb(run.data(), onTheMap + at(0.008), onTheMap + at(0.022));
+    std::printf("the run's ring after an \"s\"%s: 8 to 22 ms past its end on the map %.1f dB as rendered, %.1f dB now (the "
+                "\"s\" %.1f dB); %d places told as off the recording\n",
+                blip ? ", and a blip in the quiet" : "", was, now, level, static_cast<int>(report.offs.size()));
+    CHECK(was > level - 6.0); // what is to be covered is there
+    CHECK(now < level - 30.0);
+    // And up to the next sound nothing of it early: what it plays on is the
+    // recording ahead of the map (rule 32, seen by the user in RX after
+    // 3:57.387: 8 ms of the next sound, 10 dB over the quiet).
+    const int next = static_cast<int>(to * kStretch);
+    double early = -200.0;
+    for (int c = onTheMap + at(0.030); c + at(0.003) <= next - at(0.010); c += at(0.001))
+      if (!blip || c + at(0.003) <= onTheMap + at(0.040))
+        early = std::max(early, highsDb(run.data(), c, c + at(0.003)));
+    std::printf("  the loudest 3 ms from 30 ms past its end to 10 ms before the next sound: %.1f dB\n", early);
+    CHECK(early < level - 30.0);
+    if (!blip)
+      CHECK(report.offs.empty());
+    else
+    {
+      CHECK(report.offs.size() == 1);
+      if (report.offs.size() == 1)
+      {
+        std::printf("  told: %.1f ms into the quiet, %.1f ms, %+.1f dB\n", (report.offs[0].at - onTheMap) * 1000.0 / kRate,
+                    report.offs[0].length * 1000.0 / kRate, report.offs[0].db);
+        CHECK(report.offs[0].db > 10.0 && report.offs[0].at <= onTheMap + at(0.047) &&
+              report.offs[0].at >= onTheMap + at(0.035) && report.offs[0].at + report.offs[0].length >= onTheMap + at(0.058) &&
+              report.offs[0].length <= at(0.035));
+      }
+    }
+  }
+}
+
+// Rule 32: an "s", 43 ms of quiet, a breath, labelled as one span. Too near
+// the end of the "s" to be cut off, the breath was left to the run with the
+// quiet (晚餐歌 1:29.100 at 1.40x). The quiet ends where the breath starts:
+// the breath is a span of its own.
+void aBreathSoonAfterASoundIsNotLeftToTheRun()
+{
+  std::vector<float> source = room(at(1.2));
+  addVowel(source, at(0.05), at(0.25), 180.0, 0.12, 0);
+  const int from = at(0.30), ends = at(0.42), breath = at(0.463), to = at(0.70);
+  const int length = ends - from;
+  addBand(source, from, ends, 4000.0, 9000.0, 0.05,
+          [length](int i) { return std::min({1.0, i / (0.005 * kRate), (length - i) / (0.005 * kRate)}); }, 21u);
+  addBand(source, breath, to, 1500.0, 9000.0, 0.03, [](int i) { return std::min(1.0, i / (0.010 * kRate)); }, 23u);
+  addVowel(source, to + at(0.02), at(1.1), 180.0, 0.12, 0);
+  std::vector<float> run(static_cast<size_t>(source.size() * kStretch) + 10, 0.0f);
+  const fill::Span span{static_cast<int>(std::ceil(from * kStretch)), static_cast<int>(std::ceil(to * kStretch)), 7};
+  fill::Report report;
+  fill::refineRun(source.data(), static_cast<int>(source.size()), kInputAt, kTimelineAt, {span}, run.data(), 0,
+                  static_cast<int>(run.size()), 0, static_cast<int>(run.size()), settings(), &report);
+  const int onTheMap = static_cast<int>(breath * kStretch);
+  const double recorded = highsDb(source.data(), breath + at(0.020), breath + at(0.060));
+  const double played = highsDb(run.data(), onTheMap + at(0.030), onTheMap + at(0.080));
+  std::printf("a breath 43 ms after an \"s\": %d spans, the second from %+.1f ms of the breath on the map; the breath %.1f dB "
+              "(recorded %.1f dB)\n",
+              static_cast<int>(report.spans.size()),
+              report.spans.size() == 2 ? (report.spans[1].start - onTheMap) * 1000.0 / kRate : 0.0, played, recorded);
+  CHECK(report.spans.size() == 2);
+  if (report.spans.size() != 2)
+    return;
+  CHECK(report.spans[0].filled && report.spans[1].filled);
+  CHECK(report.spans[1].start <= onTheMap + at(0.005) && report.spans[1].start >= onTheMap - at(0.045));
+  CHECK(std::abs(played - recorded) < 3.0);
+}
+
 // Rule 29: a plosive labelled with 25 ms of its closure. Its burst outside
 // the 20 ms it is looked for in, it was taken for other noise and the time
 // the stretch adds made again in the middle of the burst (晚餐歌 3:13.774 at
@@ -2368,6 +2468,8 @@ int main()
   aCopyIsNotDroppedBackAtOnceOutOfAVoice();
   aVoiceHandedBackToAnotherWaveOfItselfLosesNoHarmonic();
   aSoundAndTheQuietAfterItAreNotOneNoise();
+  theRunsRingAfterASoundIsNotHeardAgain();
+  aBreathSoonAfterASoundIsNotLeftToTheRun();
   aClosureBeforeTheBurstIsNoPartOfItsNoise();
   offIsTheRunAsRendered();
   theVowelBeforeAShortClosureIsNotHeardAgain();
