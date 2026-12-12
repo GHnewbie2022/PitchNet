@@ -2293,18 +2293,22 @@ int main(int argc, char **argv)
     const auto nan = std::numeric_limits<float>::quiet_NaN();
     auto white = [&](int frame) {
       const auto &a = project.getAudioData();
-      if (frame < 0 || frame >= (int)a.f0.size() || frame >= (int)a.voicedMask.size() ||
-          !a.voicedMask[(size_t)frame] || a.f0[(size_t)frame] <= 0.0f)
+      // The composed pitch is on the timeline; the voiced mask is the
+      // recording's, read through the warp map.
+      if (frame < 0 || frame >= (int)a.f0.size() || !warp::voicedAt(a, frame) ||
+          a.f0[(size_t)frame] <= 0.0f)
         return nan;
       return 69.0f + 12.0f * std::log2(a.f0[(size_t)frame] / 440.0f);
     };
     auto clock = [](double s) {
       return juce::String::formatted("%d:%06.3f", (int)(s / 60), std::fmod(s, 60.0));
     };
-    // Level of the recording at a frame (dB RMS).
+    // Level of the recording at a frame (dB RMS): the recording that plays
+    // there, read through the warp map (a stretched project's frames are the
+    // timeline's, not the recording's).
     auto levelDb = [&](int frame) {
       const auto &source = audio.originalWaveform;
-      const int first = frame * HOP_SIZE;
+      const int first = warp::sourceFrameAt(audio, frame) * HOP_SIZE;
       const int last = std::min(source.getNumSamples(), first + HOP_SIZE);
       if (source.getNumChannels() == 0 || first < 0 || last <= first)
         return -200.0f;
@@ -3305,10 +3309,10 @@ int main(int argc, char **argv)
       // is not worth it: the render rebuilds the consonant's edge with the
       // note's pitch (a buzzing "f"), heard more than a few cents.
       const bool consonantEdge =
-          breathsibilance::isNoise(breathsibilance::labelAt(audio.breathSibilance, s)) ||
-          breathsibilance::isNoise(breathsibilance::labelAt(audio.breathSibilance, s + 1)) ||
-          breathsibilance::isNoise(breathsibilance::labelAt(audio.breathSibilance, e - 1)) ||
-          breathsibilance::isNoise(breathsibilance::labelAt(audio.breathSibilance, e - 2));
+          breathsibilance::isNoise(warp::labelAt(audio, s)) ||
+          breathsibilance::isNoise(warp::labelAt(audio, s + 1)) ||
+          breathsibilance::isNoise(warp::labelAt(audio, e - 1)) ||
+          breathsibilance::isNoise(warp::labelAt(audio, e - 2));
       if (extreme < 0 && consonantEdge && std::abs(sung - target) <= consonantTolerance && !flatten)
       {
         ++counts["consonant-small"];
