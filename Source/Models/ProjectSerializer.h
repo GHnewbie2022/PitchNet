@@ -168,7 +168,19 @@ public:
     // recording it plays is the next sound, and is not joined in each
     // frequency (which read 21 ms more of it): 8 ms of the next sound 10 dB
     // over the quiet after 3:57.387, seen by the user in RX, 2026-12-12.
-    static constexpr int STRETCH_RULES = 33;
+    // 34: a copy that plays on into a voice a beat at a time is handed back
+    // where the voice's fundamental is in step with the run (it was where
+    // all of the two were nearest, and the run's fundamental is 0.4 of a
+    // period behind the rest of it: one beat 6.1 ms long among beats of
+    // 3.75 ms, 煙幕 1:00.446 at 1.40x, the user, 2026-12-12).
+    // 35: a fill whose spectrogram is not the recording's where the map has
+    // it (8 dB off in a band for 12 ms), where the run's is, is left to the
+    // run (晚餐歌 2:52.107 and 2:52.736 at 1.40x, the user in RX, 2026-12-12).
+    // 36: a short sound is cut off from the quiet after it; a tick before the
+    // closure is not the burst; a span off the map is made again in two
+    // halves where that is nearer the map than the run; a gap in a quiet is
+    // made at the join's own level (2026-12-12).
+    static constexpr int STRETCH_RULES = 36;
     // The rules a file's edited notes were rendered with ("synth"; none: 1).
     // A file rendered by older rules is laid out again as it is opened, every
     // edited note rendered anew, as for STRETCH_RULES (the user, 2026-12-08:

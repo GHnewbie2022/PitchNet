@@ -168,6 +168,9 @@ struct Settings
   double sampleRate = 44100.0;
   std::uint32_t seed = 0;
   double mostRatio = 1.5;
+  // Rule 35: a fill that is not what the recording is on the map, where the
+  // run is, is left to the run. (Off in tests whose run is not an engine's.)
+  bool checkAgainstTheMap = true;
 };
 
 /** What refineRun did, for tests and the offline tool. */
@@ -230,6 +233,16 @@ struct Report
     double db = 0.0;
   };
   std::vector<Off> offs;
+  // Spans whose fill was not what the recording is on the map where the
+  // run was (rule 35), left to the run: where the fill was off, for how
+  // long, in which band (0 to 4: from 150 Hz, 1, 2, 4, 8 kHz) and by how
+  // much (+ over, - under).
+  struct Unfilled
+  {
+    int at = 0, length = 0, band = 0;
+    double db = 0.0;
+  };
+  std::vector<Unfilled> unfilled;
   std::vector<Filled> spans;
   std::vector<Onset> onsets;
 };
@@ -258,6 +271,7 @@ struct Memo
     std::vector<long long> beatAt, beatBy; // those drops: where, and how far each
     long long tailLag = 0;                 // how far behind the recording the fill's end is
     bool tailKnown = false;                // (a breath's fill: its end is the recording at rate 1)
+    bool ownLevel = false; // (rule 36) its gap made at the join's own level
     std::vector<float> target; // what takes the run's place, [t0 - 5 ms, te + 5 ms)
   };
   std::vector<Item> last, now;

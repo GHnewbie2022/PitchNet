@@ -157,6 +157,9 @@ fill::Settings settings()
   fill::Settings s;
   s.sampleRate = kRate;
   s.seed = 20261209u;
+  // (The runs here are made by hand, most of them silence: rule 35 has its
+  // own test.)
+  s.checkAgainstTheMap = false;
   return s;
 }
 
@@ -1263,7 +1266,11 @@ void aVoiceHandedBackToAnotherWaveOfItselfLosesNoHarmonic()
               "the way between them; the seam %.2f alike, dip %+.1f dB, %s\n",
               before, after, least, handBack->alike, handBack->dipDb, handBack->joined ? "in each frequency" : "sample by sample");
   CHECK(handBack->joined && handBack->at == o.handBack && handBack->length == length);
-  CHECK(least > -2.0);
+  // (5 dB: handed back where the fundamental is in step (rule 34), the
+  // copy's last beat before it is played twice while the vowel opens -
+  // 3 dB under the straight way there, before the join; a harmonic lost in
+  // the join was 7 to 10 dB.)
+  CHECK(least > -5.0);
   CHECK(handBack->dipDb > -2.0);
   // Before the first frame that is turned the copy is the recording still.
   int behind = o.shift;
@@ -1373,19 +1380,33 @@ void aVowelThatOpensIsNotDroppedBackOntoAnotherWave()
   int behind = o.shift;
   for (const int by : o.periodBy)
     behind += by;
+  // In the voice's fundamental (rule 34): each as its mean over half a
+  // period of the 200 Hz, which leaves nothing of the even harmonics.
+  const int box = kRate / 200 / 2;
+  const auto low = [&](const std::vector<float> &wave, int i) {
+    double sum = 0.0;
+    for (int k = i - box / 2; k < i - box / 2 + box; ++k)
+      sum += wave[static_cast<size_t>(k)];
+    return sum / box;
+  };
   const auto apartAt = [&](int lag) {
     double e = 0.0, s2 = 1.0e-12;
     for (int k = 0; k < at(0.010); ++k)
     {
-      const double u = engine[static_cast<size_t>(o.handBack + k)], v = source[static_cast<size_t>(o.handBack + k - lag)];
+      const double u = low(engine, o.handBack + k), v = low(source, o.handBack + k - lag);
       e += (u - v) * (u - v);
       s2 += v * v;
     }
     return e / s2;
   };
   const double inStep = apartAt(behind), onMap = apartAt(o.handBack - static_cast<int>(std::floor(inputAt(o.handBack))));
-  std::printf("  the hand-back: the copy %.3f of the level from the engine's run, the recording on the map %.3f\n", inStep,
-              onMap);
+  double best = 1.0e9;
+  for (int lag = behind - kRate / 400; lag <= behind + kRate / 400; ++lag)
+    best = std::min(best, apartAt(lag));
+  std::printf("  the hand-back, in the fundamental: the copy %.3f of the level from the engine's run (the nearest within half a "
+              "period %.3f), the recording on the map %.3f\n",
+              inStep, best, onMap);
+  CHECK(inStep <= best + 0.02);
   CHECK(inStep < 0.5);
   CHECK(inStep < 0.5 * onMap);
   std::printf("a vowel that opens: the copy's %+.1f ms from the map; back %.1f ms at once (%.2f alike) or %d drops\n",
@@ -1405,7 +1426,18 @@ void aVowelThatOpensIsNotDroppedBackOntoAnotherWave()
     if (std::string(seam.kind) == "hand-back")
     {
       ++handBacks;
-      CHECK(seam.at == o.handBack && std::abs(seam.alike - (1.0 - inStep / 2.0)) < 0.15);
+      // (All of the two, as the seam has it: not only the fundamental.)
+      double e = 0.0, s2 = 1.0e-12;
+      for (int k = 0; k < at(0.010); ++k)
+      {
+        const double u = engine[static_cast<size_t>(o.handBack + k)], v = source[static_cast<size_t>(o.handBack + k - behind)];
+        e += (u - v) * (u - v);
+        s2 += v * v;
+      }
+      std::printf("  the hand-back's seam: %.2f alike (all of the two %.3f of the level apart)\n", seam.alike, e / s2);
+      // What is over the fundamental is not in step there: joined in each
+      // frequency (rule 31).
+      CHECK(seam.at == o.handBack && seam.joined);
     }
   }
   CHECK(beats == static_cast<int>(o.periodAt.size()) && handBacks == 1);
@@ -1554,6 +1586,132 @@ void aBreathSoonAfterASoundIsNotLeftToTheRun()
   CHECK(report.spans[0].filled && report.spans[1].filled);
   CHECK(report.spans[1].start <= onTheMap + at(0.005) && report.spans[1].start >= onTheMap - at(0.045));
   CHECK(std::abs(played - recorded) < 3.0);
+}
+
+// Rule 35: an "s" with 45 ms of closure in the middle of it, labelled as one
+// span (too short either side to be cut in two). Its one join lies in the
+// closure, made again as noise of the colour and level of the 20 ms either
+// side - the "s", not the closure (晚餐歌 2:52.107 at 1.40x: 32 dB over the
+// recording from 1 to 2 kHz for 44 ms, the user in RX). The run there is
+// what was recorded: the span is left to it. The same "s" with no closure in
+// it, whose fill is the "s", is kept.
+void aFillThatIsNotTheRecordingOnTheMapIsLeftToTheRun()
+{
+  for (const bool closure : {true, false})
+  {
+    std::vector<float> source = room(at(1.2));
+    addVowel(source, at(0.05), at(0.25), 180.0, 0.12, 0);
+    const int from = at(0.30), to = at(0.42), c0 = at(0.3375), c1 = at(0.3825);
+    const auto shape = [=](int length, bool held) {
+      return [=](int i) {
+        const double edge = std::min({1.0, i / (0.004 * kRate), (length - i) / (0.004 * kRate)});
+        const double middle = i * (to - from) / length + from; // where in the recording
+        return held && middle >= c0 && middle < c1 ? 0.0 : edge;
+      };
+    };
+    addBand(source, from, to, 3000.0, 9000.0, 0.05, shape(to - from, closure), 21u);
+    addVowel(source, to + at(0.08), at(1.1), 180.0, 0.12, 0);
+    // The run: the same sound where the map has it (another noise of the same colour).
+    std::vector<float> run(static_cast<size_t>(source.size() * kStretch) + 10, 0.0f);
+    const int r0 = static_cast<int>(from * kStretch), r1 = static_cast<int>(to * kStretch);
+    addBand(run, r0, r1, 3000.0, 9000.0, 0.05, shape(r1 - r0, closure), 31u);
+    const auto engine = run;
+    const fill::Span span{static_cast<int>(std::ceil(from * kStretch)), static_cast<int>(std::ceil(to * kStretch)), 7};
+    auto checked = settings();
+    checked.checkAgainstTheMap = true;
+    fill::Report report;
+    fill::refineRun(source.data(), static_cast<int>(source.size()), kInputAt, kTimelineAt, {span}, run.data(), 0,
+                    static_cast<int>(run.size()), 0, static_cast<int>(run.size()), checked, &report);
+    int filled = 0;
+    for (const auto &one : report.spans)
+      filled += one.filled ? 1 : 0;
+    double changed = 0.0;
+    for (size_t i = 0; i < run.size(); ++i)
+      changed = std::max(changed, static_cast<double>(std::abs(run[i] - engine[i])));
+    std::printf("%s: %d spans, %d filled, %d left to the run", closure ? "an \"s\" with a closure in it" : "an \"s\"",
+                static_cast<int>(report.spans.size()), filled, static_cast<int>(report.unfilled.size()));
+    if (!report.unfilled.empty())
+      std::printf(" (%+.0f dB in band %d for %.0f ms, %.0f ms into the span)", report.unfilled[0].db, report.unfilled[0].band,
+                  report.unfilled[0].length * 1000.0 / kRate, (report.unfilled[0].at - span.start) * 1000.0 / kRate);
+    std::printf("; the run changed by at most %.2g\n", changed);
+    if (closure)
+    {
+      CHECK(report.spans.size() == 1 && report.unfilled.size() == 1 && filled == 0);
+      CHECK(changed == 0.0);
+      if (report.unfilled.size() == 1)
+        CHECK(report.unfilled[0].db > 8.0 && report.unfilled[0].at >= static_cast<int>(c0 * kStretch) - at(0.012) &&
+              report.unfilled[0].at < static_cast<int>(c1 * kStretch));
+    }
+    else
+    {
+      CHECK(report.unfilled.empty() && filled == 1);
+      CHECK(changed > 0.001);
+    }
+  }
+}
+
+// Rule 36: an "s" of 50 ms and the 45 ms of closure after it, labelled as one
+// span - too short to be cut with 60 ms either side. Its join was in the
+// "s" and all after it at rate 1: the "s" ended 0.4 of the closure after the
+// map ends it (晚餐歌 2:52.736 at 1.40x, 30 ms). Cut off where it ends, the
+// "s" ends on the map and the closure is left to the run.
+void aShortSoundIsCutOffFromTheQuietAfterIt()
+{
+  std::vector<float> source = room(at(1.2));
+  addVowel(source, at(0.05), at(0.25), 180.0, 0.12, 0);
+  const int from = at(0.30), ends = at(0.35), to = at(0.395);
+  const int length = ends - from;
+  addBand(source, from, ends, 3000.0, 9000.0, 0.05,
+          [length](int i) { return std::min({1.0, i / (0.004 * kRate), (length - i) / (0.004 * kRate)}); }, 41u);
+  addVowel(source, to, at(1.1), 180.0, 0.12, 0);
+  std::vector<float> run(static_cast<size_t>(source.size() * kStretch) + 10, 0.0f);
+  const fill::Span span{static_cast<int>(std::ceil(from * kStretch)), static_cast<int>(std::ceil(to * kStretch)), 7};
+  fill::Report report;
+  fill::refineRun(source.data(), static_cast<int>(source.size()), kInputAt, kTimelineAt, {span}, run.data(), 0,
+                  static_cast<int>(run.size()), 0, static_cast<int>(run.size()), settings(), &report);
+  const int endsAt = static_cast<int>(ends * kStretch);
+  const double inIt = highsDb(run.data(), endsAt - at(0.020), endsAt - at(0.008));
+  const double after = highsDb(run.data(), endsAt + at(0.008), endsAt + at(0.020));
+  std::printf("an \"s\" of 50 ms with 45 ms of closure: %d span(s), the first to %+.1f ms of the \"s\"'s end on the map; "
+              "the \"s\" %.1f dB before its end on the map, %.1f dB after\n",
+              static_cast<int>(report.spans.size()), report.spans.empty() ? 0.0 : (report.spans[0].end - endsAt) * 1000.0 / kRate,
+              inIt, after);
+  CHECK(report.spans.size() == 1 && report.spans[0].filled);
+  if (report.spans.size() == 1)
+    CHECK(std::abs(report.spans[0].end - endsAt) <= at(0.012));
+  CHECK(inIt > -45.0);
+  CHECK(after < inIt - 15.0);
+}
+
+// Rule 36: a tick where the span starts (the mouth closing), 55 ms of
+// closure, then the burst and its noise. The tick was taken for the burst
+// and the span played at rate 1 from it: the burst 0.4 of 59 ms early (晚餐歌
+// 0:20.441 at 1.40x). The span starts 5 ms before the burst.
+void aTickBeforeTheClosureIsNotTheBurst()
+{
+  std::vector<float> source = room(at(1.2));
+  addVowel(source, at(0.05), at(0.25), 180.0, 0.12, 0);
+  const int from = at(0.30), tick = at(0.302), burst = at(0.361), to = at(0.42);
+  addBand(source, tick, tick + at(0.004), 3000.0, 9000.0, 0.05, [](int) { return 1.0; }, 51u);
+  addBand(source, burst, to, 3000.0, 9000.0, 0.15, [](int i) { return i < 0.004 * kRate ? 1.0 : 0.5; }, 53u);
+  addVowel(source, to, at(1.1), 180.0, 0.12, 0);
+  std::vector<float> run(static_cast<size_t>(source.size() * kStretch) + 10, 0.0f);
+  const fill::Span span{static_cast<int>(std::ceil(from * kStretch)), static_cast<int>(std::ceil(to * kStretch)), 7};
+  fill::Report report;
+  fill::refineRun(source.data(), static_cast<int>(source.size()), kInputAt, kTimelineAt, {span}, run.data(), 0,
+                  static_cast<int>(run.size()), 0, static_cast<int>(run.size()), settings(), &report);
+  const int burstAt = static_cast<int>(burst * kStretch);
+  const double before = highsDb(run.data(), burstAt - at(0.020), burstAt - at(0.008));
+  const double at5 = highsDb(run.data(), burstAt + at(0.001), burstAt + at(0.004));
+  std::printf("a tick, 55 ms of closure, a burst: %d span(s), the first from %+.1f ms of the burst on the map; "
+              "%.1f dB from 20 to 8 ms before the burst on the map, %.1f dB in its first ms\n",
+              static_cast<int>(report.spans.size()), report.spans.empty() ? 0.0 : (report.spans[0].start - burstAt) * 1000.0 / kRate,
+              before, at5);
+  CHECK(report.spans.size() == 1 && report.spans[0].filled && report.spans[0].type == fill::NoiseType::Plosive);
+  if (report.spans.size() == 1)
+    CHECK(std::abs(report.spans[0].start - (burstAt - at(0.005) * kStretch)) <= at(0.004));
+  CHECK(before < -60.0);
+  CHECK(at5 > -40.0);
 }
 
 // Rule 29: a plosive labelled with 25 ms of its closure. Its burst outside
@@ -2413,7 +2571,14 @@ void aVowelRightAfterAnSIsNotRungAhead()
     double e = 0.0, s2 = 1.0e-12;
     for (int k = 0; k < at(0.010); ++k)
     {
-      const double u = plain[static_cast<size_t>(span.handBack + k)], v = source[static_cast<size_t>(span.handBack + k - lag)];
+      // (In the fundamental, rule 34: each its mean over half a period of the 180 Hz.)
+      const int box = kRate / 180 / 2;
+      double u = 0.0, v = 0.0;
+      for (int j = -box / 2; j < -box / 2 + box; ++j)
+      {
+        u += plain[static_cast<size_t>(span.handBack + k + j)];
+        v += source[static_cast<size_t>(span.handBack + k + j - lag)];
+      }
       e += (u - v) * (u - v);
       s2 += v * v;
     }
@@ -2469,6 +2634,9 @@ int main()
   aVoiceHandedBackToAnotherWaveOfItselfLosesNoHarmonic();
   aSoundAndTheQuietAfterItAreNotOneNoise();
   theRunsRingAfterASoundIsNotHeardAgain();
+  aFillThatIsNotTheRecordingOnTheMapIsLeftToTheRun();
+  aShortSoundIsCutOffFromTheQuietAfterIt();
+  aTickBeforeTheClosureIsNotTheBurst();
   aBreathSoonAfterASoundIsNotLeftToTheRun();
   aClosureBeforeTheBurstIsNoPartOfItsNoise();
   offIsTheRunAsRendered();

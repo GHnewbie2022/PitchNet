@@ -1,6 +1,7 @@
 #include "StretchFill.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <cstdlib>
@@ -438,8 +439,16 @@ void refineRun(const float *source, int sourceSamples,
   // 的頭變成兩顆"; 4 of 167 spans there). The span starts 5 ms before the
   // burst.
   constexpr bool kCutWhereItEnds = true, kStartAtTheBurst = true;
+  constexpr bool kATickIsNoBurst = true;
   constexpr double kQuietAfter = 20.0;
   constexpr bool kQuietEndsWhereItEnds = true;
+  // Rule 36. A sound of 40 ms or more is cut off where it ends, with 30 ms
+  // or more after it: with 60 ms asked either side, an "s" or "sh" of 40 to
+  // 60 ms with the closure after it stayed one span - its join in the "s",
+  // all after it at rate 1, the closure not stretched and the "s" ending 0.4
+  // of the closure after the map ends it (晚餐歌 1:08.364, 1:46.415, 2:52.736
+  // at 1.40x, 24 to 30 ms, the user in RX, 2026-12-12).
+  constexpr bool kCutOffAShortSound = true;
   std::vector<Span> trimmed;
   for (auto span : labelled)
   {
@@ -457,10 +466,42 @@ void refineRun(const float *source, int sourceSamples,
       return rise;
     };
     long long burst = -1, inWindow = -1;
-    if (kStartAtTheBurst && span.end - span.start > s1 - s0 && s0 - static_cast<int>(0.040 * R) > 0 &&
-        s1 + w < sourceSamples &&
-        rises(s0 - static_cast<int>(0.010 * R), s0 + static_cast<int>(0.020 * R), inWindow) < 19.95 &&
-        rises(s0 + static_cast<int>(0.020 * R), std::min(s1 - static_cast<int>(0.020 * R), s0 + static_cast<long long>(0.060 * R)), burst) >= 19.95 &&
+    const bool mayTrim = kStartAtTheBurst && span.end - span.start > s1 - s0 && s0 - static_cast<int>(0.040 * R) > 0 &&
+                         s1 + w < sourceSamples;
+    const auto median = [&](long long from, long long to) {
+      std::vector<double> levels;
+      for (long long q = from; q < to; q += step)
+        levels.push_back(level(q));
+      std::sort(levels.begin(), levels.end());
+      return levels.empty() ? -1.0e9 : levels[levels.size() / 2];
+    };
+    // Rule 36. A tick where the span starts is not the burst: the mouth
+    // closing, 4 to 12 ms of it, then the closure, then the burst 52 to 68
+    // ms in. Taken for the burst, the span played at rate 1 from it and the
+    // burst came 0.4 of that early (晚餐歌 0:20.441 at 1.40x, 24 ms, 41 dB
+    // over the recording from 2 kHz; 六等星 2:47.166). A tick: from 20 to 40
+    // ms after it the highs are 12 dB or more under its loudest ms; the
+    // burst after it rises as a burst does, and the 5 to 20 ms after that
+    // are 20 dB or more over what follows the tick.
+    bool tick = false;
+    const bool atStart = mayTrim && rises(s0 - static_cast<int>(0.010 * R), s0 + static_cast<int>(0.020 * R), inWindow) >= 19.95;
+    if (kATickIsNoBurst && atStart && inWindow >= 0 && inWindow + static_cast<int>(0.060 * R) < s1)
+    {
+      double peak = -1.0e9;
+      for (long long q = inWindow; q < inWindow + static_cast<int>(0.005 * R); q += step)
+        peak = std::max(peak, level(q));
+      const double after = median(inWindow + static_cast<int>(0.020 * R), inWindow + static_cast<int>(0.040 * R));
+      long long later = -1;
+      if (after <= peak - 12.0 &&
+          rises(inWindow + static_cast<int>(0.020 * R), s1 - static_cast<int>(0.020 * R), later) >= 19.95 && later >= 0 &&
+          median(later + static_cast<int>(0.005 * R), later + static_cast<int>(0.020 * R)) >= after + 20.0)
+        tick = true;
+    }
+    if (mayTrim && (tick || !atStart) &&
+        rises(tick ? inWindow + static_cast<int>(0.020 * R) : s0 + static_cast<int>(0.020 * R),
+              tick ? s1 - static_cast<int>(0.020 * R)
+                   : std::min(s1 - static_cast<int>(0.020 * R), s0 + static_cast<long long>(0.060 * R)),
+              burst) >= 19.95 &&
         burst >= 0)
     {
       std::vector<double> before;
@@ -516,14 +557,29 @@ void refineRun(const float *source, int sourceSamples,
               falls = true;
             }
           }
+          // (Rule 36: where none is found with 60 ms either side, a sound's end.)
+          const long long soundLeast = static_cast<long long>(0.040 * R);
+          const bool shortSound = kCutOffAShortSound && rise < 0;
+          if (shortSound)
+            for (long long c = s0 + soundLeast; c + w30 <= s1; c += step)
+            {
+              const double d = level(c - w30, c) - level(c, c + w30);
+              if (d >= most)
+              {
+                most = d;
+                rise = c;
+                falls = true;
+              }
+            }
           if (rise < 0)
             return;
           long long quiet = rise;
           double low = 1.0e9;
           // (Where the first ends: the quietest 10 ms of the 40 ms after.)
-          const long long lookFrom = falls ? std::max(s0 + least, rise) : std::max(s0 + least, rise - w30 - w10);
+          const long long lookFrom = falls ? std::max(s0 + (shortSound ? soundLeast : least), rise)
+                                           : std::max(s0 + least, rise - w30 - w10);
           const long long lookTo = falls ? rise + w30 + w10 : rise;
-          for (long long c = lookFrom; c <= lookTo && c + least <= s1; c += step)
+          for (long long c = lookFrom; c <= lookTo && c + (shortSound ? w30 : least) <= s1; c += step)
           {
             const double l = level(c - w10 / 2, c + w10 / 2);
             if (l < low)
@@ -542,6 +598,28 @@ void refineRun(const float *source, int sourceSamples,
                 quiet = c;
                 break;
               }
+          // (Rule 36: a short sound is cut off only from the quiet after it,
+          // 20 dB or more under its loudest 10 ms - what is left to the run.
+          // Cut off from more noise, a breath that was made again on the
+          // map came out off it: 煙幕 4:58.509, 晚餐歌 3:09.555.)
+          if (shortSound)
+          {
+            double loudest = -1.0e9;
+            for (long long c = s0; c + w10 <= quiet; c += step)
+              loudest = std::max(loudest, level(c, c + w10));
+            if (level(quiet, quiet + w30) > loudest - kQuietAfter)
+              return;
+            // (... and the quiet lasts to within 60 ms of the span's end:
+            // nothing after it is a span again. 煙幕 5:17.676: 8 ms of
+            // quiet, then 249 ms of breath made again off the map.)
+            for (long long c = quiet + step; c + w30 <= s1; c += step)
+              if (level(c, c + w30) > loudest - kQuietAfter)
+              {
+                if (s1 - c >= least)
+                  return;
+                break;
+              }
+          }
           cut(s0, quiet, at);
           at.push_back(quiet);
           if (falls)
@@ -742,6 +820,11 @@ void refineRun(const float *source, int sourceSamples,
   constexpr bool kToTheRecordingsOwnQuiet = true;
   constexpr bool kOnlyTheQuietOnTheMap = true;
   constexpr bool kLongOver = true;
+  constexpr bool kCheckAgainstTheMap = true;
+  constexpr bool kTheJoinsOwnLevel = true;
+  constexpr bool kHalveWhatIsOff = true;
+  constexpr double kHalvesNearerBy = 0.8; // of how far off the map the run is: kept under this
+  constexpr double kHeardBand = -72.0; // dB in a band: under it nothing is told
   constexpr bool kAheadOfTheNextSound = true;
   const int joinSize = 1 << bitLength(static_cast<long long>(0.020 * R) - 1), joinHalf = joinSize / 2;
   // Over one frame's length: every sample of a fade is in frames from all
@@ -1069,6 +1152,7 @@ void refineRun(const float *source, int sourceSamples,
     double ratio = 0.0;                // how far the two are apart at the hand-back, of the level
   };
   constexpr bool kBeatAtATime = true;
+  constexpr bool kAlignTheFundamental = true;
   constexpr double kLateWeighs = 1.0;
   const auto beatAtATime = [&](long long voiceAt, int period, long long wanted, long long hFrom, long long hTo,
                                long long hLimit, long long notBefore, long long lead) {
@@ -1093,6 +1177,40 @@ void refineRun(const float *source, int sourceSamples,
       const int per = periodOf(qq, period, far);
       if (per <= 0 || far >= 0.15)
         continue;
+      // (Rule 34) Nearest in the voice's fundamental: each of the two as its
+      // mean over half a period (nothing left of the even harmonics, a third
+      // of the third). The run is not one wave of the recording: its
+      // fundamental was 1.4 ms behind what it has from 400 Hz up (煙幕
+      // 1:00.410 at 1.40x: 80 to 400 Hz most like the recording 1.40 ms
+      // late, 0.4 of a period; 400 to 3000 Hz 0.17 ms early), and of all of
+      // it the two places were as near (0.67 and 0.60 alike). Handed back at
+      // the other, the fundamental turned 0.4 of a period in the 21 ms of
+      // the join - one beat 6.1 ms long among beats of 3.75 ms, heard as a
+      // catch under 1 kHz with nothing to see in a spectrogram ("中低頻卡了
+      // 一下，但頻譜看不出來", the user, 2026-12-12). What is over the
+      // fundamental the join turns each by itself, and less of its own
+      // period.
+      const int box = kAlignTheFundamental ? std::max(2, per / 2) : 1;
+      std::vector<double> runLow(static_cast<size_t>(2 * F)), recLow(static_cast<size_t>(per + 2 * F + 1));
+      {
+        double sum = 0.0;
+        for (long long k = -box / 2; k < -box / 2 + box; ++k)
+          sum += asRendered(h + k);
+        for (long long k = 0; k < 2 * F; ++k)
+        {
+          runLow[static_cast<size_t>(k)] = sum / box;
+          sum += asRendered(h + k - box / 2 + box) - asRendered(h + k - box / 2);
+        }
+        const long long c0 = qq - per / 2;
+        sum = 0.0;
+        for (long long k = -box / 2; k < -box / 2 + box; ++k)
+          sum += src(c0 + k);
+        for (size_t k = 0; k < recLow.size(); ++k)
+        {
+          recLow[k] = sum / box;
+          sum += src(c0 + static_cast<long long>(k) - box / 2 + box) - src(c0 + static_cast<long long>(k) - box / 2);
+        }
+      }
       double nearest = -1.0;
       long long q = qq;
       for (long long c = qq - per / 2; c <= qq + per / 2; ++c)
@@ -1100,7 +1218,7 @@ void refineRun(const float *source, int sourceSamples,
         double e = 0.0, s2 = 1.0e-12, r2 = 1.0e-12;
         for (long long k = 0; k < 2 * F; k += 4)
         {
-          const double u = asRendered(h + k), v = src(c + k);
+          const double u = runLow[static_cast<size_t>(k)], v = recLow[static_cast<size_t>(c - (qq - per / 2) + k)];
           e += (u - v) * (u - v);
           s2 += v * v;
           r2 += u * u;
@@ -1368,8 +1486,36 @@ void refineRun(const float *source, int sourceSamples,
     };
     const auto lref = highsOf(m - margin - W20 - window, m - margin + window);
     const auto rref = highsOf(m + margin - window, m + margin + W20 + window);
-    const double levelL = rms(lref, static_cast<size_t>(window), static_cast<size_t>(window + W20));
-    const double levelR = rms(rref, static_cast<size_t>(window), static_cast<size_t>(window + W20));
+    bool nearLeft = false, nearRight = false; // (rule 36) the join's own level and colour
+    double levelL = rms(lref, static_cast<size_t>(window), static_cast<size_t>(window + W20));
+    double levelR = rms(rref, static_cast<size_t>(window), static_cast<size_t>(window + W20));
+    // Rule 36. The gap is the join spread out: no louder than the join. With
+    // the join in a closure shorter than the 40 ms the levels are taken
+    // over, they were the sounds' either side of it - the closure made again
+    // as noise 32 dB over it from 1 to 2 kHz (晚餐歌 2:52.107 at 1.40x, "錯誤
+    // 填補的子音", the user in RX, 2026-12-12). Where the 10 ms next to the
+    // join are 6 dB or more under the 20 ms, the level and the colour are
+    // theirs.
+    if (kTheJoinsOwnLevel)
+    {
+      const size_t w5 = static_cast<size_t>(0.010 * R);
+      const double nearL = rms(lref, static_cast<size_t>(window + W20) - w5, static_cast<size_t>(window + W20));
+      const double nearR = rms(rref, static_cast<size_t>(window), static_cast<size_t>(window) + w5);
+      // (Over 10 ms: over 5, the dip between two pulses of a creaky voice
+      // was taken for a quiet and came out 12 dB under the recording for 25
+      // ms, 六等星 3:06.901.)
+      if (nearL < 0.5 * levelL)
+      {
+        levelL = nearL;
+        nearLeft = true;
+      }
+      if (nearR < 0.5 * levelR)
+      {
+        levelR = nearR;
+        nearRight = true;
+      }
+      item.ownLevel = nearLeft || nearRight;
+    }
     const auto highNoise = [&](const std::vector<double> &power, std::uint32_t seed, double level) {
       const auto z = shapedNoise(power, seed, 1.0, static_cast<int>(B - A + 2000));
       std::vector<double> seg(z.begin() + 1000, z.begin() + 1000 + (B - A));
@@ -1409,9 +1555,10 @@ void refineRun(const float *source, int sourceSamples,
     }
     else
     {
-      zl = highNoise(powerSpectrum(src, m - margin - W20 - halfWindow, m - margin + halfWindow, window),
+      const int w5 = static_cast<int>(0.010 * R);
+      zl = highNoise(powerSpectrum(src, m - margin - (nearLeft ? w5 : W20) - halfWindow, m - margin + halfWindow, window),
                      seedOf(settings.seed, sourceFrame, 3), levelL);
-      zr = highNoise(powerSpectrum(src, m + margin - halfWindow, m + margin + W20 + halfWindow, window),
+      zr = highNoise(powerSpectrum(src, m + margin - halfWindow, m + margin + (nearRight ? w5 : W20) + halfWindow, window),
                      seedOf(settings.seed, sourceFrame, 4), levelR);
     }
     // Under 1 kHz the two halves, run on into the gap and crossfaded across
@@ -1524,11 +1671,60 @@ void refineRun(const float *source, int sourceSamples,
     return true;
   };
 
+  // (Rule 36) How far what is written from `from` to `to` is from the
+  // recording where the map has it: every 2 ms, in the five bands of rule
+  // 35, the dB over 6 that the two are apart where either is heard, summed.
+  // No time is allowed for: a sound 10 ms early counts.
+  const auto offTheMap = [&](long long from, long long to, const Wave *of = nullptr) {
+    const int hop = std::max(1, static_cast<int>(0.002 * R)), size = 512;
+    const double edges[6] = {150.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0};
+    const auto bandsOf = [&](const Wave &wave, long long centre) {
+      std::vector<Complex> a(static_cast<size_t>(size));
+      for (int i = 0; i < size; ++i)
+        a[static_cast<size_t>(i)] = wave(centre - size / 2 + i) * (0.5 - 0.5 * std::cos(2 * kPi * i / (size - 1)));
+      fft(a, false);
+      std::array<double, 5> bands{};
+      for (int k = 1; k < size / 2; ++k)
+      {
+        const double f = k * R / size;
+        for (int b = 0; b < 5; ++b)
+          if (f >= edges[b] && f < edges[b + 1])
+            bands[static_cast<size_t>(b)] += std::norm(a[static_cast<size_t>(k)]);
+      }
+      for (auto &b : bands)
+        b = 10.0 * std::log10(b / size / size * 8.0 / 3.0 + 1.0e-15);
+      return bands;
+    };
+    const Wave written = [&](long long x) { return x >= first && x < last ? static_cast<double>(rendered[x - first]) : 0.0; };
+    double sum = 0.0;
+    for (long long x = from; x < to && inside(x - size, x + size); x += hop)
+    {
+      const long long q = sourceAt(static_cast<double>(x));
+      const auto o = bandsOf(of != nullptr ? *of : written, x), r = bandsOf([&](long long k) { return src(k - x + q); }, x);
+      for (size_t b = 0; b < 5; ++b)
+        if (std::max(o[b], r[b]) > kHeardBand)
+          sum += std::max(0.0, std::abs(o[b] - r[b]) - 6.0);
+    }
+    return sum;
+  };
+  // A span being made again in two halves (rule 36), kept only if the two
+  // come out nearer the recording on the map than the run was.
+  struct Halved
+  {
+    bool active = false, failed = false;
+    int start = 0, end = 0;
+    long long from = 0, to = 0; // what is compared
+    double run = 0.0;           // how far off the map the run is there
+    bool firstDone = false;
+    long long firstFrom = 0;
+    std::vector<float> firstWas;
+    size_t firstTyped = 0;
+  } halved;
   long long flushAt = -1; // where the part before ended, playing the recording to there
   bool noiseBefore = false; // ... or a plosive's noise
   for (size_t index = 0; index < noise.size(); ++index)
   {
-    const auto &span = noise[index];
+    const Span span = noise[index];
     const bool flush = follows[index] && flushAt == span.start && !noiseBefore;
     const bool onto = follows[index] && flushAt == span.start && noiseBefore;
     Typed t;
@@ -1577,6 +1773,25 @@ void refineRun(const float *source, int sourceSamples,
     t.handBackBeats = item.handBackBeats;
     const long long t0 = span.start, made = item.te > t0 ? item.te : span.end; // where the fill made ends
     t.filled = t.stretched && item.filled && inside(t0 - F, made + F);
+    const bool part = halved.active && span.start >= halved.start && span.end <= halved.end;
+    // Left to the run with its other half: what the first wrote is taken back.
+    const auto leaveBoth = [&](const std::string &why) {
+      if (halved.firstDone)
+      {
+        for (size_t k = 0; k < halved.firstWas.size(); ++k)
+          put(halved.firstFrom + static_cast<long long>(k), halved.firstWas[k]);
+        typed[halved.firstTyped].filled = false;
+        halved.firstDone = false;
+      }
+      halved.failed = true;
+      if (report != nullptr)
+        report->unfilled.push_back({halved.start, halved.end - halved.start, 0, 0.0});
+      say("unfilled " + clock(halved.start / R) + ": " + why + "; left to the run");
+    };
+    if (part && halved.failed)
+      t.filled = false;
+    else if (part && !t.filled)
+      leaveBoth("in two halves, one cannot be made again");
     // Rule 32. Where a sound ends the run is not quiet yet: it rings the
     // sound on past where the map ends it, and the fill, ending on the map,
     // handed back to that - the "s" ended, then 20 to 30 ms more of it 20 dB
@@ -1653,6 +1868,7 @@ void refineRun(const float *source, int sourceSamples,
       t.gapFrom = item.gapFrom;
       t.gapTo = item.gapTo;
       Joined joinedOut;
+      const size_t seamsBefore = report != nullptr ? report->seams.size() : 0;
       {
         const auto fill = [&](long long x) {
           if (x >= t0 - F && x < made + F)
@@ -1695,6 +1911,9 @@ void refineRun(const float *source, int sourceSamples,
           seam("span-beat", item.beatAt[i] - 2 * F, 2 * F, fill, earlier, fill);
         }
       }
+      // What was there (the run, or the part of the span before this one).
+      const long long wroteTo = std::max<long long>(t1 + F, joinedOut.from + static_cast<long long>(joinedOut.samples.size()));
+      const std::vector<float> was(rendered + (t0 - F - first), rendered + (wroteTo - first));
       for (long long x = t0 - F; x < t1 + F; ++x)
       {
         const double target = x < made + F ? item.target[static_cast<size_t>(x - (t0 - F))] : src(x - item.tailLag);
@@ -1717,7 +1936,228 @@ void refineRun(const float *source, int sourceSamples,
       }
       for (size_t k = 0; k < joinedOut.samples.size(); ++k)
         put(joinedOut.from + static_cast<long long>(k), joinedOut.samples[k]);
+      // Rule 35. The fill is looked at as the user looks at it: its
+      // spectrogram against the recording's where the map has it. Every 2
+      // ms, 10.7 ms of it, in five bands (150 Hz, 1, 2, 4, 8 to 16 kHz): a
+      // band 8 dB or more over the loudest the recording is in it within
+      // 12 ms on the map, or 8 dB under the quietest, for 12 ms or longer,
+      // is not what was recorded there. Where the run as rendered is not
+      // off there too, the fill is worse than nothing: the span is left to
+      // the run. (晚餐歌 at 1.40x, the user in RX, 2026-12-12: 2:52.107, a
+      // closure made again as noise 32 dB over it from 1 to 2 kHz for 44
+      // ms, and 2:52.736, a "sh" ending 30 ms after the map ends it, "這麼
+      // 明顯的差異不應該繳交上來" - the run was within 4 dB of the recording
+      // at both.)
+      if (kCheckAgainstTheMap && settings.checkAgainstTheMap)
+      {
+        const int hop = std::max(1, static_cast<int>(0.002 * R)), size = 512, near = 6, least = 6;
+        const long long from = t0 - F, to = wroteTo + static_cast<long long>(0.030 * R);
+        std::vector<std::array<double, 5>> out, ran, rec;
+        const double edges[6] = {150.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0};
+        const auto bandsOf = [&](const Wave &wave, long long centre) {
+          std::vector<Complex> a(static_cast<size_t>(size));
+          for (int i = 0; i < size; ++i)
+            a[static_cast<size_t>(i)] = wave(centre - size / 2 + i) * (0.5 - 0.5 * std::cos(2 * kPi * i / (size - 1)));
+          fft(a, false);
+          std::array<double, 5> bands{};
+          for (int k = 1; k < size / 2; ++k)
+          {
+            const double f = k * R / size;
+            for (int b = 0; b < 5; ++b)
+              if (f >= edges[b] && f < edges[b + 1])
+                bands[static_cast<size_t>(b)] += std::norm(a[static_cast<size_t>(k)]);
+          }
+          for (auto &b : bands)
+            b = 10.0 * std::log10(b / size / size * 8.0 / 3.0 + 1.0e-15);
+          return bands;
+        };
+        const Wave written = [&](long long x) { return x >= first && x < last ? static_cast<double>(rendered[x - first]) : 0.0; };
+        const Wave run = [&](long long x) {
+          if (x >= t0 - F && x < wroteTo)
+            return static_cast<double>(was[static_cast<size_t>(x - (t0 - F))]);
+          return x >= first && x < last ? static_cast<double>(rendered[x - first]) : 0.0;
+        };
+        for (long long x = from; x < to && inside(x - size, x + size); x += hop)
+        {
+          const long long q = sourceAt(static_cast<double>(x));
+          out.push_back(bandsOf(written, x));
+          ran.push_back(bandsOf(run, x));
+          rec.push_back(bandsOf([&](long long k) { return src(k - x + q); }, x));
+        }
+        const int n = static_cast<int>(out.size());
+        int worstAt = -1, worstFor = 0, worstBand = 0;
+        double worstBy = 0.0;
+        for (int b = 0; b < 5 && n > 0; ++b)
+          for (int sign = 0; sign < 2; ++sign)
+          {
+            // How far the fill is off, and the run, in each frame (0: not).
+            std::vector<double> off(static_cast<size_t>(n), 0.0), runOff(static_cast<size_t>(n), 0.0);
+            for (int i = 0; i < n; ++i)
+            {
+              double most = -1.0e9, fewest = 1.0e9;
+              for (int k = std::max(0, i - near); k <= std::min(n - 1, i + near); ++k)
+              {
+                most = std::max(most, rec[static_cast<size_t>(k)][static_cast<size_t>(b)]);
+                fewest = std::min(fewest, rec[static_cast<size_t>(k)][static_cast<size_t>(b)]);
+              }
+              const double o = out[static_cast<size_t>(i)][static_cast<size_t>(b)], r = ran[static_cast<size_t>(i)][static_cast<size_t>(b)];
+              if (sign == 0)
+              {
+                off[static_cast<size_t>(i)] = o > kHeardBand && o - most >= 8.0 ? o - most : 0.0;
+                runOff[static_cast<size_t>(i)] = r - most;
+              }
+              else
+              {
+                off[static_cast<size_t>(i)] = fewest > kHeardBand && fewest - o >= 8.0 ? fewest - o : 0.0;
+                runOff[static_cast<size_t>(i)] = fewest - r;
+              }
+            }
+            for (int i = 0; i < n;)
+            {
+              if (off[static_cast<size_t>(i)] <= 0.0)
+              {
+                ++i;
+                continue;
+              }
+              int j = i;
+              double by = 0.0;
+              std::vector<double> runs;
+              while (j < n && off[static_cast<size_t>(j)] > 0.0)
+              {
+                by = std::max(by, off[static_cast<size_t>(j)]);
+                runs.push_back(runOff[static_cast<size_t>(j)]);
+                ++j;
+              }
+              std::sort(runs.begin(), runs.end());
+              if (j - i >= least && runs[runs.size() / 2] < 6.0 && by > worstBy)
+              {
+                worstBy = by;
+                worstAt = i;
+                worstFor = j - i;
+                worstBand = sign == 0 ? b : -1 - b;
+              }
+              i = j;
+            }
+          }
+        // Rule 36. Off the map, a span of noise is made again in two halves,
+        // each with a join of its own, where each is 45 ms or longer: with
+        // its one join a span plays its first half at rate 1, ahead of the
+        // map by 0.29 of the time since it started, and its second as late;
+        // in two, half that. The two are kept where they come out nearer the
+        // recording on the map than the run is (0.8 of its distance or
+        // less); else the span is left to the run. (煙幕 1:48.208 at 1.40x,
+        // an "f" dying away 35 ms early with one join; the run there a
+        // harmonic cut 15 ms early and the vowel after it 15 ms early, the
+        // user in RX, 2026-12-12: "被砍了一刀". In a breath after a vowel the
+        // run is the nearer: 煙幕 3:32.204, 4:53.717.)
+        // (Rule 36) Made again at the join's own level, a fill is kept where
+        // it is nearer the recording on the map than the run: 晚餐歌
+        // 2:52.107 came out with its closure clean and the "k" after it 10
+        // ms late (played on through the onset at rate 1), the run with the
+        // "k" and the vowel 15 ms early - 350 off the map to the run's 249;
+        // 4:16.008, 227 to 50.
+        bool farther = false;
+        if (worstAt < 0 && !part && item.ownLevel)
+        {
+          const long long to = wroteTo + static_cast<long long>(0.030 * R);
+          const double now = offTheMap(t0 - F, to), ran = offTheMap(t0 - F, to, &run);
+          char text[200];
+          std::snprintf(text, sizeof text, "own level %s: %.0f off the map, the run %.0f", clock(t0 / R).c_str(), now, ran);
+          say(text);
+          if (now >= kHalvesNearerBy * ran)
+          {
+            farther = true;
+            worstAt = 0;
+          }
+        }
+        const long long half = (t.s1 - t.s0) / 2;
+        if (worstAt >= 0 && part)
+        {
+          for (long long x = t0 - F; x < wroteTo; ++x)
+            put(x, was[static_cast<size_t>(x - (t0 - F))]);
+          if (report != nullptr)
+            report->seams.resize(seamsBefore);
+          leaveBoth("in two halves still off the recording on the map");
+          t.filled = false;
+          t.handedBack = span.end;
+          worstAt = -1;
+        }
+        else if (worstAt < 0 && part && span.end < halved.end)
+        {
+          halved.firstDone = true;
+          halved.firstFrom = t0 - F;
+          halved.firstWas = was;
+          halved.firstTyped = typed.size();
+        }
+        else if (worstAt < 0 && part)
+        {
+          const double now = offTheMap(halved.from, halved.to);
+          char text[200];
+          std::snprintf(text, sizeof text, "halves %s: %.0f off the map, the run %.0f", clock(halved.start / R).c_str(), now, halved.run);
+          say(text);
+          if (now >= kHalvesNearerBy * halved.run)
+          {
+            for (long long x = t0 - F; x < wroteTo; ++x)
+              put(x, was[static_cast<size_t>(x - (t0 - F))]);
+            if (report != nullptr)
+              report->seams.resize(seamsBefore);
+            leaveBoth("in two halves no nearer the recording on the map than the run");
+            t.filled = false;
+            t.handedBack = span.end;
+          }
+        }
+        if (worstAt >= 0 && !part && !farther && kHalveWhatIsOff && t.type != NoiseType::Plosive && half >= static_cast<long long>(0.045 * R))
+        {
+          const int tm = static_cast<int>(std::llround(timelineAt(static_cast<double>(t.s0 + half))));
+          if (tm > span.start + 4 * F && tm < span.end - 4 * F)
+          {
+            for (long long x = t0 - F; x < wroteTo; ++x)
+              put(x, was[static_cast<size_t>(x - (t0 - F))]);
+            if (report != nullptr)
+              report->seams.resize(seamsBefore);
+            say("halved " + clock(t0 / R) + ": off the recording on the map with one join, made again in two halves");
+            halved = Halved{};
+            halved.active = true;
+            halved.start = span.start;
+            halved.end = span.end;
+            halved.from = t0 - F;
+            halved.to = wroteTo + static_cast<long long>(0.030 * R);
+            halved.run = offTheMap(halved.from, halved.to);
+            const Span first{span.start, tm, span.sourceFrame};
+            const Span second{tm, span.end, span.sourceFrame + static_cast<int>(half / 256)};
+            noise[index] = first;
+            noise.insert(noise.begin() + static_cast<std::ptrdiff_t>(index) + 1, second);
+            follows.insert(follows.begin() + static_cast<std::ptrdiff_t>(index) + 1, static_cast<char>(true));
+            --index;
+            continue;
+          }
+        }
+        if (worstAt >= 0)
+        {
+          for (long long x = t0 - F; x < wroteTo; ++x)
+            put(x, was[static_cast<size_t>(x - (t0 - F))]);
+          if (report != nullptr)
+          {
+            report->seams.resize(seamsBefore);
+            report->unfilled.push_back({static_cast<int>(from + static_cast<long long>(worstAt) * hop), worstFor * hop,
+                                        worstBand >= 0 ? worstBand : -1 - worstBand, worstBand >= 0 ? worstBy : -worstBy});
+          }
+          const int band = worstBand >= 0 ? worstBand : -1 - worstBand;
+          char text[220];
+          if (farther)
+            std::snprintf(text, sizeof text, "unfilled %s: at the join's own level no nearer the recording on the map than the run; left to the run", clock(t0 / R).c_str());
+          else
+            std::snprintf(text, sizeof text, "unfilled %s: %.0f dB %s the recording on the map from %.0f Hz for %d ms at %s, the run is not; left to the run",
+                          clock(t0 / R).c_str(), worstBy, worstBand >= 0 ? "over" : "under", edges[band],
+                          static_cast<int>(worstFor * hop * 1000.0 / R), clock((from + static_cast<long long>(worstAt) * hop) / R).c_str());
+          say(text);
+          t.filled = false;
+          t.handedBack = span.end;
+        }
+      }
     }
+    if (part && span.end == halved.end)
+      halved.active = false;
     flushAt = t.filled && t1 == span.end ? t1 : -1;
     noiseBefore = t.type == NoiseType::Plosive;
     typed.push_back(t);
