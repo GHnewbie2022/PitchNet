@@ -836,7 +836,11 @@ void aBreathCutByAnAnchorKeepsItsLevel()
     source[static_cast<size_t>(i)] = 0.05f * noise.next();
   const auto layout = stretchedInTheMiddle(samples);
   const auto kinds = kindsBetween(samples, 0.60, 1.40, warp::SourceKind::Noise);
+  // Splices off (0.0) and the fills off: up to rule 42 the same number put
+  // both off, and this is about the noise made again.
+  warp::fill::setEnabled(false);
   const auto laid = render(source, layout.map, &kinds, 0.0);
+  warp::fill::setEnabled(true);
 
   const int anchor = static_cast<int>(1.0 * kRate), window = static_cast<int>(0.010 * kRate);
   const double level = rmsDb(source.data(), static_cast<int>(0.7 * kRate),

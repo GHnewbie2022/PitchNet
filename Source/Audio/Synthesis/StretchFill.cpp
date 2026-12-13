@@ -1755,7 +1755,7 @@ void refineRun(const float *source, int sourceSamples,
     t.s1 = sourceAt(span.end);
     const double mapLength = inputAt(static_cast<double>(span.end)) - inputAt(static_cast<double>(span.start));
     const double ratio = mapLength > 0.0 ? (span.end - span.start) / mapLength : 0.0;
-    t.stretched = ratio > 1.0 + 1.0e-6 && ratio <= settings.mostRatio + 1.0e-6;
+    t.stretched = ratio > 1.0 + 1.0e-6;
     Memo::Item item;
     item.t0 = span.start;
     item.t1 = span.end;
@@ -2800,7 +2800,7 @@ void refineRun(const float *source, int sourceSamples,
     if (!inside(T - static_cast<int>(0.060 * R), T + static_cast<int>(0.080 * R)))
       continue;
     const double rate = (inputAt(static_cast<double>(T + w)) - inputAt(static_cast<double>(T - w))) / (2.0 * w);
-    if (rate <= 0.0 || 1.0 / rate <= 1.0 + 1.0e-6 || 1.0 / rate > settings.mostRatio + 1.0e-6)
+    if (rate <= 0.0 || 1.0 / rate <= 1.0 + 1.0e-6)
       continue;
     const Typed *plosive = nullptr;
     for (const auto &t : typed)

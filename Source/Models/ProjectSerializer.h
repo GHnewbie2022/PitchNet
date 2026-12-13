@@ -198,7 +198,10 @@ public:
     // no room; made only where what is over 1 kHz is one level (六等星
     // 1:21.275, 2:27.016, 4:07.143, 5:16.136 and 煙幕 2:18.959 at 1.40x, the
     // user in RX, 2026-12-13).
-    static constexpr int STRETCH_RULES = 42;
+    // 43: the rules for what does not stretch, and a breath's splices, past
+    // 1.5x too (少女レイ 4:47.378 at 1.40x under a marker, 1.574x there: the
+    // breath made again whole, "a little phaser", the user, 2026-12-14).
+    static constexpr int STRETCH_RULES = 43;
     // The rules a file's edited notes were rendered with ("synth"; none: 1).
     // A file rendered by older rules is laid out again as it is opened, every
     // edited note rendered anew, as for STRETCH_RULES (the user, 2026-12-08:

@@ -21,7 +21,7 @@
  *                    voice   signalsmith-stretch, window 35 ms, hop 9 ms
  *                    noise   breath and unvoiced sibilance: the recording's
  *                            own waveform spliced (BreathSplice.h); stretched
- *                            further than breathSpliceMostRatio, the noise
+ *                            shorter than breathSpliceMostRatio allows, the noise
  *                            made again (NoiseStretch.h)
  *                    fry     its own waveform, overlapped (OverlapStretch.h)
  *
@@ -189,11 +189,12 @@ struct WarpedSourceSettings
   // How far past the end of fry its hand-over to the voice may go.
   double kindReachSeconds = 0.040;
   // Breath and unvoiced sibilance keep the recording's waveform, spliced
-  // (BreathSplice.h), where their span is stretched by at most this either
-  // way (1.5: 0.67x to 1.5x); further, their noise is made again
+  // (BreathSplice.h), where their span is shortened by at most this (1.5:
+  // down to 0.67x) or made longer, however far (rule 43, 2026-12-14: 1.5x
+  // had been the limit that way too, for no reason but that nothing past it
+  // had been listened to); shortened further, their noise is made again
   // (NoiseStretch.h). Below 1: always made again. Splices at 0.80x, 0.977x,
-  // 1.10x and 1.20x were not heard (the user, 2026-12-08); 1.20x to 1.5x
-  // was not listened to.
+  // 1.10x and 1.20x were not heard (the user, 2026-12-08).
   double breathSpliceMostRatio = 1.5;
   // Rounds that bring the stretched voice's frames back to the stretch's own
   // magnitude (StretchConsistency.h); 0: signalsmith as it renders.

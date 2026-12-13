@@ -436,6 +436,52 @@ void aBreathPlaysBothHalvesAsRecordedWithItsGapMadeAgain()
   CHECK(std::abs(gapRumble - breathAll) < 2.0);
 }
 
+// Rule 43: the same however far it is stretched. Up to rule 42 a span past
+// 1.5x was left as rendered, a breath there the noise made again from end to
+// end ("a little phaser", 少女レイ 4:47.378 under a marker, 1.574x, the user,
+// 2026-12-14).
+void aBreathStretchedFurtherIsFilledTheSame()
+{
+  for (const double ratio : {1.574, 2.0})
+  {
+    std::vector<float> source = room(at(1.2));
+    addVowel(source, at(0.05), at(0.30), 180.0, 0.12, 0);
+    const int from = at(0.30), to = at(0.60);
+    addBand(source, from, to, 1500.0, 9000.0, 0.04,
+            [](int i) { return std::min(1.0, i / (0.050 * kRate)); }, 11u);
+    addVowel(source, at(0.60), at(1.0), 180.0, 0.12, 0);
+    const std::function<double(double)> inputAt = [ratio](double t) { return t / ratio; };
+    const std::function<double(double)> timelineAt = [ratio](double s) { return s * ratio; };
+    std::vector<float> run(static_cast<size_t>(source.size() * ratio) + 10, 0.0f);
+    const fill::Span span{static_cast<int>(std::ceil(from * ratio)), static_cast<int>(std::ceil(to * ratio)), 7};
+    fill::Report report;
+    fill::refineRun(source.data(), static_cast<int>(source.size()), inputAt, timelineAt, {span}, run.data(), 0,
+                    static_cast<int>(run.size()), 0, static_cast<int>(run.size()), settings(), &report);
+    CHECK(report.spans.size() == 1 && report.spans[0].filled);
+    const int t0 = span.start, t1 = span.end, F = at(0.005);
+    const int s0 = static_cast<int>(std::floor(inputAt(t0))), s1 = static_cast<int>(std::floor(inputAt(t1)));
+    const int extra = (t1 - t0) - (s1 - s0);
+    const double head = largestDifference(run.data() + t0 + F, source.data() + s0 + F, at(0.030) - F);
+    const double tail = largestDifference(run.data() + t1 - at(0.030),
+                                          source.data() + t1 - at(0.030) - t0 - extra + s0, at(0.030) - F - 512);
+    // Of the breath as recorded, how much is played as it is: all of it but a
+    // fade each side of what is made again.
+    int asRecorded = 0;
+    for (int i = t0; i < t1; ++i)
+    {
+      const float v = run[static_cast<size_t>(i)];
+      asRecorded += v == source[static_cast<size_t>(i - t0 + s0)] ||
+                    v == source[static_cast<size_t>(i - t0 - extra + s0)];
+    }
+    std::printf("breath at %.3fx: head as recorded within %.2g, tail within %.2g; %d ms of its %d ms as recorded\n",
+                ratio, head, tail, static_cast<int>(asRecorded * 1000.0 / kRate),
+                static_cast<int>((s1 - s0) * 1000.0 / kRate));
+    CHECK(head < 1.0e-6);
+    CHECK(tail < 1.0e-6);
+    CHECK(asRecorded > (s1 - s0) * 0.8);
+  }
+}
+
 // A vowel, a closure, a vowel starting hard: signalsmith rings into the
 // closure ahead of the onset.
 std::vector<float> closureThenOnset(int &onset)
@@ -563,6 +609,26 @@ void anOnsetIsPlayedAsRecordedNotRungAhead()
               rung, nowDb);
   CHECK(rung - recorded > 10.0); // what is to be taken away is there
   CHECK(nowDb - recorded < 3.0);
+}
+
+// Rule 43: and past 1.5x, where up to rule 42 the ring was left.
+void anOnsetStretchedFurtherIsNotRungAheadEither()
+{
+  for (const double ratio : {1.574, 2.0})
+  {
+    int onset = 0;
+    const auto source = closureThenOnset(onset);
+    const auto plain = stretched(source, false, ratio);
+    const auto refined = stretched(source, true, ratio);
+    const int T = static_cast<int>(0.1 * kRate + (onset - 0.1 * kRate) * ratio);
+    const double recorded = highsDb(source.data(), onset - at(0.015), onset - at(0.001));
+    const double rung = highsDb(plain.data(), T - at(0.015), T - at(0.001));
+    const double nowDb = highsDb(refined.data(), T - at(0.015), T - at(0.001));
+    std::printf("the 15 ms before the onset at %.3fx: recorded %.1f dB, stretched %.1f dB, now %.1f dB\n", ratio,
+                recorded, rung, nowDb);
+    CHECK(rung - recorded > 10.0);
+    CHECK(nowDb - recorded < 3.0);
+  }
 }
 
 // Stretched further the run rings late as well as ahead: the map's own
@@ -2896,7 +2962,9 @@ int main()
   anAffricateIsMadeAgainAlongItsBand();
   aShortenedSpanIsLeftAsRendered();
   aBreathPlaysBothHalvesAsRecordedWithItsGapMadeAgain();
+  aBreathStretchedFurtherIsFilledTheSame();
   anOnsetIsPlayedAsRecordedNotRungAhead();
+  anOnsetStretchedFurtherIsNotRungAheadEither();
   theMapsOwnOnsetIsNotTakenForACleanRun();
   anOnsetComesOnceAndHandsBackWhereTheTwoAgree();
   theCopyStopsWhereTheRunStopsRinging();

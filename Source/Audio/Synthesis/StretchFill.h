@@ -140,10 +140,12 @@
  *    12 dB over the recording over 3 kHz; the user, 2026-12-11).
  *
  * Each of the four is used where its span (or, for an onset, the map where
- * it is) is stretched longer, by at most mostRatio, as the map itself has
- * it (from the ends rounded down to samples a span at 1.50x measured 1.4998
- * - 1.5003, and 61 of 210 were left as rendered); shortened, or further,
- * the run is as rendered (not listened to).
+ * it is) is stretched longer, however far (rule 43: up to rule 42 only as
+ * far as 1.5x, the range that had been listened to and no more of a reason
+ * than that; past it a breath was the noise made again from end to end,
+ * heard as "a little phaser" at 1.574x, 少女レイ 4:47.378 at 1.40x with a
+ * marker 84 ms late, the user, 2026-12-14: "如果沒有明確理由要設上限 那就
+ * 不要設限"); shortened, the run is as rendered (not listened to).
  */
 namespace warp
 {
@@ -167,7 +169,6 @@ struct Settings
 {
   double sampleRate = 44100.0;
   std::uint32_t seed = 0;
-  double mostRatio = 1.5;
   // Rule 35: a fill that is not what the recording is on the map, where the
   // run is, is left to the run. (Off in tests whose run is not an engine's.)
   bool checkAgainstTheMap = true;

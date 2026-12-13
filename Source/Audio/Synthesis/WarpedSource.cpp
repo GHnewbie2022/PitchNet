@@ -533,8 +533,9 @@ void layKindsOver(const float *source, int sourceSamples,
       continue;
     const int otherLast = std::min(runLast, span.end + half);
     // The recording's own waveform, spliced (BreathSplice.h), while the span
-    // is stretched no further than breathSpliceMostRatio either way; past
-    // that, or where the span cannot hold its splices, its noise made again.
+    // is shortened no further than breathSpliceMostRatio (longer: however
+    // far, rule 43); past that, or where the span cannot hold its splices,
+    // its noise made again.
     // Spliced, it takes over through the quiet before it (breathLeadIn).
     int in = breathLeadIn(source, sourceSamples, inputAt, span.start, span.end, runFirst, lead,
                           fade, settings.sampleRate);
@@ -549,7 +550,7 @@ void layKindsOver(const float *source, int sourceSamples,
     const double ratio = sourceLength > 0.0 ? (otherLast - bodyFrom) / sourceLength : 0.0;
     const double most = settings.breathSpliceMostRatio;
     bool spliced = false;
-    if (most >= 1.0 && ratio > 0.0 && ratio <= most + 1.0e-6 && ratio >= 1.0 / most - 1.0e-6)
+    if (most >= 1.0 && ratio > 0.0 && ratio >= 1.0 / most - 1.0e-6)
     {
       BreathSpliceSettings splice;
       splice.sampleRate = settings.sampleRate;
@@ -584,6 +585,9 @@ void layKindsOver(const float *source, int sourceSamples,
                    (static_cast<std::uint32_t>(span.sourceFrame) * 2654435761u);
       noiseStretch(source, sourceSamples, inputAt, otherFirst, otherLast, other.data(), noise);
     }
+    if (std::getenv("PITCHNET_WARP_LOG") != nullptr)
+      std::fprintf(stderr, "WARP noise %.3f to %.3f at %.3fx %s\n", span.start / settings.sampleRate,
+                   span.end / settings.sampleRate, ratio, spliced ? "spliced" : "made again");
     mix(otherFirst, otherLast, in, span.end - half, runFirst, runLast);
   }
 }
@@ -1096,7 +1100,6 @@ std::vector<StretchedRun> renderWarpedSource(const float *source,
       fill::Settings refine;
       refine.sampleRate = settings.sampleRate;
       refine.seed = static_cast<std::uint32_t>(settings.seed);
-      refine.mostRatio = settings.breathSpliceMostRatio;
       const std::function<double(double)> sourceAt = inputAt;
       const std::function<double(double)> timelineAt = [&](double sourceSample)
       { return map.destinationAt(sourceSample / hop) * hop; };
