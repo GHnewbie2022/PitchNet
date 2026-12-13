@@ -7127,6 +7127,27 @@ int main(int argc, char **argv)
       std::printf("tail pad %s: %d -> %d frames\n", padded ? "done" : "none", before, audioData.getNumFrames());
     }
 
+    // PROJECT_SHIFT_ALL=<semitones>: every note moved by that much from
+    // where it is (the user's own edits kept under it), as --shift moves the
+    // notes of a recording just analysed - to hear a whole stretched song
+    // with every note's pitch moved (2026-12-13).
+    if (const char *all = std::getenv("PROJECT_SHIFT_ALL"))
+    {
+      const float by = juce::String(all).getFloatValue();
+      int shifted = 0;
+      for (auto &note : project.getNotes())
+      {
+        if (note.isRest())
+          continue;
+        note.setMidiNote(note.getMidiNote() + by);
+        note.markDirty();
+        note.markSynthDirty();
+        ++shifted;
+      }
+      PitchCurveProcessor::rebuildBaseFromNotes(project);
+      std::printf("shifted %d notes by %.2f semitones\n", shifted, by);
+    }
+
     // --resynth from:to (seconds): render every edited note in the range
     // again from the original, as a fresh edit would.
     std::unique_ptr<EditorController> resynthController;

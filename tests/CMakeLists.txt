@@ -63,6 +63,7 @@ set(PITCHNET_TEST_SOURCES
     UndoNoteRefTests.cpp
     SourceAudioTests.cpp
     SpliceAlignmentTests.cpp
+    HandoverCheckTests.cpp
     RenderReachTests.cpp
     ResetSpansTests.cpp
     BlockResamplerTests.cpp

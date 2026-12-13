@@ -1,5 +1,6 @@
 #include "IncrementalSynthesizer.h"
 #include "SpliceAlignment.h"
+#include "HandoverCheck.h"
 #include "BreathSibilanceProtection.h"
 #include "FormantShifter.h"
 #include "../BreathSibilanceAnalysis.h"
@@ -25,6 +26,7 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <numeric>
 
 namespace {
 constexpr int kAdjacentFrameTolerance = 1;
@@ -1988,10 +1990,6 @@ void IncrementalSynthesizer::runPass(ProgressCallback onProgress, CompleteCallba
             flushSpan();
           }
 
-          // Where each reset edge hands over from the render to the
-          // recording: the commit's alignment below lines the render up there.
-          std::vector<int> resetEdgeCentres;
-
           auto resetSmoothstep = [](float t) {
             t = std::clamp(t, 0.0f, 1.0f);
             return t * t * (3.0f - 2.0f * t);
@@ -2077,10 +2075,6 @@ void IncrementalSynthesizer::runPass(ProgressCallback onProgress, CompleteCallba
             const int lastSample = std::min(
                 {samplesToWrite, nextStart,
                  fadeRight ? rightCenter + fadeHalf : span.endSample});
-            if (fadeLeft)
-              resetEdgeCentres.push_back(leftCenter);
-            if (fadeRight)
-              resetEdgeCentres.push_back(rightCenter);
 
             for (int sample = firstSample; sample < lastSample; ++sample) {
               float leftBlend = 1.0f;
@@ -2123,9 +2117,148 @@ void IncrementalSynthesizer::runPass(ProgressCallback onProgress, CompleteCallba
             t = std::clamp(t, 0.0f, 1.0f);
             return t * t * (3.0f - 2.0f * t);
           };
+          // Every handover between the render and the recording, checked
+          // (HandoverCheck.h): wherever both are heard, whichever rule put the
+          // handover there, the two have to be the same sound.
+          //
+          // First where it lies. Under 1 kHz the two are to be as loud, within
+          // kSameSoundDb: a vocoder sings some 10 ms before the recording's
+          // voice starts and after it ends (its frames are 11.6 ms), and a
+          // handover placed by the frame labels "between noise and noise" let
+          // that through - 11 dB over the recording for 15 ms before the "i"
+          // of 六等星 at 109.2 s, heard as the onset smeared (the user,
+          // 2026-12-13). A handover that fails is moved toward the render, a
+          // millisecond at a time (the recording kept that much longer), to
+          // the first place where the two are as loud and, if both are a
+          // voice there, can be lined up. None within kMostMoved: the place where they
+          // are nearest, if that is nearer by kWorthDb; else it stays.
+          // What the render is mixed with: where some of it is kept, that
+          // (a restored note has its own gains); elsewhere the recording with
+          // the notes' gains, as it would be kept.
+          std::vector<float> recordedHeard(static_cast<size_t>(samplesToWrite));
+          for (int i = 0; i < samplesToWrite; ++i) {
+            const auto index = static_cast<size_t>(i);
+            recordedHeard[index] = renderShare[index] < 0.98f
+                                       ? keptOriginal[index] / (1.0f - renderShare[index])
+                                       : originalSegment[index] * sampleGain[index];
+          }
+          constexpr double kAimDb = handover::kSameSoundDb - 2.0; // where one is moved to: with room
+          constexpr double kWorthDb = 3.0;
+          constexpr int kMaxPeriodLag = 320; // half the period of a 70 Hz voice
+          using handover::kAlignable;
+          using handover::kHeardDb;
+          using handover::kSameSoundDb;
+          using handover::kVoiceAlike;
+          const bool handoversChecked = spliceAligned && std::getenv("PITCHNET_HANDOVER_CHECK_OFF") == nullptr;
+          if (handoversChecked) {
+            const int step = std::max(1, formantSampleRate / 1000);
+            const int kMostMoved = formantSampleRate * 30 / 1000;
+            // How far apart the two are under 1 kHz at a handover moved so
+            // (dB; 0 where neither is heard), and whether two voices there
+            // could be lined up.
+            auto apart = [&](const handover::Span &span, int moved) {
+              const auto m = handover::measure(synthGained.data(), recordedHeard.data(), renderShare,
+                                               samplesToWrite, span, formantSampleRate, kMaxPeriodLag, moved);
+              const double level = std::max(m.renderLowDb, m.recordedLowDb) >= kHeardDb
+                                       ? std::abs(m.renderLowDb - m.recordedLowDb)
+                                       : 0.0;
+              const bool voices = m.renderPeriodic >= kVoiceAlike && m.recordedPeriodic >= kVoiceAlike;
+              return std::pair<double, bool>(level, !voices || m.best >= kAlignable);
+            };
+            auto spansNow = handover::spans(renderShare, 0, samplesToWrite);
+            for (size_t k = 0; k < spansNow.size(); ++k) {
+              const auto span = spansNow[k];
+              const auto here = apart(span, 0);
+              if (here.first <= kSameSoundDb && here.second)
+                continue;
+              // Only where what is kept is the recording with the notes'
+              // gains: that is what the recording would go on as.
+              bool plain = true;
+              for (int i = span.from; i < span.to && plain; ++i) {
+                const auto index = static_cast<size_t>(i);
+                const float kept = originalSegment[index] * sampleGain[index];
+                plain = std::abs(recordedHeard[index] - kept) <= 1.0e-3f * std::abs(kept) + 1.0e-7f;
+              }
+              if (!plain)
+                continue;
+              const int direction = span.renderComesIn ? 1 : -1;
+              const int floor = k > 0 ? spansNow[k - 1].to : 0;
+              const int ceiling = k + 1 < spansNow.size() ? spansNow[k + 1].from : samplesToWrite;
+              int moved = 0, nearestAt = 0;
+              double nearest = 1.0e12;
+              for (int d = step; d <= kMostMoved; d += step) {
+                if (span.from - (direction < 0 ? d : 0) < floor ||
+                    span.to + (direction > 0 ? d : 0) > ceiling)
+                  break;
+                // What the recording takes over has to be the render's now.
+                bool renders = true;
+                const int first = direction > 0 ? span.to + d - step : span.from - d;
+                for (int i = first; i < first + step && renders; ++i)
+                  renders = renderShare[static_cast<size_t>(i)] >= 0.98f;
+                if (!renders)
+                  break;
+                const auto there = apart(span, direction * d);
+                if (!there.second)
+                  continue;
+                if (there.first <= kAimDb) {
+                  moved = d;
+                  break;
+                }
+                if (there.first < nearest) {
+                  nearest = there.first;
+                  nearestAt = d;
+                }
+              }
+              // None as loud: the nearest to it, if that is nearer by
+              // kWorthDb than where it is (or where it is cannot be lined up).
+              if (moved == 0 && nearestAt > 0 && (!here.second || nearest <= here.first - kWorthDb))
+                moved = nearestAt;
+              if (moved == 0)
+                continue;
+              // The whole ramp goes, its ends under the spans' threshold too.
+              const bool rising = span.renderComesIn;
+              int rampFrom = span.from, rampTo = span.to;
+              for (int n = 0; n < 64 && rampFrom > floor; ++n, --rampFrom) {
+                const float before = renderShare[static_cast<size_t>(rampFrom - 1)];
+                const float here = renderShare[static_cast<size_t>(rampFrom)];
+                if (rising ? before >= here : before <= here)
+                  break;
+              }
+              for (int n = 0; n < 64 && rampTo < ceiling; ++n, ++rampTo) {
+                const float before = renderShare[static_cast<size_t>(rampTo - 1)];
+                const float here = renderShare[static_cast<size_t>(rampTo)];
+                if (rising ? here <= before : here >= before)
+                  break;
+              }
+              const std::vector<float> was(renderShare.begin() + rampFrom, renderShare.begin() + rampTo);
+              int first = rampFrom, last = rampTo;
+              if (direction > 0) {
+                last = std::min(samplesToWrite, rampTo + moved);
+                for (int i = rampFrom; i < last; ++i)
+                  renderShare[static_cast<size_t>(i)] =
+                      i < rampFrom + moved ? was.front() : was[static_cast<size_t>(i - moved - rampFrom)];
+              } else {
+                first = std::max(0, rampFrom - moved);
+                for (int i = first; i < rampTo; ++i)
+                  renderShare[static_cast<size_t>(i)] =
+                      i < rampTo - moved ? was[static_cast<size_t>(std::max(0, i + moved - rampFrom))] : was.back();
+              }
+              for (int i = first; i < last; ++i) {
+                const auto index = static_cast<size_t>(i);
+                keptOriginal[index] = (1.0f - renderShare[index]) * recordedHeard[index];
+                targetSegment[index] = renderShare[index] * synthGained[index] + keptOriginal[index];
+              }
+              spansNow[k].from += direction > 0 ? moved : -moved;
+              spansNow[k].to += direction > 0 ? moved : -moved;
+            }
+          }
+
           // What is committed: the render, shifted and phase-rotated at each
           // splice to match the audio it fades into (SpliceAlignment.h).
           std::vector<float> committed = targetSegment;
+          // The render as it is heard (shifted and rotated), for the check of
+          // every handover below (HandoverCheck.h).
+          std::vector<float> heardRender = synthGained;
           const auto renderHilbert = splicealign::hilbert(targetSegment);
           // The render alone is what gets moved and rotated: shifting the
           // kept recording too smeared sibilants with a gliding fractional
@@ -2179,109 +2312,227 @@ void IncrementalSynthesizer::runPass(ProgressCallback onProgress, CompleteCallba
             // 1 ms, left a low voice's render up to half a period off, and the
             // crossfade dipped where an edited note met an unedited one sung
             // legato).
-            auto periodAt = [&](int centre) {
-              const int frame = (startSample + centre) / hopSize;
-              const auto &f0 = audioData.f0;
-              if (frame < 0 || frame >= static_cast<int>(f0.size()) ||
-                  !(f0[static_cast<size_t>(frame)] > 0.0f))
-                return 0.0;
-              return static_cast<double>(audioData.sampleRate) /
-                     f0[static_cast<size_t>(frame)];
-            };
-            constexpr int kMaxPeriodLag = 320; // half the period of a 70 Hz voice
             static_assert(kSpliceSearchRadiusSamples + kCommitFadeHalfSamples + kMaxPeriodLag +
                                   splicealign::kSincTaps / 2 <=
                               renderreach::kCommitSpliceSamples,
                           "the render past the commit must reach this splice (RenderReach.h)");
-            auto maxLagAt = [&](int centre) {
-              const double period = periodAt(centre);
-              return period > 0.0
-                         ? std::clamp(static_cast<int>(std::ceil(period / 2.0)),
-                                      splicealign::kMaxLagSamples, kMaxPeriodLag)
-                         : splicealign::kMaxLagSamples;
-            };
-            auto leftAlign = fadeLeft ? splicealign::find(existingSamples,
-                                                          targetSegment,
-                                                          renderHilbert,
-                                                          leftCenter, fadeHalf,
-                                                          maxLagAt(leftCenter))
-                                      : splicealign::Alignment{};
-            auto rightAlign = fadeRight ? splicealign::find(existingSamples,
-                                                            targetSegment,
-                                                            renderHilbert,
-                                                            rightCenter, fadeHalf,
-                                                            maxLagAt(rightCenter))
-                                        : splicealign::Alignment{};
-            if (!fadeLeft)
-              leftAlign = rightAlign;
-            if (!fadeRight)
-              rightAlign = leftAlign;
-            // A reset span inside the range (a note put back to the
-            // recording next to an edited one rendered in the same pass)
-            // hands the render over to the recording at its edge, mid-voice
-            // when the notes are sung legato. That handover is a splice too:
-            // the render is lined up with the recording there as well (only
-            // the render moves; the recording is written as it is).
+            // Then in phase. Every handover inside the range where the render
+            // meets a voice is a splice too (a note put back next to an edited
+            // one, vocal fry kept, a breath or a sibilant whose label ends
+            // after the voice has started, an unvoiced run that is a voice
+            // still): the render is lined up with the recording there as well
+            // (only the render moves; the recording is written as it is).
+            // Until 2026-12-13 only the edges of a note put back and of kept
+            // fry were: of the 46 handovers in a voice in 六等星 (1.40x, every
+            // note lowered 0.1) 45 were out of phase, each a notch of 4 to
+            // 7 dB for some 4 ms.
             struct Anchor {
               int at;
               splicealign::Alignment alignment;
+              // What the render is lined up with there (null: nothing, the
+              // anchor follows its neighbours).
+              const float *against = nullptr;
+              const std::vector<float> *render = nullptr;
+              const std::vector<float> *hilbert = nullptr;
+              int half = 0;
+              int reach = 0;        // how far its shift is searched
+              const char *kind = "hold";
+              double need = -300.0; // dB: how loud the quieter of the two is
+              bool placed = false;
             };
-            std::vector<Anchor> anchors{{leftCenter, leftAlign}};
-            for (const int centre : resetEdgeCentres) {
-              if (centre <= leftCenter || centre >= rightCenter)
-                continue;
-              double renderEnergy = 0.0, originalEnergy = 0.0;
-              for (int i = std::max(0, centre - kResetFadeHalfSamples);
-                   i < std::min(samplesToWrite, centre + kResetFadeHalfSamples); ++i) {
-                const float r = synthGained[static_cast<size_t>(i)];
-                const float o = originalSegment[static_cast<size_t>(i)];
-                renderEnergy += static_cast<double>(r) * r;
-                originalEnergy += static_cast<double>(o) * o;
-              }
-              // Silence on either side: nothing to line up.
-              constexpr double kAudible = 2 * kResetFadeHalfSamples * 1.0e-6;
-              if (renderEnergy < kAudible || originalEnergy < kAudible)
-                continue;
-              anchors.push_back({centre, splicealign::find(
-                                             originalSegment.data(), synthGained,
-                                             synthHilbert, centre,
-                                             kResetFadeHalfSamples, maxLagAt(centre))});
+            const auto loudness = [&](const float *x, int centre, int half) {
+              double energy = 0.0;
+              int count = 0;
+              for (int i = std::max(0, centre - half); i < std::min(samplesToWrite, centre + half); ++i, ++count)
+                energy += static_cast<double>(x[i]) * x[i];
+              return 10.0 * std::log10(energy / std::max(1, count) + 1.0e-20);
+            };
+            const auto alike = [&](const float *x, int centre) {
+              const auto [like, period] = handover::detail::periodic(x, samplesToWrite, centre, formantSampleRate);
+              return std::pair<double, double>(like, period);
+            };
+            // An edge of the commit is a splice with what is there already
+            // where the render is heard at it; where the recording is kept
+            // across it, nothing is lined up.
+            const auto edge = [&](int centre, bool fades) {
+              Anchor anchor{centre, {}};
+              double share = 0.0;
+              for (int i = std::max(0, centre - fadeHalf); i < std::min(samplesToWrite, centre + fadeHalf); ++i)
+                share = std::max(share, static_cast<double>(renderShare[static_cast<size_t>(i)]));
+              if (!fades || share < 0.02)
+                return anchor;
+              anchor.against = existingSamples;
+              anchor.render = &targetSegment;
+              anchor.hilbert = &renderHilbert;
+              anchor.half = fadeHalf;
+              const auto ours = alike(targetSegment.data(), centre);
+              anchor.reach = handover::reach(ours.first, ours.second, splicealign::kMaxLagSamples,
+                                             kMaxPeriodLag);
+              anchor.need = std::min(loudness(existingSamples, centre, fadeHalf),
+                                     loudness(targetSegment.data(), centre, fadeHalf));
+              return anchor;
+            };
+            std::vector<Anchor> met; // where the render meets something
+            if (auto left = edge(leftCenter, fadeLeft); left.against != nullptr) {
+              left.kind = "left";
+              met.push_back(left);
             }
-            anchors.push_back({rightCenter, rightAlign});
-            std::sort(anchors.begin() + 1, anchors.end() - 1,
-                      [](const Anchor &a, const Anchor &b) { return a.at < b.at; });
-            // From each anchor to the next: a shift of a whole period is the
-            // same in a voice, so of the next anchor's equivalent shifts the
-            // one nearest this one's (the glide between them stretches the
-            // render as little as possible: each period of glide is a pitch
-            // change), and the angle the short way round.
-            constexpr double kPi = 3.14159265358979323846;
-            for (size_t k = 1; k < anchors.size(); ++k) {
-              auto &next = anchors[k].alignment;
-              const auto &previous = anchors[k - 1].alignment;
-              const double period = periodAt(anchors[k].at);
-              if (period > 0.0 && (fadeLeft || k + 1 < anchors.size())) {
-                while (next.lag - previous.lag > period / 2.0)
-                  next.lag -= period;
-                while (next.lag - previous.lag < -period / 2.0)
-                  next.lag += period;
+            if (handoversChecked)
+              for (const auto &span : handover::spans(renderShare, std::max(0, firstSample), lastSample)) {
+                const int centre = (span.from + span.to) / 2;
+                const int half = std::max(32, (span.to - span.from) / 2);
+                // What the check below would call out of phase is lined up:
+                // a voice on one side at least, and the two alike at some
+                // shift. Noise against noise has nothing to line up.
+                const auto m = handover::measure(synthGained.data(), recordedHeard.data(), renderShare,
+                                                 samplesToWrite, span, formantSampleRate, kMaxPeriodLag);
+                if (std::max(m.renderPeriodic, m.recordedPeriodic) < kVoiceAlike || m.best < kAlignable)
+                  continue;
+                Anchor anchor{centre, {}};
+                anchor.against = recordedHeard.data();
+                anchor.render = &synthGained;
+                anchor.hilbert = &synthHilbert;
+                anchor.half = half;
+                anchor.reach = handover::reach(m.renderPeriodic, m.renderPeriod,
+                                               splicealign::kMaxLagSamples, kMaxPeriodLag);
+                anchor.need = std::min(m.renderDb, m.recordedDb);
+                anchor.kind = "handover";
+                met.push_back(anchor);
               }
-              while (next.angle - previous.angle > kPi)
-                next.angle -= 2.0 * kPi;
-              while (next.angle - previous.angle < -kPi)
-                next.angle += 2.0 * kPi;
+            if (auto right = edge(rightCenter, fadeRight); right.against != nullptr) {
+              right.kind = "right";
+              met.push_back(right);
+            }
+            // Between two anchors the shift and the angle glide, and a glide
+            // is a change of pitch: a sample of shift over n samples is 1/n
+            // of the pitch, a turn of the angle over a second is 1 Hz on
+            // every partial. That is heard only where the render is: between
+            // two stretches of it (the recording kept in between) the shift
+            // is free, so each stretch is lined up on its own - a render
+            // lower than the recording by 0.1 semitone falls behind it by a
+            // period every 170, and no one shift fits two notes.
+            //
+            // Within a stretch the glide is held to kMostGlide and
+            // kMostTurnHz, and its anchors are placed loudest first: each
+            // takes, within what those placed before it allow, the shift and
+            // angle that agree best with what it meets, and of the shifts
+            // that agree as well (in a voice, every period further) the one
+            // nearest its neighbour's. Checked against the sound itself, not
+            // by the pitch curve's period, which lies between the two where
+            // fry meets the voice (六等星 at 78.54 s: the curve 164 samples,
+            // the render 123, and a shift by "a period" left the render a
+            // third of a period off the recording - a notch the user heard,
+            // 2026-12-13). Where what is allowed is too little (a stretch
+            // shorter than some 50 periods can need more), the quieter
+            // handover gives way, and the check below reports it.
+            constexpr double kPi = 3.14159265358979323846;
+            constexpr double kMostGlide = 0.01; // 17 cents
+            constexpr double kMostTurnHz = 4.0;
+            constexpr double kAsGood = 0.03;
+            constexpr float kRenderHeard = 0.02f;
+            const auto oneStretch = [&](int a, int b) {
+              for (int i = std::min(a, b); i <= std::max(a, b); ++i)
+                if (renderShare[static_cast<size_t>(i)] <= kRenderHeard)
+                  return false;
+              return true;
+            };
+            {
+              std::vector<size_t> order(met.size());
+              std::iota(order.begin(), order.end(), size_t{0});
+              std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+                return met[a].need > met[b].need;
+              });
+              const double turnPerSample = 2.0 * kPi * kMostTurnHz / formantSampleRate;
+              for (const size_t k : order) {
+                auto &anchor = met[k];
+                double lagLow = -1.0e12, lagHigh = 1.0e12, angleLow = -1.0e12, angleHigh = 1.0e12;
+                double nearLag = 0.0, nearAngle = 0.0;
+                int nearest = std::numeric_limits<int>::max();
+                for (const auto &other : met) {
+                  if (!other.placed || !oneStretch(other.at, anchor.at))
+                    continue;
+                  const int distance = std::abs(other.at - anchor.at);
+                  lagLow = std::max(lagLow, other.alignment.lag - kMostGlide * distance);
+                  lagHigh = std::min(lagHigh, other.alignment.lag + kMostGlide * distance);
+                  angleLow = std::max(angleLow, other.alignment.angle - turnPerSample * distance);
+                  angleHigh = std::min(angleHigh, other.alignment.angle + turnPerSample * distance);
+                  if (distance < nearest) {
+                    nearest = distance;
+                    nearLag = other.alignment.lag;
+                    nearAngle = other.alignment.angle;
+                  }
+                }
+                if (lagLow > lagHigh) // two placed anchors that leave nothing between them
+                  lagLow = lagHigh = nearLag;
+                if (angleLow > angleHigh)
+                  angleLow = angleHigh = nearAngle;
+                // Its reach either side of the neighbour's holds one of the
+                // shifts that agree; never past what the render reaches.
+                lagLow = std::clamp(std::max(lagLow, nearLag - anchor.reach), -double(kMaxPeriodLag), double(kMaxPeriodLag));
+                lagHigh = std::clamp(std::min(lagHigh, nearLag + anchor.reach), lagLow, double(kMaxPeriodLag));
+                const auto found = handover::fit(anchor.against, anchor.render->data(), anchor.hilbert->data(),
+                                                 samplesToWrite, anchor.at, anchor.half, lagLow, lagHigh,
+                                                 angleLow, angleHigh, nearLag, nearAngle, kAsGood);
+                if (std::getenv("PITCHNET_HANDOVER_LOG") != nullptr) {
+                  const auto freely = handover::fit(anchor.against, anchor.render->data(), anchor.hilbert->data(),
+                                                    samplesToWrite, anchor.at, anchor.half, -anchor.reach,
+                                                    anchor.reach, -1.0e12, 1.0e12, 0.0, 0.0, kAsGood);
+                  std::fprintf(stderr,
+                               "ANCHOR %.4f s %s need %.1f dB: free lag %+.1f angle %+.2f agree %+.2f; "
+                               "allowed %+.1f..%+.1f; placed lag %+.1f angle %+.2f agree %+.2f\n",
+                               (startSample + anchor.at) / static_cast<double>(formantSampleRate), anchor.kind,
+                               anchor.need, freely.lag, freely.angle, freely.score, lagLow, lagHigh,
+                               found.lag, found.angle, found.score);
+                }
+                anchor.alignment = {found.lag, found.angle};
+                anchor.placed = true;
+              }
+            }
+            // What the glide runs through: each stretch of render holds its
+            // first anchor's shift up to it and its last one's after it (one
+            // with none is left as rendered), so nothing glides where the
+            // render is heard but between two anchors of one stretch.
+            std::vector<Anchor> anchors;
+            std::sort(met.begin(), met.end(), [](const Anchor &a, const Anchor &b) { return a.at < b.at; });
+            {
+              size_t next = 0;
+              int sample = std::max(0, firstSample);
+              while (sample < lastSample) {
+                if (renderShare[static_cast<size_t>(sample)] <= kRenderHeard) {
+                  ++sample;
+                  continue;
+                }
+                const int from = sample;
+                while (sample < lastSample && renderShare[static_cast<size_t>(sample)] > kRenderHeard)
+                  ++sample;
+                const int to = sample - 1;
+                while (next < met.size() && met[next].at < from)
+                  ++next;
+                size_t last = next;
+                while (last < met.size() && met[last].at <= to)
+                  ++last;
+                Anchor hold{from, next < last ? met[next].alignment : splicealign::Alignment{}};
+                anchors.push_back(hold);
+                for (size_t k = next; k < last; ++k)
+                  anchors.push_back(met[k]);
+                hold.at = to;
+                hold.alignment = next < last ? met[last - 1].alignment : splicealign::Alignment{};
+                anchors.push_back(hold);
+                next = last;
+              }
+              if (anchors.size() < 2) {
+                anchors.clear();
+                anchors.push_back({std::max(0, firstSample), {}});
+                anchors.push_back({lastSample, {}});
+              }
             }
             if (!spliceAligned)
               for (auto &anchor : anchors)
                 anchor.alignment = {};
             if (journalOn)
               for (size_t k = 0; k < anchors.size(); ++k)
-                journalSplices.push_back(
-                    {startSample + anchors[k].at,
-                     k == 0 ? (fadeLeft ? "left" : "left (no fade)")
-                            : k + 1 == anchors.size() ? (fadeRight ? "right" : "right (no fade)")
-                                                      : "reset-edge",
-                     anchors[k].alignment.lag, anchors[k].alignment.angle});
+                journalSplices.push_back({startSample + anchors[k].at, anchors[k].kind,
+                                          anchors[k].alignment.lag, anchors[k].alignment.angle});
             size_t segment = 0;
             for (int sample = firstSample; sample < lastSample; ++sample) {
               while (segment + 2 < anchors.size() && sample >= anchors[segment + 1].at)
@@ -2294,9 +2545,10 @@ void IncrementalSynthesizer::runPass(ProgressCallback onProgress, CompleteCallba
               const splicealign::Alignment at{
                   from.alignment.lag + t * (to.alignment.lag - from.alignment.lag),
                   from.alignment.angle + t * (to.alignment.angle - from.alignment.angle)};
+              heardRender[static_cast<size_t>(sample)] =
+                  splicealign::sample(synthGained, synthHilbert, sample, at);
               committed[static_cast<size_t>(sample)] =
-                  renderShare[static_cast<size_t>(sample)] *
-                      splicealign::sample(synthGained, synthHilbert, sample, at) +
+                  renderShare[static_cast<size_t>(sample)] * heardRender[static_cast<size_t>(sample)] +
                   keptOriginal[static_cast<size_t>(sample)];
             }
 
@@ -2316,6 +2568,39 @@ void IncrementalSynthesizer::runPass(ProgressCallback onProgress, CompleteCallba
               const float blend = std::min(leftBlend, rightBlend);
               auto &mask = commitMask[static_cast<size_t>(sample)];
               mask = std::max(mask, blend);
+            }
+          }
+
+          // The check itself, on what is about to be written: every handover
+          // measured as it is heard, and one still out of level or out of
+          // phase goes into the debug journal (and, with
+          // PITCHNET_HANDOVER_LOG=1, every one is printed).
+          if (handoversChecked) {
+            const bool printed = std::getenv("PITCHNET_HANDOVER_LOG") != nullptr;
+            for (const auto &span : handover::spans(renderShare, 0, samplesToWrite)) {
+              const int centre = (span.from + span.to) / 2;
+              if (commitMask[static_cast<size_t>(centre)] <= 0.0f)
+                continue;
+              const auto m = handover::measure(heardRender.data(), recordedHeard.data(), renderShare,
+                                               samplesToWrite, span, formantSampleRate,
+                                               formantSampleRate / 140);
+              const auto verdict = handover::verdict(m);
+              if (journalOn && !verdict.ok())
+                journalSplices.push_back({startSample + centre,
+                                          verdict.outOfPhase ? "handover out of phase"
+                                                             : "handover out of level",
+                                          static_cast<double>(m.bestLag), m.agreement});
+              if (printed)
+                std::fprintf(stderr,
+                             "HANDOVER %.4f s %s %.1f ms: agree %+.2f best %+.2f at %+d; render %.1f dB "
+                             "(low %.1f, periodic %.2f / %.0f), recording %.1f dB (low %.1f, periodic %.2f / %.0f) -> %s\n",
+                             (startSample + centre) / static_cast<double>(formantSampleRate),
+                             span.renderComesIn ? "in " : "out",
+                             (span.to - span.from) * 1000.0 / formantSampleRate, m.agreement, m.best,
+                             m.bestLag, m.renderDb, m.renderLowDb, m.renderPeriodic, m.renderPeriod,
+                             m.recordedDb, m.recordedLowDb, m.recordedPeriodic, m.recordedPeriod,
+                             verdict.ok() ? "ok" : verdict.outOfPhase && verdict.outOfLevel ? "PHASE LEVEL"
+                                                 : verdict.outOfPhase ? "PHASE" : "LEVEL");
             }
           }
 

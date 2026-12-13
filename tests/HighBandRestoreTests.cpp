@@ -92,6 +92,35 @@ double rms(const std::vector<float> &x, int from, int to)
   return std::sqrt(sum / (to - from));
 }
 
+// What follows the span is not heard in it: a quiet consonant with a loud
+// vowel right after it stays as quiet up to the vowel. (A frame that took
+// the vowel in pressed its harmonics down too, and what it took off rang
+// back through the frame: 15 dB over the recording for the 15 ms before the
+// "i" of 六等星 at 109.2 s.)
+void whatFollowsTheSpanDoesNotRingBackIntoIt()
+{
+  const int samples = kRate;
+  const int first = kRate / 4, last = kRate / 2; // the consonant; the vowel starts at `last`
+  auto audio = noise(samples, 0.0003f, 9);
+  for (int i = last; i < samples; ++i)
+    for (int h = 1; h <= 10; ++h)
+      audio[static_cast<size_t>(i)] += static_cast<float>(0.1 * std::sin(2 * kPi * h * 300.0 * (i - last) / kRate) / h);
+  // Out over 12 ms that end 5 ms before the vowel, as the voice tail's is.
+  std::vector<float> weight(static_cast<size_t>(samples), 0.0f);
+  const int outEnd = last - kRate * 5 / 1000 + kRate * 6 / 1000, fade = kRate * 12 / 1000;
+  for (int i = first; i < outEnd; ++i)
+    weight[static_cast<size_t>(i)] = static_cast<float>(
+        std::min(1.0, 0.5 - 0.5 * std::cos(kPi * std::clamp(static_cast<double>(outEnd - i) / fade, 0.0, 1.0))));
+  const auto before = audio;
+  CHECK(harmonicfloor::flatten(audio, weight, kRate, 300.0, 3500.0));
+  const int from = last - kRate * 20 / 1000, to = last - kRate * 2 / 1000;
+  const double change = 20.0 * std::log10(rms(audio, from, to) / rms(before, from, to));
+  std::printf("  the 18 ms before the vowel: %+.1f dB\n", change);
+  CHECK(change < 1.0);
+  for (int i = outEnd; i < samples; ++i)
+    CHECK(audio[static_cast<size_t>(i)] == before[static_cast<size_t>(i)]);
+}
+
 void pressesHarmonicsDownToTheNoise()
 {
   const int samples = kRate;
@@ -221,6 +250,7 @@ int main()
   juce::ScopedJuceInitialiser_GUI juce;
   takesTheRecordingAboveTheCrossover();
   pressesHarmonicsDownToTheNoise();
+  whatFollowsTheSpanDoesNotRingBackIntoIt();
   theChoiceIsSaved();
   joinsNotesBackToBack();
   std::printf("HighBandRestoreTests passed\n");

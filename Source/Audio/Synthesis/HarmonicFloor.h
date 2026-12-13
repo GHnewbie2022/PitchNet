@@ -34,7 +34,9 @@ constexpr int kMaxOrder = 13;
 /**
  * Where `weight` is 1 (in between, that share of it), `audio` loses the
  * harmonics of `pitchHz` under `topHz` to the level around them. Both are
- * per sample and cover the same span. False if cancelled.
+ * per sample and cover the same span. What is taken off is found in the
+ * audio under the weight alone, and comes off there alone: nothing outside
+ * it is heard in the result. False if cancelled.
  */
 inline bool flatten(std::vector<float> &audio, const std::vector<float> &weight,
                     int sampleRate, double pitchHz, double topHz,
@@ -101,7 +103,15 @@ inline bool flatten(std::vector<float> &audio, const std::vector<float> &weight,
     for (int i = 0; i < size; ++i)
     {
       const int n = from + start + i;
-      const float sample = n >= 0 && n < length ? audio[static_cast<size_t>(n)] : 0.0f;
+      // Only what is to be changed is looked at: a frame that reached
+      // past it took in the vowel after the consonant, pressed that
+      // vowel's harmonics down too, and what it took off rang back through
+      // the frame - 15 dB over the recording under 1 kHz for the 15 ms
+      // before the "i" of 六等星 at 109.2 s (the user: the onset smeared,
+      // 2026-12-13).
+      const float sample = n >= 0 && n < length
+                               ? audio[static_cast<size_t>(n)] * weight[static_cast<size_t>(n)]
+                               : 0.0f;
       time[static_cast<size_t>(i)] = {sample * window[static_cast<size_t>(i)], 0.0f};
     }
     fft.perform(time.data(), spectrum.data(), false);
@@ -150,7 +160,7 @@ inline bool flatten(std::vector<float> &audio, const std::vector<float> &weight,
       continue;
     const auto at = static_cast<size_t>(i - from);
     auto &sample = audio[static_cast<size_t>(i)];
-    sample += w * (sum[at] / std::max(norm[at], 1.0e-9f) - sample);
+    sample += w * (sum[at] / std::max(norm[at], 1.0e-9f) - w * sample);
   }
   return true;
 }

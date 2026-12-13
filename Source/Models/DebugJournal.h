@@ -105,7 +105,7 @@ struct NoteState
 struct Splice
 {
     int at = 0;
-    juce::String kind; // "left", "right", "reset-edge"
+    juce::String kind; // "left", "right", "handover"; "handover out of phase", "handover out of level" (lag: where it would agree, angle: how well it agrees now)
     double lag = 0.0, angle = 0.0;
 };
 

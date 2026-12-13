@@ -225,7 +225,14 @@ public:
     //      curve stops climbing at, not the first timeline frame of the one
     //      the voice arrives in (stretched, a value part way up: 六等星 1.40x
     //      78.55 and 79.88 s, the pitch heard split, the user, 2026-12-12).
-    static constexpr int SYNTH_RULES = 7;
+    //   8: every handover between the render and the recording is checked
+    //      (HandoverCheck.h): moved to where the two are as loud under
+    //      1 kHz, lined up wherever a voice is on either side, each stretch
+    //      of render on its own and by the sound itself; and the voice tail
+    //      pressed down under a sibilant no longer rings back from the vowel
+    //      after it (六等星 1.40x, every note lowered 0.1: 78.54, 79.77,
+    //      109.2 and 152.31 s, the user, 2026-12-13).
+    static constexpr int SYNTH_RULES = 8;
     static constexpr int FIRST_WARP_FORMAT_VERSION = 6;
 
     /** True when the last fromJson()/fromBinaryArchive() call refused a
