@@ -1,6 +1,8 @@
 #include "IncrementalSynthesizer.h"
 #include "SpliceAlignment.h"
 #include "HandoverCheck.h"
+#include "PlayedMel.h"
+#include "BurstKeep.h"
 #include "BreathSibilanceProtection.h"
 #include "FormantShifter.h"
 #include "../BreathSibilanceAnalysis.h"
@@ -1049,7 +1051,16 @@ void IncrementalSynthesizer::runPass(ProgressCallback onProgress, CompleteCallba
   if (!usePsola) {
     melRange.assign(audioData.melSpectrogram.begin() + startFrame,
                     audioData.melSpectrogram.begin() + endFrame);
+    // Where the recording is warped the vocoder is given the mel of what
+    // the warp layer plays there (PlayedMel.h); the recording's mel read
+    // through the map stays only where the layer's audio does not reach.
     applyWarpToMel(*project, startFrame, endFrame, melRange);
+    if (!audioData.warpMap.isIdentity() &&
+        std::getenv("PITCHNET_MEL_THROUGH_MAP") == nullptr) {
+      MelSpectrogram melComputer(audioData.sampleRate, N_FFT, HOP_SIZE, NUM_MELS, FMIN, FMAX);
+      playedmel::read(melComputer, origWaveform.getReadPointer(0), totalOrigSamples,
+                      startFrame, endFrame, hopSize, N_FFT, melRange);
+    }
 
     if (melRange.empty()) {
       if (onComplete)
@@ -1603,6 +1614,8 @@ void IncrementalSynthesizer::runPass(ProgressCallback onProgress, CompleteCallba
           // where a neighbour's render covers it. The notes are then laid in
           // like a restored span: the render is dropped there, and at their
           // edges a neighbour's render is lined up with the R3 audio.
+          // What plays there with no edit, before R3's render is laid into it.
+          const std::vector<float> playedSegment = originalSegment;
           std::vector<std::pair<int, int>> rubberBandSamples;
           if (!rubberBandFrames.empty()) {
             const int ratioFrames = static_cast<int>(rubberBandRatio.size());
@@ -2662,6 +2675,50 @@ void IncrementalSynthesizer::runPass(ProgressCallback onProgress, CompleteCallba
             }
           }
 
+          // A burst is the recording's from top to bottom, whichever engine
+          // renders the note (BurstKeep.h): it has no pitch, the vocoder's
+          // own stands a few ms from the one put back above the crossover,
+          // and R3's comes with an echo ahead of it. `audio` gives way to
+          // `truth` through the bursts found in `truth`, samples [from, to).
+          const bool burstsKept = !usePsola && std::getenv("PITCHNET_RENDER_BURSTS") == nullptr;
+          const bool burstsPrinted = std::getenv("PITCHNET_BURST_LOG") != nullptr;
+          const auto keepBursts = [&](std::vector<float> &audio, const std::vector<float> &truth,
+                                      int from, int to) {
+            from = std::max(0, from);
+            to = std::min(to, static_cast<int>(std::min(audio.size(), truth.size())));
+            if (!burstsKept || to <= from)
+              return true;
+            std::vector<float> mine(audio.begin() + from, audio.begin() + to);
+            const std::vector<float> theirs(truth.begin() + from, truth.begin() + to);
+            const int frames = static_cast<int>(toneRecordedHz.size());
+            const auto periodAt = [&](int sample) {
+              const int frame = std::clamp((sample + from + hopSize / 2) / hopSize, 0, std::max(0, frames - 1));
+              for (int d = 0; d <= 3 && frames > 0; ++d)
+                for (const int f : {frame - d, frame + d})
+                  if (f >= 0 && f < frames && toneRecordedHz[static_cast<size_t>(f)] > 0.0f)
+                    return static_cast<double>(formantSampleRate) / toneRecordedHz[static_cast<size_t>(f)];
+              return 0.0;
+            };
+            auto bursts = burstkeep::find(theirs, formantSampleRate, periodAt);
+            if (std::getenv("PITCHNET_BURST_NARROW") == nullptr)
+              burstkeep::widen(bursts, mine, theirs, formantSampleRate, highsCrossoverHz, periodAt);
+            std::vector<float> whole, upper;
+            burstkeep::weights(bursts, static_cast<int>(mine.size()), formantSampleRate, whole, upper);
+            for (size_t i = 0; i < mine.size(); ++i)
+              mine[i] += whole[i] * (theirs[i] - mine[i]);
+            if (!highband::restore(mine, theirs, upper, formantSampleRate, capturedCancelFlag.get(),
+                                   burstkeep::kVoiceTopHz))
+              return false;
+            std::copy(mine.begin(), mine.end(), audio.begin() + from);
+            if (burstsPrinted)
+              for (const auto &burst : bursts)
+                std::printf("BURST %.4f s for %.1f ms %s\n",
+                            (startSample + from + burst.from) / static_cast<double>(formantSampleRate),
+                            (burst.to - burst.from) * 1000.0 / formantSampleRate,
+                            burst.whole ? "whole" : "above the voice");
+            return true;
+          };
+
           // What an edited vowel leaves under the sibilant after it: the
           // harmonics of the pitch it was recorded ending on go down to the
           // noise around them (BreathSibilanceProtection.h). On what is about
@@ -2674,6 +2731,23 @@ void IncrementalSynthesizer::runPass(ProgressCallback onProgress, CompleteCallba
             if (!harmonicfloor::flatten(committed, weight, formantSampleRate, span.pitchHz,
                                         breathsibilance::kVoiceTailTopHz,
                                         capturedCancelFlag.get())) {
+              if (currentJobId == jobId.load()) {
+                isBusy = false;
+                if (onComplete)
+                  juce::MessageManager::callAsync([onComplete]() { onComplete(false); });
+              }
+              return;
+            }
+          }
+
+          // After the tail is taken from under the sibilants: that works on
+          // windows of 46 to 186 ms, and a burst inside one came out with an
+          // echo ahead of it.
+          {
+            std::vector<float> played(committed.size(), 0.0f);
+            for (size_t i = 0; i < played.size() && i < playedSegment.size(); ++i)
+              played[i] = playedSegment[i] * sampleGain[i];
+            if (!keepBursts(committed, played, 0, static_cast<int>(committed.size()))) {
               if (currentJobId == jobId.load()) {
                 isBusy = false;
                 if (onComplete)
@@ -2723,8 +2797,19 @@ void IncrementalSynthesizer::runPass(ProgressCallback onProgress, CompleteCallba
             for (int channel = 0; channel < audioData.waveform.getNumChannels(); ++channel) {
               auto *destination = audioData.waveform.getWritePointer(channel, startSample);
               std::copy(destination, destination + samplesToWrite, standing.begin());
+              const std::vector<float> stood = standing;
               if (!harmonicfloor::flatten(standing, weight, formantSampleRate, span.pitchHz,
                                           breathsibilance::kVoiceTailTopHz))
+                break;
+              // The bursts in the run stay as they stood (see above).
+              int firstWeighted = samplesToWrite, lastWeighted = -1;
+              for (int sample = 0; sample < samplesToWrite; ++sample)
+                if (weight[static_cast<size_t>(sample)] > 0.0f) {
+                  firstWeighted = std::min(firstWeighted, sample);
+                  lastWeighted = sample;
+                }
+              if (!keepBursts(standing, stood, firstWeighted - formantSampleRate / 10,
+                              lastWeighted + formantSampleRate / 10))
                 break;
               for (int sample = 0; sample < samplesToWrite; ++sample)
                 if (weight[static_cast<size_t>(sample)] > 0.0f)

@@ -232,7 +232,17 @@ public:
     //      pressed down under a sibilant no longer rings back from the vowel
     //      after it (六等星 1.40x, every note lowered 0.1: 78.54, 79.77,
     //      109.2 and 152.31 s, the user, 2026-12-13).
-    static constexpr int SYNTH_RULES = 8;
+    //   9: where the recording is warped the vocoder is given the mel of
+    //      what the warp layer plays (PlayedMel.h), not the recording's mel
+    //      read through the map: a burst the layer keeps at its own speed
+    //      and place was rendered stretched and up to 20 ms early below the
+    //      crossover (少女レイ 1.40x, every note raised 0.1: t, k, b, d
+    //      smeared across the song, the user, 2026-12-13).
+    //  10: a burst is the recording's below the crossover too
+    //      (BurstKeep.h): the vocoder's own stood 1 to 10 ms from the one
+    //      put back above it, a consonant in two pieces (the user,
+    //      2026-12-13: "短子音被分頻點切割後上下落點不一致").
+    static constexpr int SYNTH_RULES = 10;
     static constexpr int FIRST_WARP_FORMAT_VERSION = 6;
 
     /** True when the last fromJson()/fromBinaryArchive() call refused a
