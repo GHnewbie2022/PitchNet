@@ -1565,6 +1565,26 @@ void IncrementalSynthesizer::runPass(ProgressCallback onProgress, CompleteCallba
             }
           }
 
+          // Debug: the vocoder's output as it came, 150 ms either side of
+          // PITCHNET_RAW_DUMP seconds, raw float32 into PITCHNET_RAW_DUMP_TO.
+          if (const char *rawAt = std::getenv("PITCHNET_RAW_DUMP"))
+            if (const char *rawTo = std::getenv("PITCHNET_RAW_DUMP_TO")) {
+              if (std::string(rawAt) == "all") {
+                const auto name = std::string(rawTo) + "." + std::to_string(startSample);
+                if (FILE *file = std::fopen(name.c_str(), "wb")) {
+                  std::fwrite(synthesizedAudio.data(), sizeof(float), synthesizedAudio.size(), file);
+                  std::fclose(file);
+                }
+              }
+              const int centre = static_cast<int>(std::atof(rawAt) * formantSampleRate) - startSample;
+              const int half = static_cast<int>(0.15 * formantSampleRate);
+              if (std::string(rawAt) != "all" && centre - half >= 0 && centre + half < static_cast<int>(synthesizedAudio.size()))
+                if (FILE *file = std::fopen(rawTo, "wb")) {
+                  std::fwrite(synthesizedAudio.data() + (centre - half), sizeof(float), static_cast<size_t>(2 * half), file);
+                  std::fclose(file);
+                }
+            }
+
           // Advance the vocoder's output by its latency so it lines up with
           // the recording it is blended with. The range carries 24 frames of
           // context past the commit, so the tail filled in from the
@@ -3304,6 +3324,20 @@ void IncrementalSynthesizer::runPass(ProgressCallback onProgress, CompleteCallba
         if (adjustedF0Range[static_cast<size_t>(k)] > 0.0f)
           adjustedF0Range[static_cast<size_t>(k)] = pitch;
     }
+  }
+
+  // Debug: the pitch the vocoder is given, PITCHNET_F0_LOG="first,last" frames.
+  if (const char *range = std::getenv("PITCHNET_F0_LOG")) {
+    int first = 0, last = 0;
+    if (std::sscanf(range, "%d,%d", &first, &last) == 2)
+      for (int frame = std::max(first, startFrame); frame <= last && frame < endFrame; ++frame) {
+        const float hz = adjustedF0Range[static_cast<size_t>(frame - startFrame)];
+        const auto &recordedF0 = audioData.denseF0.empty() ? audioData.f0 : audioData.denseF0;
+        const float was = interpolateF0(recordedF0, warp::sourceFrameAt(audioData, frame));
+        std::fprintf(stderr, "F0 %d %.4f s %.3f recorded %.3f (region %d..%d)\n", frame, frame * 512.0 / 44100.0,
+                     hz > 0.0f ? 69.0 + 12.0 * std::log2(hz / 440.0) : 0.0,
+                     was > 0.0f ? 69.0 + 12.0 * std::log2(was / 440.0) : 0.0, startFrame, endFrame);
+      }
   }
 
   if (usePsola) {
