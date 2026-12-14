@@ -245,7 +245,11 @@ public:
     //      (BurstKeep.h): the vocoder's own stood 1 to 10 ms from the one
     //      put back above it, a consonant in two pieces (the user,
     //      2026-12-13: "短子音被分頻點切割後上下落點不一致").
-    static constexpr int SYNTH_RULES = 10;
+    //  11: the recording is put back from lower while the voice under the
+    //      track's crossover has no pitch (PitchlessBands.h): a note dying
+    //      away into its breath had the breath rendered as harmonics (煙幕
+    //      1.40x 4:48.724, the user, 2026-12-14: "電感").
+    static constexpr int SYNTH_RULES = 11;
     static constexpr int FIRST_WARP_FORMAT_VERSION = 6;
 
     /** True when the last fromJson()/fromBinaryArchive() call refused a

@@ -93,12 +93,15 @@ inline std::vector<float> outside(std::vector<std::pair<int, int>> ranges, int s
  * `render` takes the recording's band above the crossover where `weight` is
  * 1 (in between, that share of it): render += weight * highpass(recording -
  * render). All three are per sample and cover the same span. False if
- * cancelled.
+ * cancelled. The crossover is asked for frame by frame, by the sample the
+ * frame is centred on: it comes down while the voice under the track's own
+ * has no pitch (PitchlessBands.h).
  */
-inline bool restore(std::vector<float> &render, const std::vector<float> &recording,
-                    const std::vector<float> &weight, int sampleRate,
-                    const std::atomic<bool> *cancel = nullptr,
-                    double crossoverHz = kCrossoverHz, double halfWidthHz = kHalfWidthHz)
+template <typename CrossoverAt>
+inline bool restoreFrom(std::vector<float> &render, const std::vector<float> &recording,
+                        const std::vector<float> &weight, int sampleRate,
+                        const std::atomic<bool> *cancel, CrossoverAt &&crossoverAt,
+                        double halfWidthHz = kHalfWidthHz)
 {
   const int length = static_cast<int>(
       std::min({render.size(), recording.size(), weight.size()}));
@@ -119,16 +122,23 @@ inline bool restore(std::vector<float> &render, const std::vector<float> &record
   for (int i = 0; i < kFftSize; ++i)
     window[static_cast<size_t>(i)] = static_cast<float>(
         0.5 - 0.5 * std::cos(2.0 * juce::MathConstants<double>::pi * i / kFftSize));
-  // The share of each bin that comes from the recording.
+  // The share of each bin that comes from the recording, for the crossover
+  // of the frame at hand (centred on the sample asked about).
   std::vector<float> high(static_cast<size_t>(kFftSize), 0.0f);
-  for (int k = 0; k < kFftSize; ++k)
-  {
-    const double hz = static_cast<double>(std::min(k, kFftSize - k)) * sampleRate / kFftSize;
-    const double x = std::clamp((hz - (crossoverHz - halfWidthHz)) / (2.0 * halfWidthHz),
-                                0.0, 1.0);
-    const double s = std::sin(x * juce::MathConstants<double>::halfPi);
-    high[static_cast<size_t>(k)] = static_cast<float>(s * s);
-  }
+  double highFor = -1.0;
+  const auto setHigh = [&](double crossoverHz) {
+    if (crossoverHz == highFor)
+      return;
+    highFor = crossoverHz;
+    for (int k = 0; k < kFftSize; ++k)
+    {
+      const double hz = static_cast<double>(std::min(k, kFftSize - k)) * sampleRate / kFftSize;
+      const double x = std::clamp((hz - (crossoverHz - halfWidthHz)) / (2.0 * halfWidthHz),
+                                  0.0, 1.0);
+      const double s = std::sin(x * juce::MathConstants<double>::halfPi);
+      high[static_cast<size_t>(k)] = static_cast<float>(s * s);
+    }
+  };
 
   // Whole frames from a window before the first weighted sample to a window
   // past the last, so every weighted sample is covered by four frames.
@@ -153,6 +163,7 @@ inline bool restore(std::vector<float> &render, const std::vector<float> &record
       time[static_cast<size_t>(i)] = {difference * window[static_cast<size_t>(i)], 0.0f};
     }
     fft.perform(time.data(), spectrum.data(), false);
+    setHigh(crossoverAt(from + start + kFftSize / 2));
     for (int k = 0; k < kFftSize; ++k)
       spectrum[static_cast<size_t>(k)] *= high[static_cast<size_t>(k)];
     fft.perform(spectrum.data(), time.data(), true);
@@ -172,5 +183,15 @@ inline bool restore(std::vector<float> &render, const std::vector<float> &record
     render[static_cast<size_t>(i)] += w * sum[at] / std::max(norm[at], 1.0e-9f);
   }
   return true;
+}
+
+/** restoreFrom() with one crossover for the whole span. */
+inline bool restore(std::vector<float> &render, const std::vector<float> &recording,
+                    const std::vector<float> &weight, int sampleRate,
+                    const std::atomic<bool> *cancel = nullptr,
+                    double crossoverHz = kCrossoverHz, double halfWidthHz = kHalfWidthHz)
+{
+  return restoreFrom(render, recording, weight, sampleRate, cancel,
+                     [crossoverHz](int) { return crossoverHz; }, halfWidthHz);
 }
 } // namespace highband

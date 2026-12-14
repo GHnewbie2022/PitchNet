@@ -13,6 +13,7 @@
 #include "RubberBandShift.h"
 #include "HarmonicFloor.h"
 #include "HighBandRestore.h"
+#include "PitchlessBands.h"
 #include "HighsCrossover.h"
 #include "RenderReach.h"
 #include "ResetSpans.h"
@@ -2664,8 +2665,24 @@ void IncrementalSynthesizer::runPass(ProgressCallback onProgress, CompleteCallba
                   originalSegment[static_cast<size_t>(i)] * sampleGain[static_cast<size_t>(i)];
             const auto share = highband::outside(ownHighsFrames, capturedStartFrame, total,
                                                  hopSize, std::max(1, formantSampleRate / 100));
-            if (!highband::restore(committed, recorded, share, formantSampleRate,
-                                   capturedCancelFlag.get(), highsCrossoverHz)) {
+            // The crossover comes down from the track's while the voice under
+            // it has no pitch (PitchlessBands.h): a note dying away into its
+            // breath. PITCHNET_HIGHS_FIXED keeps the track's throughout (what
+            // it was up to SYNTH_RULES 10).
+            std::vector<float> crossovers;
+            if (std::getenv("PITCHNET_HIGHS_FIXED") == nullptr)
+              crossovers = pitchless::crossovers(recorded, formantSampleRate, highsCrossoverHz,
+                                                 capturedCancelFlag.get());
+            if (std::getenv("PITCHNET_HIGHS_LOG") != nullptr)
+              for (size_t f = 0; f < crossovers.size(); ++f)
+                if (crossovers[f] < highsCrossoverHz && share[std::min(share.size() - 1, f * pitchless::kHop)] > 0.0f)
+                  std::printf("HIGHS %.4f s from %.0f Hz\n",
+                              (startSample + static_cast<double>(f) * pitchless::kHop) / formantSampleRate,
+                              crossovers[f]);
+            if (!highband::restoreFrom(committed, recorded, share, formantSampleRate,
+                                       capturedCancelFlag.get(), [&](int centre) {
+                                         return pitchless::at(crossovers, centre, highsCrossoverHz);
+                                       })) {
               if (currentJobId == jobId.load()) {
                 isBusy = false;
                 if (onComplete)
