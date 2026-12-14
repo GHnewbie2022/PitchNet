@@ -163,8 +163,8 @@ inline void add(std::vector<Burst> &bursts, Burst burst, int sampleRate)
  * step, a line from top to bottom 20 ms before the burst that neither had.
  * So under kVoiceTopHz it is the recording's only from where the closure is
  * quietest to where the lows have a pitch again, and only where the burst
- * is louder down there than any voice under it (a second record, `whole`
- * true, inside the first). The records come back all of the first kind,
+ * is louder down there than any voice under it, and is not that voice going
+ * on (a second record, `whole` true, inside the first). The records come back all of the first kind,
  * then all of the second.
  */
 template <typename PeriodAt>
@@ -299,7 +299,34 @@ std::vector<Burst> find(const std::vector<float> &recorded, int sampleRate, Peri
       // murmur at -50 dB is no reason to leave the burst's lows to the
       // render (少女レイ: every "t" the user marked had one, and came out
       // split at 1 kHz instead of at the crossover).
-      if (voiced)
+      // ... or the voice itself going on through the rise: a vowel opening
+      // out of an "m" or an "n", or its own first periods after a "t", rise
+      // like a burst above kVoiceTopHz and are louder down here than the
+      // murmur before them, and are that voice all the same - what stands
+      // from the rise on is what stood one period back, twice over half a
+      // period apart. The recording put in under those met the render's
+      // voice out of step for a few ms in the middle of it (the user,
+      // 2026-12-14, 晚餐歌 1.40x lowered 0.1: "母音的頭卡一下", 15 places in
+      // one chorus). A burst's own lows are like nothing before them.
+      // Asked on its own: the voice may have started a period or two
+      // before the rise (the "a" of a "ta", 15 ms after the "t"), too late
+      // for the 5 ms before it to be like the 5 before those.
+      bool goesOn = false;
+      if (periodAt(start * step) > 0.0)
+      {
+        const int slack = std::max(1, static_cast<int>(std::ceil(lag * kPeriodSlack)));
+        const auto likeBack = [&](int from) {
+          double most = -1.0;
+          for (int l = lag - slack; l <= lag + slack; ++l)
+            if (l >= 2)
+              most = std::max(most, alike(low, from, -l, lag));
+          return most;
+        };
+        goesOn = likeBack(start * step) >= kPitchedAlike && likeBack(start * step + lag / 2) >= kPitchedAlike;
+      }
+      if (goesOn)
+        voiced = true;
+      else if (voiced)
       {
         double loudest = 0.0;
         for (int at = start * step; at + window <= total && at <= (start + rise) * step; at += step)
@@ -443,6 +470,41 @@ inline void weights(const std::vector<Burst> &bursts, int total, int sampleRate,
       auto &weight = burst.whole ? whole : upper;
       weight[static_cast<size_t>(i)] = std::max(weight[static_cast<size_t>(i)], w);
     }
+  }
+}
+
+/**
+ * The render's share of each sample (1 all of it, 0 the recording) with the
+ * bursts that are the recording's at every frequency (`whole`, from
+ * weights()) taken out of it, so that each is a handover the caller places,
+ * lines up and judges like any other. What is left of the render between
+ * such a burst and the next stretch of recording, shorter than a sung voice
+ * lasts, goes with them: 5 ms of it between a burst and a note kept as
+ * recorded had three handovers to line up within 11 ms, and the last could
+ * not be (晚餐歌 at 134.66 s).
+ */
+inline void yield(std::vector<float> &share, const std::vector<float> &whole, int sampleRate)
+{
+  constexpr float kGone = 0.02f;
+  const int total = static_cast<int>(std::min(share.size(), whole.size()));
+  for (int i = 0; i < total; ++i)
+    share[static_cast<size_t>(i)] *= 1.0f - whole[static_cast<size_t>(i)];
+  const int shortest = static_cast<int>(kShortestVoiceSeconds * sampleRate);
+  int i = 0;
+  while (i < total)
+  {
+    if (share[static_cast<size_t>(i)] <= kGone)
+    {
+      ++i;
+      continue;
+    }
+    const int from = i;
+    bool atBurst = from > 0 && whole[static_cast<size_t>(from - 1)] > 0.0f;
+    for (; i < total && share[static_cast<size_t>(i)] > kGone; ++i)
+      atBurst = atBurst || whole[static_cast<size_t>(i)] > 0.0f;
+    atBurst = atBurst || (i < total && whole[static_cast<size_t>(i)] > 0.0f);
+    if (atBurst && from > 0 && i < total && i - from < shortest)
+      std::fill(share.begin() + from, share.begin() + i, 0.0f);
   }
 }
 } // namespace burstkeep

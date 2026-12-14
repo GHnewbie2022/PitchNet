@@ -292,13 +292,17 @@ struct Verdict
   bool ok() const { return !outOfLevel && !outOfPhase; }
 };
 
+/** Both of them heard: where the quieter is under kHeardDb a notch between
+ *  the two is not, and nothing is lined up for it. */
+inline bool bothHeard(const Measure &m) { return std::min(m.renderDb, m.recordedDb) >= kHeardDb; }
+
 inline Verdict verdict(const Measure &m)
 {
   Verdict v;
   v.outOfLevel = std::max(m.renderLowDb, m.recordedLowDb) >= kHeardDb &&
                  std::abs(m.renderLowDb - m.recordedLowDb) > kSameSoundDb;
   v.outOfPhase = std::max(m.renderPeriodic, m.recordedPeriodic) >= kVoiceAlike &&
-                 m.best >= kAlignable && m.agreement < kInPhase &&
+                 bothHeard(m) && m.best >= kAlignable && m.agreement < kInPhase &&
                  m.best - m.agreement >= kToGain;
   return v;
 }
@@ -315,7 +319,11 @@ inline Verdict verdict(const Measure &m)
  * `nearAngle` and held within [angleLow, angleHigh]. Of the shifts that
  * agree within `asGood` of the best, the one nearest `nearLag` is taken: in
  * a voice every period further is as good, and the nearest costs the least
- * glide. `score` is the agreement there, -1 to 1 (0 where either is silent).
+ * glide. `score` is the agreement there, -1 to 1 (0 where either is silent):
+ * twice what the two have in common over what they hold together, so a
+ * shift at which one is louder than the other scores less than one at which
+ * they are as loud (`levelBlind`: the correlation alone, as it was up to
+ * SYNTH_RULES 11).
  */
 struct Fit
 {
@@ -326,7 +334,7 @@ struct Fit
 
 inline Fit fit(const float *against, const float *render, const float *renderHilbert, int total,
                int centre, int half, double lagLow, double lagHigh, double angleLow, double angleHigh,
-               double nearLag, double nearAngle, double asGood)
+               double nearLag, double nearAngle, double asGood, bool levelBlind = false)
 {
   Fit none;
   none.lag = std::clamp(nearLag, lagLow, lagHigh);
@@ -373,7 +381,12 @@ inline Fit fit(const float *against, const float *render, const float *renderHil
     Fit one;
     one.lag = std::clamp(static_cast<double>(lag), lagLow, lagHigh);
     one.angle = angle;
-    one.score = (a * std::cos(angle) + b * std::sin(angle)) / std::sqrt(theirs * ours);
+    // As the two would mix, levels and all: 1 only where they line up and
+    // are as loud. By the correlation alone a vowel coming in lined up as
+    // well two periods early, where it was 10 dB louder than the recording
+    // it met (晚餐歌 at 142.37 s, once a burst's end was a handover too).
+    one.score = levelBlind ? (a * std::cos(angle) + b * std::sin(angle)) / std::sqrt(theirs * ours)
+                           : 2.0 * (a * std::cos(angle) + b * std::sin(angle)) / (theirs + ours);
     best = std::max(best, one.score);
     all.push_back(one);
   }

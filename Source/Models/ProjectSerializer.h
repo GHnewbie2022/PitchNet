@@ -252,7 +252,21 @@ public:
     //      track's crossover has no pitch (PitchlessBands.h): a note dying
     //      away into its breath had the breath rendered as harmonics (煙幕
     //      1.40x 4:48.724, the user, 2026-12-14: "電感").
-    static constexpr int SYNTH_RULES = 11;
+    //  12: a burst kept at every frequency is a handover like the rest
+    //      (placed, lined up, judged), the lows stay the render's where the
+    //      voice goes on through the rise (an "m" opening into a vowel, a
+    //      vowel's own first periods), and nothing unheard is lined up
+    //      (BurstKeep.h, HandoverCheck.h): the head of a vowel broke at its
+    //      fundamental, 15 places in one chorus (the user, 2026-12-14).
+    //  13: what one shift and one angle leave between the render and what
+    //      it hands over to is taken up partial by partial
+    //      (HandoverPartials.h): the vocoder handing over to a note rendered
+    //      by Rubber Band left the fundamental 59 degrees apart, three
+    //      periods a semitone flat (the user, 2026-12-14: "a 中間抖了一下").
+    //  14: only where the two have one period (HandoverPartials.h): the
+    //      head of a vowel after a burst, periods of 194 and 488 samples,
+    //      had its first periods changed.
+    static constexpr int SYNTH_RULES = 14;
     static constexpr int FIRST_WARP_FORMAT_VERSION = 6;
 
     /** True when the last fromJson()/fromBinaryArchive() call refused a

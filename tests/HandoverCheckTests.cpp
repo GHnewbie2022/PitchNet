@@ -95,6 +95,23 @@ void aVoiceHalfAPeriodOffIsOutOfPhase()
   CHECK(handover::verdict(off).outOfPhase);
   CHECK(!handover::verdict(off).outOfLevel);
 
+  // The same two under what is heard: nothing to call out of phase, and
+  // nothing to line up (the shift would be carried by all the render that
+  // follows).
+  {
+    auto faintLate = late, faintRecorded = recorded;
+    for (auto &v : faintLate)
+      v *= 0.002f;
+    for (auto &v : faintRecorded)
+      v *= 0.002f;
+    const auto faint = handover::measure(faintLate.data(), faintRecorded.data(), share, kTotal, span, kRate, kRate / 140);
+    std::printf("  the same, faint: render %.1f dB, recording %.1f dB\n", faint.renderDb, faint.recordedDb);
+    CHECK(faint.best > 0.9 && faint.agreement < 0.0);
+    CHECK(!handover::bothHeard(faint));
+    CHECK(!handover::verdict(faint).outOfPhase);
+    CHECK(handover::bothHeard(off));
+  }
+
   const auto in = handover::measure(recorded.data(), recorded.data(), share, kTotal, span, kRate, kRate / 140);
   CHECK(in.agreement > 0.99);
   CHECK(handover::verdict(in).ok());
@@ -227,6 +244,34 @@ void theFitFindsTheShiftNearestItsNeighbour()
   const auto none = handover::fit(silence.data(), render.data(), turned.data(), kTotal, centre, half,
                                   -300.0, 300.0, 0.0, 0.0, 25.0, 0.0, 0.03);
   CHECK(none.lag == 25.0 && none.score == 0.0);
+
+  // A vowel coming in, half as loud again each period, the render 20
+  // samples early. Two periods earlier still it lines up as well and is more
+  // than twice as loud as what it meets: by the correlation that shift is
+  // as good (and, the nearer one to the neighbour's, was taken); by the mix
+  // it is not.
+  {
+    const double grow = std::log(1.5) / period;
+    auto rising = recorded, risingRender = render;
+    const auto plain = voice(f0), early = voice(f0, -20.0);
+    for (int i = 0; i < kTotal; ++i)
+    {
+      const double level = 0.05 * std::exp(grow * (i - centre));
+      rising[static_cast<size_t>(i)] = static_cast<float>(level * plain[static_cast<size_t>(i)]);
+      risingRender[static_cast<size_t>(i)] =
+          static_cast<float>(0.05 * std::exp(grow * (i + 20 - centre)) * early[static_cast<size_t>(i)]);
+    }
+    const double wrong = 20.0 - 2.0 * period;
+    const auto blind = handover::fit(rising.data(), risingRender.data(), turned.data(), kTotal, centre, half,
+                                     -300.0, 300.0, 0.0, 0.0, wrong, 0.0, 0.03, true);
+    const auto seeing = handover::fit(rising.data(), risingRender.data(), turned.data(), kTotal, centre, half,
+                                      -300.0, 300.0, 0.0, 0.0, wrong, 0.0, 0.03);
+    std::printf("  a vowel coming in: by the correlation lag %+.0f (%.3f), by the mix lag %+.0f (%.3f)\n",
+                blind.lag, blind.score, seeing.lag, seeing.score);
+    CHECK(std::abs(blind.lag - wrong) <= 1.5);
+    CHECK(std::abs(seeing.lag - 20.0) <= 1.0);
+    CHECK(seeing.score > 0.98);
+  }
 }
 
 // 7. How far a shift is looked for: three quarters of a voice's period, all

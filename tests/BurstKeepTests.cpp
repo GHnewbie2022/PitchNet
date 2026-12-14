@@ -117,6 +117,50 @@ int main()
     const auto found = burstkeep::find(x, kRate, period);
     CHECK(later(found).size() == 1 && later(found, true).size() == 1);
   }
+  // 2c. a vowel opening out of an "m": the murmur under 500 Hz, then the
+  //     whole voice, 12 dB louder under 1 kHz than the murmur was. It rises
+  //     like a burst above 1 kHz and is that voice going on: under 1 kHz
+  //     nothing is the recording's (the user, 2026-12-14: the head of the
+  //     vowel broke where it was).
+  {
+    auto x = blank(500);
+    voice(x, 0, 250, 500.0);
+    for (int times = 0; times < 4; ++times)
+      voice(x, 250, 500);
+    const auto found = burstkeep::find(x, kRate, period);
+    std::printf("  m into a: %zu above, %zu whole\n", later(found).size(), later(found, true).size());
+    CHECK(later(found).size() == 1 && later(found, true).empty());
+  }
+  // 2d. the same rise with noise under it in place of the voice going on
+  //     (a "t" after a murmur as loud as that "m"): the lows are the
+  //     recording's.
+  {
+    auto x = blank(500);
+    voice(x, 0, 250, 500.0);
+    noise(x, 250, 262, 0.3);
+    voice(x, 262, 500);
+    const auto found = burstkeep::find(x, kRate, period);
+    std::printf("  t after a murmur: %zu above, %zu whole\n", later(found).size(), later(found, true).size());
+    CHECK(later(found, true).size() == 1);
+  }
+  // 2e. a vowel's own first periods after a "t": the voice starts two
+  //     periods before its highs rise. The burst's lows are the recording's,
+  //     the vowel's are not.
+  {
+    auto x = blank(500);
+    voice(x, 0, 200);
+    noise(x, 240, 245, 0.3);
+    voice(x, 260, 270, 500.0);
+    for (int times = 0; times < 4; ++times)
+      voice(x, 270, 500);
+    const auto under = later(burstkeep::find(x, kRate, period), true);
+    std::printf("  ta: %zu whole", under.size());
+    for (const auto &u : under)
+      std::printf(" [%.1f, %.1f) ms", u.from * 1000.0 / kRate, u.to * 1000.0 / kRate);
+    std::printf("\n");
+    CHECK(under.size() == 1);
+    CHECK(under[0].to <= ms(264));
+  }
   // 3. a held vowel has none: each of its pulses rises as fast as a burst
   //    does, and was there one period ago.
   {
@@ -190,6 +234,31 @@ int main()
     CHECK(upper[static_cast<size_t>(ms(200) - 10)] > 0.0f && upper[static_cast<size_t>(ms(200) - 10)] < 1.0f);
     CHECK(whole[static_cast<size_t>(ms(98))] > 0.0f && whole[static_cast<size_t>(ms(98))] < 1.0f);
     CHECK(whole[static_cast<size_t>(ms(95))] == 0.0f && whole[static_cast<size_t>(ms(115))] == 0.0f);
+  }
+  // 8. the render's share gives way to the bursts kept at every frequency,
+  //    and a sliver of render left between one and a stretch of recording
+  //    goes with it; one long enough to be a voice stays, and so does a
+  //    sliver no burst is at.
+  {
+    std::vector<float> share(static_cast<size_t>(ms(400)), 1.0f), whole(share.size(), 0.0f);
+    for (int i = ms(110); i < ms(150); ++i)
+      share[static_cast<size_t>(i)] = 0.0f; // kept as recorded
+    for (int i = ms(100); i < ms(104); ++i)
+      whole[static_cast<size_t>(i)] = 1.0f; // 6 ms of render after it, then the recording
+    for (int i = ms(200); i < ms(210); ++i)
+      whole[static_cast<size_t>(i)] = 1.0f;
+    for (int i = ms(300); i < ms(320); ++i)
+      share[static_cast<size_t>(i)] = 0.0f;
+    for (int i = ms(325); i < ms(340); ++i)
+      share[static_cast<size_t>(i)] = 0.0f; // 5 ms of render between two stretches, no burst there
+    auto yielded = share;
+    burstkeep::yield(yielded, whole, kRate);
+    CHECK(yielded[static_cast<size_t>(ms(102))] == 0.0f);
+    CHECK(yielded[static_cast<size_t>(ms(107))] == 0.0f);
+    CHECK(yielded[static_cast<size_t>(ms(205))] == 0.0f);
+    CHECK(yielded[static_cast<size_t>(ms(180))] == 1.0f && yielded[static_cast<size_t>(ms(215))] == 1.0f);
+    CHECK(yielded[static_cast<size_t>(ms(322))] == 1.0f);
+    CHECK(yielded[static_cast<size_t>(ms(50))] == 1.0f);
   }
   std::printf("BurstKeepTests passed\n");
   return 0;

@@ -3,6 +3,7 @@
 #include "HandoverCheck.h"
 #include "PlayedMel.h"
 #include "BurstKeep.h"
+#include "HandoverPartials.h"
 #include "BreathSibilanceProtection.h"
 #include "FormantShifter.h"
 #include "../BreathSibilanceAnalysis.h"
@@ -2149,6 +2150,47 @@ void IncrementalSynthesizer::runPass(ProgressCallback onProgress, CompleteCallba
           // What the render is mixed with: where some of it is kept, that
           // (a restored note has its own gains); elsewhere the recording with
           // the notes' gains, as it would be kept.
+          //
+          // A burst kept from top to bottom (BurstKeep.h, put in further
+          // down, after everything that works on long windows) is a handover
+          // like any other: the render gives way to the recording under
+          // 1 kHz and comes back at the head of the vowel after it. Until
+          // SYNTH_RULES 12 that was done after this check and the alignment
+          // below, so the render came back wherever its own phase happened
+          // to stand - a break in the fundamental at the head of a vowel
+          // (the user, 2026-12-14, 晚餐歌 1.40x lowered 0.1). Its share goes
+          // into `renderShare` here: the handover is placed, lined up and
+          // judged with the rest.
+          const bool burstsKept = !usePsola && std::getenv("PITCHNET_RENDER_BURSTS") == nullptr;
+          const auto recordedPeriodAt = [&](int sample) {
+            const int frames = static_cast<int>(toneRecordedHz.size());
+            const int frame = std::clamp((sample + hopSize / 2) / hopSize, 0, std::max(0, frames - 1));
+            for (int d = 0; d <= 3 && frames > 0; ++d)
+              for (const int f : {frame - d, frame + d})
+                if (f >= 0 && f < frames && toneRecordedHz[static_cast<size_t>(f)] > 0.0f)
+                  return static_cast<double>(formantSampleRate) / toneRecordedHz[static_cast<size_t>(f)];
+            return 0.0;
+          };
+          if (burstsKept && std::getenv("PITCHNET_BURST_UNCHECKED") == nullptr) {
+            std::vector<float> played(static_cast<size_t>(samplesToWrite), 0.0f);
+            for (size_t i = 0; i < played.size() && i < playedSegment.size(); ++i)
+              played[i] = playedSegment[i] * sampleGain[i];
+            const auto bursts = burstkeep::find(played, formantSampleRate, recordedPeriodAt);
+            std::vector<float> whole, upper;
+            burstkeep::weights(bursts, samplesToWrite, formantSampleRate, whole, upper);
+            const std::vector<float> shareWas = renderShare;
+            burstkeep::yield(renderShare, whole, formantSampleRate);
+            for (int i = 0; i < samplesToWrite; ++i) {
+              const auto index = static_cast<size_t>(i);
+              if (renderShare[index] == shareWas[index])
+                continue;
+              const float heard = shareWas[index] < 0.98f
+                                      ? keptOriginal[index] / (1.0f - shareWas[index])
+                                      : originalSegment[index] * sampleGain[index];
+              keptOriginal[index] = (1.0f - renderShare[index]) * heard;
+              targetSegment[index] = renderShare[index] * synthGained[index] + keptOriginal[index];
+            }
+          }
           std::vector<float> recordedHeard(static_cast<size_t>(samplesToWrite));
           for (int i = 0; i < samplesToWrite; ++i) {
             const auto index = static_cast<size_t>(i);
@@ -2353,6 +2395,7 @@ void IncrementalSynthesizer::runPass(ProgressCallback onProgress, CompleteCallba
               const char *kind = "hold";
               double need = -300.0; // dB: how loud the quieter of the two is
               bool placed = false;
+              int renderLies = 0;   // -1: before the handover, +1: after it
             };
             const auto loudness = [&](const float *x, int centre, int half) {
               double energy = 0.0;
@@ -2389,6 +2432,7 @@ void IncrementalSynthesizer::runPass(ProgressCallback onProgress, CompleteCallba
             std::vector<Anchor> met; // where the render meets something
             if (auto left = edge(leftCenter, fadeLeft); left.against != nullptr) {
               left.kind = "left";
+              left.renderLies = 1;
               met.push_back(left);
             }
             if (handoversChecked)
@@ -2402,6 +2446,14 @@ void IncrementalSynthesizer::runPass(ProgressCallback onProgress, CompleteCallba
                                                  samplesToWrite, span, formantSampleRate, kMaxPeriodLag);
                 if (std::max(m.renderPeriodic, m.recordedPeriodic) < kVoiceAlike || m.best < kAlignable)
                   continue;
+                // Nor has one that is not heard: the quieter of the two under
+                // kHeardDb leaves no notch to hear, and its shift is carried
+                // by everything the stretch holds before the next anchor - a
+                // closure at -68 dB moved the "da" a second before it 5.4 ms
+                // off the recording's (晚餐歌 at 81.49 s, once the bursts'
+                // handovers were lined up as well).
+                if (!handover::bothHeard(m) && std::getenv("PITCHNET_ANCHOR_UNHEARD") == nullptr)
+                  continue;
                 Anchor anchor{centre, {}};
                 anchor.against = recordedHeard.data();
                 anchor.render = &synthGained;
@@ -2411,10 +2463,12 @@ void IncrementalSynthesizer::runPass(ProgressCallback onProgress, CompleteCallba
                                                splicealign::kMaxLagSamples, kMaxPeriodLag);
                 anchor.need = std::min(m.renderDb, m.recordedDb);
                 anchor.kind = "handover";
+                anchor.renderLies = span.renderComesIn ? 1 : -1;
                 met.push_back(anchor);
               }
             if (auto right = edge(rightCenter, fadeRight); right.against != nullptr) {
               right.kind = "right";
+              right.renderLies = -1;
               met.push_back(right);
             }
             // Between two anchors the shift and the angle glide, and a glide
@@ -2486,7 +2540,8 @@ void IncrementalSynthesizer::runPass(ProgressCallback onProgress, CompleteCallba
                 lagHigh = std::clamp(std::min(lagHigh, nearLag + anchor.reach), lagLow, double(kMaxPeriodLag));
                 const auto found = handover::fit(anchor.against, anchor.render->data(), anchor.hilbert->data(),
                                                  samplesToWrite, anchor.at, anchor.half, lagLow, lagHigh,
-                                                 angleLow, angleHigh, nearLag, nearAngle, kAsGood);
+                                                 angleLow, angleHigh, nearLag, nearAngle, kAsGood,
+                                                 std::getenv("PITCHNET_FIT_LEVEL_BLIND") != nullptr);
                 if (std::getenv("PITCHNET_HANDOVER_LOG") != nullptr) {
                   const auto freely = handover::fit(anchor.against, anchor.render->data(), anchor.hilbert->data(),
                                                     samplesToWrite, anchor.at, anchor.half, -anchor.reach,
@@ -2566,6 +2621,139 @@ void IncrementalSynthesizer::runPass(ProgressCallback onProgress, CompleteCallba
                   keptOriginal[static_cast<size_t>(sample)];
             }
 
+            // What one shift and one angle leave between the two is taken up
+            // partial by partial (HandoverPartials.h): the loudest handover
+            // first, each within the render that is its own - heard alone,
+            // and not already turned for another. Kept only where the
+            // handover then agrees better by the check's own measure (by
+            // more than kAsGood: within that, two alignments are as good as
+            // each other) and is judged no worse: measured first as the two
+            // are around it, and
+            // where that does not hold (they are something else either side),
+            // on what is mixed alone.
+            if (spliceAligned && handoversChecked && std::getenv("PITCHNET_HANDOVER_ONE_ANGLE") == nullptr) {
+              constexpr float kRenderAlone = 0.98f;
+              std::vector<char> turned(static_cast<size_t>(samplesToWrite), 0);
+              std::vector<size_t> order(met.size());
+              std::iota(order.begin(), order.end(), size_t{0});
+              std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+                return met[a].need > met[b].need;
+              });
+              std::vector<float> edgeShare, mixing, before;
+              for (const size_t k : order) {
+                const auto &anchor = met[k];
+                if (!anchor.placed || anchor.against == nullptr || anchor.renderLies == 0)
+                  continue;
+                const handover::Span span{std::max(0, anchor.at - anchor.half),
+                                          std::min(samplesToWrite - 1, anchor.at + anchor.half),
+                                          anchor.renderLies > 0};
+                if (span.to - span.from < 2)
+                  continue;
+                // How the two are mixed there. At the edge of what is
+                // rendered again that is the fade into what was there, and
+                // the render is heard with whatever is kept under it: alone
+                // there, or left be.
+                const std::vector<float> *share = &renderShare;
+                if (anchor.against == existingSamples) {
+                  if (renderShare[static_cast<size_t>(std::clamp(anchor.at, 0, samplesToWrite - 1))] < kRenderAlone)
+                    continue;
+                  edgeShare.assign(static_cast<size_t>(samplesToWrite), 1.0f);
+                  for (int i = span.from; i < span.to; ++i) {
+                    const float t = static_cast<float>(i - span.from) / static_cast<float>(span.to - span.from);
+                    edgeShare[static_cast<size_t>(i)] = smoothstep(anchor.renderLies > 0 ? t : 1.0f - t);
+                  }
+                  share = &edgeShare;
+                }
+                // From where the render is heard alone: the handover's own
+                // end is where its share has only begun to fall.
+                int edge = anchor.renderLies < 0 ? span.from : span.to;
+                const int far = anchor.renderLies < 0 ? span.to : span.from;
+                for (int step = 0; step < anchor.half && edge > 0 && edge < samplesToWrite - 1 &&
+                                   renderShare[static_cast<size_t>(edge)] < kRenderAlone;
+                     ++step)
+                  edge += anchor.renderLies;
+                const auto was = handover::measure(heardRender.data(), anchor.against, *share,
+                                                   samplesToWrite, span, formantSampleRate, kMaxPeriodLag);
+                if (std::min(was.renderPeriodic, was.recordedPeriodic) < kVoiceAlike || !handover::bothHeard(was))
+                  continue;
+                // The partials of one sound, lined up as far as a shift can:
+                // where the two are out of level they are not the same sound
+                // (少女レイ at 46.88 s, periods of 122 and 132 samples), and
+                // where a shift would gain (kToGain: this handover gave way
+                // to a louder one, 六等星 at 40.73 s, two periods off) there
+                // is no alignment for anything to be left of.
+                if (handover::verdict(was).outOfLevel || was.best - was.agreement >= handover::kToGain)
+                  continue;
+                // Nor are they one sound with two periods.
+                if (!handoverpartials::onePeriod(was.renderPeriod, was.recordedPeriod))
+                  continue;
+                int room = 0;
+                for (int i = edge; i >= std::max(0, firstSample) && i < lastSample; i += anchor.renderLies) {
+                  if (renderShare[static_cast<size_t>(i)] < kRenderAlone || turned[static_cast<size_t>(i)])
+                    break;
+                  ++room;
+                }
+                const int low = std::max(0, anchor.renderLies < 0 ? edge - room : std::min(edge, far));
+                const int high = std::min(samplesToWrite, anchor.renderLies < 0 ? std::max(edge, far) : edge + room);
+                if (high <= low)
+                  continue;
+                before.assign(heardRender.begin() + low, heardRender.begin() + high);
+                const double period = 0.5 * (was.renderPeriod + was.recordedPeriod);
+                const auto wasJudged = handover::verdict(was);
+                int reach = 0;
+                const char *by = "";
+                handover::Measure now;
+                for (const bool mixedOnly : {false, true}) {
+                  if (mixedOnly) {
+                    mixing.assign(static_cast<size_t>(samplesToWrite), 0.0f);
+                    for (int i = span.from; i < span.to; ++i) {
+                      const float s = (*share)[static_cast<size_t>(i)];
+                      mixing[static_cast<size_t>(i)] = std::sqrt(std::max(0.0f, 4.0f * s * (1.0f - s)));
+                    }
+                  }
+                  const auto residual = handoverpartials::measure(anchor.against, heardRender.data(), samplesToWrite,
+                                                                  span.from, span.to, period,
+                                                                  mixedOnly ? mixing.data() : nullptr);
+                  bool stopped = false;
+                  reach = handoverpartials::apply(heardRender, residual, edge, far, anchor.renderLies, room,
+                                                  formantSampleRate, kMostGlide, kMostTurnHz,
+                                                  capturedCancelFlag.get(), &stopped);
+                  if (stopped) {
+                    if (currentJobId == jobId.load()) {
+                      isBusy = false;
+                      if (onComplete)
+                        juce::MessageManager::callAsync([onComplete]() { onComplete(false); });
+                    }
+                    return;
+                  }
+                  if (reach <= 0)
+                    continue;
+                  now = handover::measure(heardRender.data(), anchor.against, *share, samplesToWrite, span,
+                                          formantSampleRate, kMaxPeriodLag);
+                  const auto judged = handover::verdict(now);
+                  if (now.agreement > was.agreement + kAsGood && (wasJudged.outOfLevel || !judged.outOfLevel) &&
+                      (wasJudged.outOfPhase || !judged.outOfPhase)) {
+                    by = mixedOnly ? "what is mixed" : "around";
+                    break;
+                  }
+                  std::copy(before.begin(), before.end(), heardRender.begin() + low);
+                  reach = 0;
+                }
+                if (reach <= 0)
+                  continue;
+                for (int i = low; i < high; ++i) {
+                  turned[static_cast<size_t>(i)] = 1;
+                  committed[static_cast<size_t>(i)] =
+                      renderShare[static_cast<size_t>(i)] * heardRender[static_cast<size_t>(i)] +
+                      keptOriginal[static_cast<size_t>(i)];
+                }
+                if (std::getenv("PITCHNET_HANDOVER_LOG") != nullptr)
+                  std::fprintf(stderr, "PARTIALS %.4f s %s: agree %+.2f -> %+.2f measured %s, room %d, turned %d samples\n",
+                               (startSample + anchor.at) / static_cast<double>(formantSampleRate), anchor.kind,
+                               was.agreement, now.agreement, by, room, reach);
+              }
+            }
+
             for (int sample = firstSample; sample < lastSample; ++sample) {
               float leftBlend = 1.0f;
               if (fadeLeft && sample < leftFadeEnd)
@@ -2584,6 +2772,23 @@ void IncrementalSynthesizer::runPass(ProgressCallback onProgress, CompleteCallba
               mask = std::max(mask, blend);
             }
           }
+
+          // Debug: the parts of a handover, as raw float32 (render as heard,
+          // what it meets, the render's share, their sum), 150 ms either side
+          // of PITCHNET_HANDOVER_DUMP seconds, into PITCHNET_HANDOVER_DUMP_TO.
+          if (const char *dumpAt = std::getenv("PITCHNET_HANDOVER_DUMP"))
+            if (const char *dumpTo = std::getenv("PITCHNET_HANDOVER_DUMP_TO")) {
+              const int centre = static_cast<int>(std::atof(dumpAt) * formantSampleRate) - static_cast<int>(startSample);
+              const int half = static_cast<int>(0.15 * formantSampleRate);
+              if (centre - half >= 0 && centre + half < samplesToWrite &&
+                  commitMask[static_cast<size_t>(centre)] > 0.0f)
+                if (FILE *file = std::fopen(dumpTo, "wb")) {
+                  for (const auto *part : {&heardRender, &recordedHeard, &renderShare, &committed})
+                    std::fwrite(part->data() + (centre - half), sizeof(float), static_cast<size_t>(2 * half), file);
+                  std::fclose(file);
+                  std::fprintf(stderr, "DUMP %d Hz, %d samples a part\n", static_cast<int>(formantSampleRate), 2 * half);
+                }
+            }
 
           // The check itself, on what is about to be written: every handover
           // measured as it is heard, and one still out of level or out of
@@ -2697,7 +2902,6 @@ void IncrementalSynthesizer::runPass(ProgressCallback onProgress, CompleteCallba
           // own stands a few ms from the one put back above the crossover,
           // and R3's comes with an echo ahead of it. `audio` gives way to
           // `truth` through the bursts found in `truth`, samples [from, to).
-          const bool burstsKept = !usePsola && std::getenv("PITCHNET_RENDER_BURSTS") == nullptr;
           const bool burstsPrinted = std::getenv("PITCHNET_BURST_LOG") != nullptr;
           const auto keepBursts = [&](std::vector<float> &audio, const std::vector<float> &truth,
                                       int from, int to) {
@@ -2707,15 +2911,7 @@ void IncrementalSynthesizer::runPass(ProgressCallback onProgress, CompleteCallba
               return true;
             std::vector<float> mine(audio.begin() + from, audio.begin() + to);
             const std::vector<float> theirs(truth.begin() + from, truth.begin() + to);
-            const int frames = static_cast<int>(toneRecordedHz.size());
-            const auto periodAt = [&](int sample) {
-              const int frame = std::clamp((sample + from + hopSize / 2) / hopSize, 0, std::max(0, frames - 1));
-              for (int d = 0; d <= 3 && frames > 0; ++d)
-                for (const int f : {frame - d, frame + d})
-                  if (f >= 0 && f < frames && toneRecordedHz[static_cast<size_t>(f)] > 0.0f)
-                    return static_cast<double>(formantSampleRate) / toneRecordedHz[static_cast<size_t>(f)];
-              return 0.0;
-            };
+            const auto periodAt = [&](int sample) { return recordedPeriodAt(sample + from); };
             auto bursts = burstkeep::find(theirs, formantSampleRate, periodAt);
             if (std::getenv("PITCHNET_BURST_NARROW") == nullptr)
               burstkeep::widen(bursts, mine, theirs, formantSampleRate, highsCrossoverHz, periodAt);
