@@ -583,6 +583,9 @@ void layKindsOver(const float *source, int sourceSamples,
       // same noise whatever else the map moves, and on every channel.
       noise.seed = static_cast<std::uint32_t>(settings.seed) ^
                    (static_cast<std::uint32_t>(span.sourceFrame) * 2654435761u);
+      // From the breath alone (NoiseStretch.h).
+      noise.sourceFrom = std::llround(inputAt(static_cast<double>(span.start)));
+      noise.sourceTo = std::llround(inputAt(static_cast<double>(span.end)));
       noiseStretch(source, sourceSamples, inputAt, otherFirst, otherLast, other.data(), noise);
     }
     if (std::getenv("PITCHNET_WARP_LOG") != nullptr)

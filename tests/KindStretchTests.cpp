@@ -298,9 +298,141 @@ void noiseIsTheSameForTheSameSeed()
   };
   CHECK(render(3) == render(3));
   CHECK(render(3) != render(4));
-  CHECK(warp::noiseStretchWindow({44100.0}) == 1024);
-  CHECK(warp::noiseStretchWindow({48000.0}) == 1024);
-  CHECK(warp::noiseStretchWindow({96000.0}) == 2048);
+  CHECK(warp::noiseStretchWindow({44100.0}) == 2048);
+  CHECK(warp::noiseStretchWindow({48000.0}) == 2048);
+  CHECK(warp::noiseStretchWindow({96000.0}) == 4096);
+}
+
+// A vowel starting right after a breath (晚餐歌 2:52.781, 2026-12-14): made
+// again from the breath alone, the breath's end is not the vowel ahead of
+// itself.
+void noiseMadeAgainKeepsToItsSpan()
+{
+  auto source = whiteNoise(88200, 0.01f);
+  const int from = 20000, to = 30000;
+  for (int i = to; i < static_cast<int>(source.size()); ++i)
+    source[static_cast<size_t>(i)] += static_cast<float>(0.5 * std::sin(2.0 * 3.14159265358979323846 * 300.0 * i / kRate));
+  const int first = 40000, count = static_cast<int>((to - from) * 1.4);
+  const auto lastOf = [&](bool limited)
+  {
+    std::vector<float> out(static_cast<size_t>(count));
+    warp::NoiseStretchSettings settings;
+    if (limited)
+    {
+      settings.sourceFrom = from;
+      settings.sourceTo = to;
+    }
+    warp::noiseStretch(source.data(), static_cast<int>(source.size()),
+                       [&](double t) { return from + (t - first) / 1.4; }, first, first + count,
+                       out.data(), settings);
+    return std::pair<double, double>(rmsDb(out.data(), count - 441, count), rmsDb(out.data(), count / 2 - 2205, count / 2 + 2205));
+  };
+  const auto all = lastOf(false), own = lastOf(true);
+  const double breath = rmsDb(source.data(), from, to);
+  std::printf("noise made again, its last 10 ms: reading past its end %.1f dB, from the span alone %.1f (the breath %.1f; its middle %.1f)\n",
+              all.first, own.first, breath, own.second);
+  CHECK(all.first > breath + 10.0); // what it is kept from
+  CHECK(std::abs(own.first - breath) < 3.0);
+  CHECK(std::abs(own.second - breath) < 1.5);
+  CHECK(std::abs(all.second - own.second) < 0.01); // its middle is the same noise
+}
+
+// A breath that swells 30 dB (煙幕 3:37, 晚餐歌 3:44.389, 2026-12-14): on the
+// whole window the swell comes out 20 to 30 ms ahead of itself; near it the noise
+// is made on half windows, and where the breath is steady on whole ones.
+void noiseMadeAgainIsOnHalfWindowsWhereItChanges()
+{
+  auto source = whiteNoise(88200, 0.1f);
+  const int from = 20000, swell = 30000;
+  for (int i = 0; i < swell; ++i)
+    source[static_cast<size_t>(i)] *= 0.03f;
+  const int first = 40000, count = 28000;
+  const auto made = [&](bool halves, int which)
+  {
+    std::vector<float> out(static_cast<size_t>(count));
+    warp::NoiseStretchSettings settings;
+    settings.halfWindowsWhereItChanges = halves;
+    if (which == 1)
+      settings.windowSeconds *= 0.5;
+    warp::noiseStretch(source.data(), static_cast<int>(source.size()),
+                       [&](double t) { return from + (t - first) / 1.4; }, first, first + count,
+                       out.data(), settings);
+    return out;
+  };
+  const auto whole = made(false, 0), halfOnly = made(false, 1), mixed = made(true, 0);
+  const int at = static_cast<int>((swell - from) * 1.4); // the swell on the timeline
+  // 30 to 16 ms before the swell (within 12 ms of it nothing is told from the map)
+  const int a = at - 1323, b = at - 706;
+  const double before = rmsDb(source.data(), swell - 4410, swell - 441);
+  const double wholeAhead = rmsDb(whole.data(), a, b) - before, halfAhead = rmsDb(halfOnly.data(), a, b) - before,
+               mixedAhead = rmsDb(mixed.data(), a, b) - before;
+  // Steady, well after it: the whole windows' own samples.
+  bool same = true;
+  for (int i = at + 8000; i < at + 12000; ++i)
+    same = same && mixed[static_cast<size_t>(i)] == whole[static_cast<size_t>(i)];
+  std::printf("a breath swelling 30 dB, 30 to 16 ms before the swell over the breath there: whole windows %+.1f dB, "
+              "half %+.1f, as made %+.1f; steady after it the whole windows' samples %d\n",
+              wholeAhead, halfAhead, mixedAhead, same);
+  CHECK(wholeAhead > 8.0); // what it is kept from
+  CHECK(wholeAhead - mixedAhead > 8.0);
+  CHECK(mixedAhead < 6.0); // under what is told from the map (8 dB)
+  CHECK(same);
+}
+
+// A narrow resonance through a breath (a line at 1.7 kHz, 煙幕 5:17.676,
+// 2026-12-14): made again, its level is drawn anew with every window. On
+// windows of 2048 it wavers half as fast as on 1024, where it was heard as
+// "phaser 感".
+void aLineInABreathWaversSlowlyMadeAgain()
+{
+  constexpr double kTwoPi = 2.0 * 3.14159265358979323846;
+  auto source = whiteNoise(88200, 0.01f);
+  for (int i = 0; i < static_cast<int>(source.size()); ++i)
+    source[static_cast<size_t>(i)] += static_cast<float>(0.1 * std::sin(kTwoPi * 1700.0 * i / kRate));
+  const int first = 20000, count = 44100;
+  // The line's level every 5 ms (10 ms of it, at 1700 Hz), and how far it
+  // moves from one to the next, in dB.
+  const auto wavering = [&](const std::vector<float> &x, int from, int to)
+  {
+    const int step = static_cast<int>(0.005 * kRate), length = 2 * step;
+    double moved = 0.0, last = 0.0;
+    int n = 0;
+    for (int at = from; at + length <= to; at += step)
+    {
+      double re = 0.0, im = 0.0;
+      for (int i = 0; i < length; ++i)
+      {
+        const double w = 0.5 - 0.5 * std::cos(kTwoPi * (i + 0.5) / length);
+        re += w * x[static_cast<size_t>(at + i)] * std::cos(kTwoPi * 1700.0 * (at + i) / kRate);
+        im += w * x[static_cast<size_t>(at + i)] * std::sin(kTwoPi * 1700.0 * (at + i) / kRate);
+      }
+      const double db = 10.0 * std::log10(re * re + im * im + 1.0e-12);
+      if (n > 0)
+        moved += std::abs(db - last);
+      last = db;
+      ++n;
+    }
+    return moved / std::max(1, n - 1);
+  };
+  const auto made = [&](double windowSeconds)
+  {
+    std::vector<float> out(static_cast<size_t>(count));
+    warp::NoiseStretchSettings settings;
+    if (windowSeconds > 0.0)
+      settings.windowSeconds = windowSeconds;
+    warp::noiseStretch(source.data(), static_cast<int>(source.size()),
+                       [&](double t) { return 10000.0 + (t - first) / 1.4; }, first, first + count,
+                       out.data(), settings);
+    return wavering(out, 4096, count - 4096);
+  };
+  const double recorded = wavering(source, 10000, 40000), asItIs = made(0.0), half = made(0.0213),
+               twice = made(0.0853);
+  std::printf("a line in a breath, its level from one 5 ms to the next: the recording %.2f dB, made again %.2f "
+              "(on 1024 %.2f, on 4096 %.2f)\n",
+              recorded, asItIs, half, twice);
+  CHECK(recorded < 0.2);
+  CHECK(asItIs < 0.65 * half);
+  CHECK(twice < 0.65 * asItIs);
 }
 
 // ---- which frame is which -----------------------------------------------------
@@ -1435,6 +1567,9 @@ int main()
   noiseKeepsItsLevel();
   noiseKeepsItsColourAndFollowsItsLoudness();
   noiseIsTheSameForTheSameSeed();
+  aLineInABreathWaversSlowlyMadeAgain();
+  noiseMadeAgainKeepsToItsSpan();
+  noiseMadeAgainIsOnHalfWindowsWhereItChanges();
   spliceAtUnityIsTheRecording();
   aSqueezedBreathIsTheRecordingSpliced();
   aStretchedBreathKeepsItsLevelAcrossItsSplices();

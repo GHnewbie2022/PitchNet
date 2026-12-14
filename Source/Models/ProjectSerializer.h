@@ -201,7 +201,10 @@ public:
     // 43: the rules for what does not stretch, and a breath's splices, past
     // 1.5x too (少女レイ 4:47.378 at 1.40x under a marker, 1.574x there: the
     // breath made again whole, "a little phaser", the user, 2026-12-14).
-    static constexpr int STRETCH_RULES = 43;
+    // 44: the noise made again (NoiseStretch) on windows of 2048 samples,
+    // not 1024 (煙幕 5:17.676 at 1.40x: a breath made again whole, "phaser
+    // 感", the user, 2026-12-14).
+    static constexpr int STRETCH_RULES = 44;
     // The rules a file's edited notes were rendered with ("synth"; none: 1).
     // A file rendered by older rules is laid out again as it is opened, every
     // edited note rendered anew, as for STRETCH_RULES (the user, 2026-12-08:
