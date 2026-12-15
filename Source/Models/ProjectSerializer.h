@@ -216,7 +216,7 @@ public:
     //      under 40 ms that the run plays twice is made again (a "j"); and a
     //      plosive's recording is left for its noise before it dies away (a
     //      dark line in a "chi").
-    static constexpr int STRETCH_RULES = 45;
+    static constexpr int STRETCH_RULES = 46;
     // The rules a file's edited notes were rendered with ("synth"; none: 1).
     // A file rendered by older rules is laid out again as it is opened, every
     // edited note rendered anew, as for STRETCH_RULES (the user, 2026-12-08:

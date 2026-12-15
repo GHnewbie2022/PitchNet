@@ -12,6 +12,7 @@
 #include "../Utils/NoteGainCurve.h"
 #include "../Utils/PitchCurveProcessor.h"
 
+#include <cstdio>
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -605,6 +606,14 @@ std::unique_ptr<LayoutJob> prepareLayout(Project &project)
   job->known = audioData.compositeMapKnown && audioData.waveform.getNumSamples() > 0;
   job->previous = audioData.compositeMap;
   job->kinds = sourceKinds(audioData);
+  // (PITCHNET_KINDS_DUMP=<file>: the kinds, one byte a map frame - what a
+  // test needs to stretch a cut of a recording as the song was.)
+  if (const char *dump = std::getenv("PITCHNET_KINDS_DUMP"); dump != nullptr && *dump != 0)
+    if (FILE *out = std::fopen(dump, "wb"))
+    {
+      std::fwrite(job->kinds.data(), 1, job->kinds.size(), out);
+      std::fclose(out);
+    }
   job->fromRecording = audioData.warpReferenceFromRecording;
   job->sourceAudio.makeCopyOf(audioData.sourceAudio);
   job->sourceRate = audioData.sourceSampleRate;

@@ -2954,6 +2954,346 @@ void aVowelRightAfterAnSIsNotRungAhead()
   CHECK(off < 1.0e-4);
 }
 
+// A cut of a song stretched as the song was: the map one straight line from
+// its start, a map frame 512 samples at 44.1 kHz, each frame what the
+// analysis took it for (runs of {kind, frames}; PITCHNET_KINDS_DUMP).
+std::vector<float> stretchedAsInTheSong(const std::vector<float> &cut, const std::vector<std::pair<int, int>> &kindRuns,
+                                        double ratio)
+{
+  // (A map is as long as its recording, so there is silence after the cut
+  // for it to be stretched into, as a song's recording is padded.)
+  const double hop = 512.0 * kRate / 44100.0, length = cut.size() / hop;
+  std::vector<float> source = cut;
+  source.resize(static_cast<size_t>((std::ceil(length * ratio) + 2.0) * hop), 0.0f);
+  const double padded = source.size() / hop;
+  std::vector<std::uint8_t> kinds;
+  for (const auto &r : kindRuns)
+    kinds.insert(kinds.end(), static_cast<size_t>(r.second), static_cast<std::uint8_t>(r.first));
+  kinds.resize(static_cast<size_t>(std::ceil(padded)), static_cast<std::uint8_t>(0));
+  WarpMap map(padded);
+  map.setAnchors({{length, length * ratio}});
+  std::vector<float> out(static_cast<size_t>(length * ratio * hop) + 512, 0.0f);
+  WarpedSourceSettings s;
+  s.sampleRate = kRate;
+  s.hopSize = hop;
+  s.kinds = &kinds;
+  renderWarpedSource(source.data(), static_cast<int>(source.size()), map, out.data(), static_cast<int>(out.size()), s);
+  return out;
+}
+
+// The level of the top of the band (the second difference: 12 dB an octave
+// up, nothing at 0 Hz).
+double brightDb(const float *x, int from, int to)
+{
+  double e = 0.0;
+  for (int i = from; i < to; ++i)
+  {
+    const double d = x[i] - 2.0 * x[i - 1] + x[i - 2];
+    e += d * d;
+  }
+  return 10.0 * std::log10(e / std::max(1, to - from) + 1.0e-20);
+}
+
+// How like the 8 ms from `x` are to the 8 ms `lag` before them, at their
+// most alike over lags of 3 to 40 ms (by the first difference, as the fill
+// finds what a run played twice).
+double mostLikeBefore(const float *x, int from, int to)
+{
+  double most = 0.0;
+  const int W = at(0.008);
+  for (int p = from; p + W <= to; p += at(0.001))
+    for (int lag = at(0.003); lag <= at(0.040); ++lag)
+    {
+      double ea = 1.0e-18, eb = 1.0e-18, ab = 0.0;
+      for (int k = 0; k < W; ++k)
+      {
+        const double u = x[p + k] - x[p + k - 1], v = x[p + k - lag] - x[p + k - lag - 1];
+        ea += u * u;
+        eb += v * v;
+        ab += u * v;
+      }
+      most = std::max(most, ab / std::sqrt(ea * eb));
+    }
+  return most;
+}
+
+// How many ms after the map has it the run plays the onset the recording
+// has at `sourceAt`: the first 3 ms of the run, from 10 ms before the map's
+// place, as loud over 2 kHz as the onset's own first 3 ms less 6 dB.
+double onsetLateMs(const std::vector<float> &source, const std::vector<float> &run, double sourceAt, double ratio)
+{
+  const int x = at(sourceAt), T = static_cast<int>(x * ratio), w = at(0.003);
+  const double level = aboveDb(source.data(), x, x + w) - 6.0;
+  for (int lag = -at(0.010); lag <= at(0.040); lag += at(0.0005))
+    if (aboveDb(run.data(), T + lag, T + lag + w) >= level)
+      return lag * 1000.0 / kRate;
+  return 40.0;
+}
+
+// Rule 45, on cuts of 晚餐歌 (the lead vocal; each from a rest to a rest on
+// the map's frames, 5 ms faded in and 20 ms out), stretched 1.40x as the
+// song was. Each holds what the user heard on 2026-12-15 and that the rule
+// is what holds it: with the rule's switch set the fault is there again.
+const std::vector<std::pair<int, int>> kChiGa = {{0, 231}, {1, 13}, {0, 145}, {1, 5}, {0, 5}};
+const std::vector<std::pair<int, int>> kJyo = {{0, 49}, {1, 25}, {2, 8}, {0, 20}, {1, 3}, {0, 159}};
+const std::vector<std::pair<int, int>> kOnsets = {{0, 144}, {1, 4}, {0, 203}};
+
+std::vector<float> without(const char *rule, const std::vector<float> &source, const std::vector<std::pair<int, int>> &kinds)
+{
+  // (One switch, or several with commas between.)
+  std::vector<std::string> rules;
+  for (const char *c = rule, *from = rule;; ++c)
+    if (*c == ',' || *c == 0)
+    {
+      rules.emplace_back(from, c);
+      from = c + 1;
+      if (*c == 0)
+        break;
+    }
+  for (const auto &r : rules)
+    setenv(r.c_str(), "1", 1);
+  auto run = stretchedAsInTheSong(source, kinds, 1.4);
+  for (const auto &r : rules)
+    unsetenv(r.c_str());
+  return run;
+}
+
+// 19.203 to 23.835 s: the "chi" at 21.926 s, 86 ms long and dying from 25 ms
+// before its end. Left for its noise 15 ms before the end, the last the
+// recording played was down and the noise after it up again: a dark line
+// in the middle of the consonant (0:30.700 of the song at 1.40x: "中間有剪貼
+// 痕跡一條 gap"). The top of the band holds its level through it.
+void aConsonantIsLeftForItsNoiseWhileItHoldsItsLevel()
+{
+  const auto source = recording("bansanka_chi_ga_19203-23835.wav");
+  CHECK(source.size() == 222354);
+  if (source.size() != 222354)
+    return;
+  const auto now = stretchedAsInTheSong(source, kChiGa, 1.4), was = without("PITCHNET_PLOSIVE_LEFT_LATE", source, kChiGa);
+  // The darkest 3 ms from 24 to 8 ms before 2.740 s of the cut, where the
+  // recording holds its level.
+  const auto darkest = [](const std::vector<float> &x, double ratio) {
+    double least = 0.0;
+    for (int ms = -24; ms <= -8; ++ms)
+    {
+      const int c = static_cast<int>(at(2.740 + ms / 1000.0) * ratio);
+      least = std::min(least, brightDb(x.data(), c, c + at(0.003)));
+    }
+    return least;
+  };
+  const double recorded = darkest(source, 1.0), held = darkest(now, 1.4), dipped = darkest(was, 1.4);
+  std::printf("the \"chi\" (21.926 s of 晚餐歌) at 1.40x: its darkest 3 ms recorded %.1f dB, now %.1f, left late %.1f\n", recorded, held,
+              dipped);
+  CHECK(held > recorded - 4.0);
+  CHECK(dipped < recorded - 6.0);
+}
+
+// The same cut: the "ga" at 22.055 s, right after the quiet that follows the
+// "chi". An onset next to a quiet after a sound was skipped as one next to a
+// span of noise is, and the run rang it ahead: the "g" heard twice (0:30.877
+// of the song at 1.40x: "ga 前方多貼一次 g"). Over 2 kHz the 12 ms before it
+// are as quiet as recorded.
+void anOnsetAfterTheQuietThatFollowsASoundIsNotRungAhead()
+{
+  const auto source = recording("bansanka_chi_ga_19203-23835.wav");
+  if (source.size() != 222354)
+    return;
+  const auto now = stretchedAsInTheSong(source, kChiGa, 1.4), was = without("PITCHNET_ONSET_SKIP_AFTER_QUIET,PITCHNET_RISE_STEADY_ONLY", source, kChiGa);
+  const auto loudest = [](const std::vector<float> &x, double ratio) {
+    double most = -300.0;
+    for (int ms = 0; ms <= 12; ++ms)
+    {
+      const int c = static_cast<int>(at(2.837 + ms / 1000.0) * ratio);
+      most = std::max(most, aboveDb(x.data(), c, c + at(0.003)));
+    }
+    return most;
+  };
+  const double recorded = loudest(source, 1.0), quiet = loudest(now, 1.4), rung = loudest(was, 1.4);
+  std::printf("the 12 ms before the \"ga\" (22.055 s): over 2 kHz recorded %.1f dB, now %.1f, skipped %.1f\n", recorded, quiet, rung);
+  CHECK(quiet < recorded + 6.0);
+  CHECK(rung > recorded + 20.0);
+}
+
+// 62.938 to 66.003 s: the "j" of "jyo" at 64.136 s, a span of 34 ms. Under
+// 40 ms no span was made again and the layer's own splice stood: 14 ms of
+// the "j" twice, wave for wave (1:29.790 of the song at 1.40x: "j 被重覆貼兩
+// 次"). No 8 ms of it are the 8 ms some 3 to 40 ms before.
+void aShortNoiseTheRunPlayedTwiceIsMadeAgain()
+{
+  const auto source = recording("bansanka_jyo_62938-66003.wav");
+  CHECK(source.size() == 147122);
+  if (source.size() != 147122)
+    return;
+  const auto now = stretchedAsInTheSong(source, kJyo, 1.4), was = without("PITCHNET_SHORT_SPANS_AS_RENDERED", source, kJyo);
+  const double recorded = mostLikeBefore(source.data(), at(1.180), at(1.215)),
+               once = mostLikeBefore(now.data(), at(1.180 * 1.4), at(1.215 * 1.4)),
+               twice = mostLikeBefore(was.data(), at(1.180 * 1.4), at(1.215 * 1.4));
+  std::printf("the \"j\" (64.136 s): most like what came 3 to 40 ms before: recorded %.2f, now %.2f, as rendered %.2f\n", recorded, once,
+              twice);
+  CHECK(once < 0.6);
+  CHECK(twice > 0.9);
+}
+
+// 31.475 to 35.550 s, and the "ga" above: onsets are played where the map
+// has them. Covered by the recording as late as the run was, they came 8 to
+// 17 ms late (71 of 晚餐歌's at 1.40x 6 ms and more; 0:47.358 of the song the
+// one at 33.823 s here), and with the beat taken where the wave first
+// repeats instead of at the vowel's, the one at 31.824 s 8 ms.
+void anOnsetIsPlayedWhereTheMapHasItByTheVowelsBeat()
+{
+  const auto source = recording("bansanka_onset_31475-35550.wav"), ga = recording("bansanka_chi_ga_19203-23835.wav");
+  CHECK(source.size() == 195605);
+  if (source.size() != 195605 || ga.size() != 222354)
+    return;
+  const auto now = stretchedAsInTheSong(source, kOnsets, 1.4), gaNow = stretchedAsInTheSong(ga, kChiGa, 1.4);
+  struct Case
+  {
+    const char *rule;
+    const std::vector<float> &source, &now;
+    const std::vector<std::pair<int, int>> &kinds;
+    double at;
+  };
+  for (const Case &c : {Case{"PITCHNET_ONSET_LATE", source, now, kOnsets, 2.348}, Case{"PITCHNET_ONSET_LATE", ga, gaNow, kChiGa, 2.855},
+                        Case{"PITCHNET_BEATS_AS_BEFORE", ga, gaNow, kChiGa, 2.855},
+                        Case{"PITCHNET_ONSET_BEAT_AT_VOICE,PITCHNET_ONSET_NO_FURTHER_BEATS", source, now, kOnsets, 0.349}})
+  {
+    const double late = onsetLateMs(c.source, c.now, c.at, 1.4), was = onsetLateMs(c.source, without(c.rule, c.source, c.kinds), c.at, 1.4);
+    std::printf("the onset at %.3f s of its cut: %.1f ms after the map has it, %.1f with %s\n", c.at, late, was, c.rule);
+    CHECK(std::abs(late) <= 3.0);
+    CHECK(was >= late + 3.0);
+  }
+}
+
+// Rule 46. 晚餐歌 109.215 to 112.431 s: the onset at 109.865 s, a burst with
+// its voice 30 ms after and no steady noise between the two. No hand-back
+// within 100 ms had room for its beats, and it stayed 12 ms late (2:33.811
+// of the song at 1.40x). Looked for as far on as the voice goes, it is on
+// the map.
+void aLateOnsetIsOnTheMapWithItsBeatsDroppedFurtherOn()
+{
+  const auto source = recording("bansanka_late_onset_109215-112431.wav");
+  CHECK(source.size() == 154366);
+  if (source.size() != 154366)
+    return;
+  const std::vector<std::pair<int, int>> kinds = {{0, 277}};
+  const auto now = stretchedAsInTheSong(source, kinds, 1.4), was = without("PITCHNET_ONSET_NO_FURTHER_BEATS", source, kinds);
+  const double late = onsetLateMs(source, now, 0.650, 1.4), before = onsetLateMs(source, was, 0.650, 1.4);
+  std::printf("the onset at 109.865 s of 晚餐歌 at 1.40x: %.1f ms after the map has it, %.1f looked for within 100 ms only\n", late, before);
+  // (A part of that late where it is nearer the map so: 5.5 ms.)
+  CHECK(std::abs(late) <= 6.0);
+  CHECK(before >= late + 5.0);
+}
+
+// 六等星 2.752 to 5.596 s: the "h" at 3.705 s, no voice in the 60 ms after it.
+// Such an onset was left late (7 ms: 0:05.187 of the song at 1.40x); it is on
+// the map, the time the copy is behind made again as noise.
+void anOnsetWithNoVoiceAfterItIsOnTheMap()
+{
+  const auto source = recording("rokutousei_h_2752-5596.wav");
+  CHECK(source.size() == 136533);
+  if (source.size() != 136533)
+    return;
+  const std::vector<std::pair<int, int>> kinds = {{0, 113}, {1, 5}, {0, 127}};
+  const auto now = stretchedAsInTheSong(source, kinds, 1.4), was = without("PITCHNET_ONSET_NO_NOISE_DROP", source, kinds);
+  const double late = onsetLateMs(source, now, 0.955, 1.4), before = onsetLateMs(source, was, 0.955, 1.4);
+  std::printf("the \"h\" at 3.707 s of 六等星 at 1.40x: %.1f ms after the map has it, %.1f left as it was\n", late, before);
+  CHECK(std::abs(late) <= 3.0);
+  CHECK(before >= late + 5.0);
+}
+
+// As onsetLateMs, for a vowel's start under 2 kHz.
+double vowelLateMs(const std::vector<float> &source, const std::vector<float> &run, double sourceAt, double ratio)
+{
+  const int x = at(sourceAt), T = static_cast<int>(x * ratio), w = at(0.004);
+  const double level = lowsDb(source.data(), x, x + w) - 6.0;
+  for (int lag = -at(0.012); lag <= at(0.040); lag += at(0.0005))
+    if (lowsDb(run.data(), T + lag, T + lag + w) >= level)
+      return lag * 1000.0 / kRate;
+  return 40.0;
+}
+
+// Rule 46, the erase before a rise and the beats looked for further, on
+// cuts of 晚餐歌 and 六等星 at 1.40x; each with its switch set has the fault
+// again.
+
+// 晚餐歌 119.142 to 121.115 s: the "ch" at 119.864 s. signalsmith rings it 25
+// ms ahead, 35 dB over the recording over 2 kHz, and the erase before a rise
+// left it for 9 dB of movement far under it (2:47.810 of the song).
+const std::vector<std::pair<int, int>> kCh = {{0, 62}, {1, 3}, {0, 59}, {1, 4}, {0, 27}, {1, 14}, {0, 1}};
+void aSharpNoiseIsNotRungAheadWhateverMovesBeforeIt()
+{
+  const auto source = recording("bansanka_ch_119142-121115.wav");
+  CHECK(source.size() == 94737);
+  if (source.size() != 94737)
+    return;
+  const auto now = stretchedAsInTheSong(source, kCh, 1.4), was = without("PITCHNET_RISE_STEADY_ONLY", source, kCh);
+  const int x = at(0.722), T = static_cast<int>(x * 1.4);
+  const double recorded = brightDb(source.data(), x - at(0.013), x - at(0.004));
+  const double held = brightDb(now.data(), T - at(0.018), T - at(0.006)), rung = brightDb(was.data(), T - at(0.018), T - at(0.006));
+  std::printf("the 18 to 6 ms before the \"ch\" (119.864 s of 晚餐歌) at 1.40x: recorded %.1f dB, now %.1f, where steady only %.1f\n", recorded,
+              held, rung);
+  CHECK(held <= recorded + 8.0);
+  CHECK(rung >= held + 20.0);
+}
+
+// The same cut, the vowel after that "ch" (120.636 s): no hand-back within
+// 60 ms had the room for its beats, and it came late by what the copy had
+// run ahead (2:48.892 of the song, 16 ms).
+void aVowelAfterANoiseHasItsBeatsLookedForFurther()
+{
+  const auto source = recording("bansanka_ch_119142-121115.wav");
+  if (source.size() != 94737)
+    return;
+  const auto now = stretchedAsInTheSong(source, kCh, 1.4), was = without("PITCHNET_SPAN_NO_FURTHER_BEATS", source, kCh);
+  const double late = vowelLateMs(source, now, 1.490, 1.4), before = vowelLateMs(source, was, 1.490, 1.4);
+  std::printf("the vowel after it (120.636 s): %.1f ms after the map has it, %.1f looked for within 60 ms only\n", late, before);
+  CHECK(std::abs(late) <= 2.0);
+  CHECK(before >= late + 2.5);
+}
+
+// 六等星 213.403 to 216.781 s: the vowel at 215.925 s, 45 ms after a "k". The
+// run starts it early under 1 kHz, 20 dB over the recording for the 15 ms
+// before it (5:02.295 of the song), where the highs do not rise at all.
+void aVowelIsNotStartedEarlyUnderTheHighs()
+{
+  const auto source = recording("rokutousei_vowel_213403-216781.wav");
+  CHECK(source.size() == 162168);
+  if (source.size() != 162168)
+    return;
+  const std::vector<std::pair<int, int>> kinds = {{0, 77}, {1, 9}, {0, 109}, {1, 9}, {0, 8}, {1, 5}, {0, 74}};
+  const auto now = stretchedAsInTheSong(source, kinds, 1.4);
+  const int x = at(2.522), T = static_cast<int>(x * 1.4);
+  const double recorded = lowsDb(source.data(), x - at(0.013), x - at(0.004)), held = lowsDb(now.data(), T - at(0.018), T - at(0.006));
+  std::printf("the 18 to 6 ms before a vowel (215.925 s of 六等星) at 1.40x, under 2 kHz: recorded %.1f dB, now %.1f", recorded, held);
+  CHECK(held <= recorded + 8.0);
+  for (const char *rule : {"PITCHNET_NO_LOW_RISES", "PITCHNET_RISE_CLEAR_OF_FILLS", "PITCHNET_LOW_RISE_AS_LONG"})
+  {
+    const auto was = without(rule, source, kinds);
+    const double early = lowsDb(was.data(), T - at(0.018), T - at(0.006));
+    std::printf("; %s %.1f", rule, early);
+    if (std::string(rule) == "PITCHNET_NO_LOW_RISES")
+      CHECK(early >= held + 10.0);
+  }
+  std::printf("\n");
+}
+
+// 六等星 159.904 to 162.342 s: the "ka" at 160.840 s. Its first place for a
+// drop is 60 ms on: on the map it would be 17 ms ahead by then, and it was
+// left 14.7 ms late (3:45.181 of the song). A part of that late, the rest
+// dropped further on.
+void anOnsetIsAPartLateWhereTheFirstDropIsFar()
+{
+  const auto source = recording("rokutousei_ka_159904-162342.wav");
+  CHECK(source.size() == 117029);
+  if (source.size() != 117029)
+    return;
+  const std::vector<std::pair<int, int>> kinds = {{0, 63}, {1, 12}, {0, 31}, {1, 5}, {0, 69}, {1, 13}, {0, 17}};
+  const auto now = stretchedAsInTheSong(source, kinds, 1.4), was = without("PITCHNET_FURTHER_ON_THE_MAP_ONLY", source, kinds);
+  const double late = onsetLateMs(source, now, 0.936, 1.4), before = onsetLateMs(source, was, 0.936, 1.4);
+  std::printf("the \"ka\" at 160.840 s of 六等星 at 1.40x: %.1f ms after the map has it, %.1f on the map or late only\n", late, before);
+  CHECK(late <= before - 4.0);
+}
+
 int main()
 {
 
@@ -3008,6 +3348,16 @@ int main()
   theLowsOfAGapAreTheBreathsOwn();
   anAffricatesGapDoesNotPlayTheVowelAfterIt();
   aVowelRightAfterAnSIsNotRungAhead();
+  aConsonantIsLeftForItsNoiseWhileItHoldsItsLevel();
+  anOnsetAfterTheQuietThatFollowsASoundIsNotRungAhead();
+  aShortNoiseTheRunPlayedTwiceIsMadeAgain();
+  anOnsetIsPlayedWhereTheMapHasItByTheVowelsBeat();
+  aLateOnsetIsOnTheMapWithItsBeatsDroppedFurtherOn();
+  anOnsetWithNoVoiceAfterItIsOnTheMap();
+  aSharpNoiseIsNotRungAheadWhateverMovesBeforeIt();
+  aVowelAfterANoiseHasItsBeatsLookedForFurther();
+  aVowelIsNotStartedEarlyUnderTheHighs();
+  anOnsetIsAPartLateWhereTheFirstDropIsFar();
   std::printf("StretchFillTests passed\n");
   return 0;
 }

@@ -274,6 +274,7 @@ struct Memo
     // behind the recording the fill plays there (in step with the run).
     long long handBack = -1, handBackAt = 0, handBackLag = 0;
     int handBackBeats = -1; // the beats it dropped in the voice it plays on into (-1: not a beat at a time)
+    std::string note;       // (for the log: how those beats were found)
     std::vector<long long> beatAt, beatBy; // those drops: where, and how far each
     long long tailLag = 0;                 // how far behind the recording the fill's end is
     bool tailKnown = false;                // (a breath's fill: its end is the recording at rate 1)
