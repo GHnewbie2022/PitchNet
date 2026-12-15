@@ -204,7 +204,19 @@ public:
     // 44: the noise made again (NoiseStretch) on windows of 2048 samples,
     // not 1024 (煙幕 5:17.676 at 1.40x: a breath made again whole, "phaser
     // 感", the user, 2026-12-14).
-    static constexpr int STRETCH_RULES = 44;
+    //  45: nearer the recording as the map has it, the whole song checked
+    //      against it (whole.py; the user, 2026-12-15, four places in one
+    //      chorus of 晚餐歌 that were not in the recording). An onset after
+    //      the quiet a sound leaves is covered like any other (the run's
+    //      ring 22 ms before a "g"); a voice has its beat where what is
+    //      under 2 kHz comes up, a burst before it is played on the map with
+    //      the time between made again as noise, and with no noise there the
+    //      onset is the voice's and its beats are dropped as far on as it
+    //      takes (71 of 160 onsets 6 ms or more late, now 10); a noise span
+    //      under 40 ms that the run plays twice is made again (a "j"); and a
+    //      plosive's recording is left for its noise before it dies away (a
+    //      dark line in a "chi").
+    static constexpr int STRETCH_RULES = 45;
     // The rules a file's edited notes were rendered with ("synth"; none: 1).
     // A file rendered by older rules is laid out again as it is opened, every
     // edited note rendered anew, as for STRETCH_RULES (the user, 2026-12-08:
@@ -266,7 +278,12 @@ public:
     //  14: only where the two have one period (HandoverPartials.h): the
     //      head of a vowel after a burst, periods of 194 and 488 samples,
     //      had its first periods changed.
-    static constexpr int SYNTH_RULES = 14;
+    //  15: between the notes the curve goes on as the recording does, from
+    //      where the note left it (GapPitch.h): it fell to the note's name
+    //      in one frame while the voice was still dying away, and the
+    //      vocoder's last periods went semitones up and down (the user,
+    //      2026-12-15: "na 的尾音有抖抖的感覺，原始錄音沒有").
+    static constexpr int SYNTH_RULES = 15;
     static constexpr int FIRST_WARP_FORMAT_VERSION = 6;
 
     /** True when the last fromJson()/fromBinaryArchive() call refused a

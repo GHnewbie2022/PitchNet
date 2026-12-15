@@ -66,6 +66,7 @@ set(PITCHNET_TEST_SOURCES
     SpliceAlignmentTests.cpp
     HandoverCheckTests.cpp
     HandoverPartialsTests.cpp
+    GapPitchTests.cpp
     PlayedMelTests.cpp
     BurstKeepTests.cpp
     RenderReachTests.cpp

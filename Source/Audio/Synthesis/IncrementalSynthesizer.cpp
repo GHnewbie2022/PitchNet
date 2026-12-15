@@ -4,6 +4,7 @@
 #include "PlayedMel.h"
 #include "BurstKeep.h"
 #include "HandoverPartials.h"
+#include "GapPitch.h"
 #include "BreathSibilanceProtection.h"
 #include "FormantShifter.h"
 #include "../BreathSibilanceAnalysis.h"
@@ -1032,6 +1033,31 @@ void IncrementalSynthesizer::runPass(ProgressCallback onProgress, CompleteCallba
     for (int frame = std::max(startFrame, note.getStartFrame());
          frame < std::min(endFrame, note.getEndFrame()); ++frame)
       formantShifts[frame - startFrame] += note.getFormantShift();
+  }
+  // Between the notes the curve goes on as the recording does (GapPitch.h).
+  if (std::getenv("PITCHNET_GAP_PITCH_FLAT") == nullptr) {
+    const auto &recorded = audioData.denseF0.empty() ? audioData.f0 : audioData.denseF0;
+    const auto sourceFrames = buildSourceFrameMap(startFrame, endFrame);
+    std::vector<float> recordedHz(adjustedF0Range.size(), 0.0f);
+    if (!recorded.empty())
+      for (size_t f = 0; f < recordedHz.size() && f < sourceFrames.size(); ++f)
+        recordedHz[f] = interpolateF0(recorded, sourceFrames[f]);
+    std::vector<char> inNote(adjustedF0Range.size(), 0);
+    for (const auto &note : project->getNotes()) {
+      if (note.isRest()) continue;
+      for (int frame = std::max(startFrame, note.getStartFrame());
+           frame < std::min(endFrame, note.getEndFrame()); ++frame)
+        inNote[static_cast<size_t>(frame - startFrame)] = 1;
+    }
+    const auto flat = adjustedF0Range;
+    adjustedF0Range = gappitch::through(adjustedF0Range, recordedHz, inNote);
+    if (std::getenv("PITCHNET_GAP_PITCH_LOG") != nullptr)
+      for (size_t f = 0; f < flat.size(); ++f)
+        if (!inNote[f] && ((f > 0 && inNote[f - 1]) || (f > 1 && inNote[f - 2]) || (f > 2 && inNote[f - 3]) || (f > 3 && inNote[f - 4]) ||
+                           (f + 1 < flat.size() && inNote[f + 1]) || std::abs(flat[f] - adjustedF0Range[f]) > 0.01f))
+          std::fprintf(stderr, "GAPPITCH %.4f s frame %d: named %.1f Hz, recording %.1f Hz, now %.1f Hz; in note before %.1f Hz\n",
+                       (startFrame + static_cast<int>(f)) * 512.0 / 44100.0, startFrame + static_cast<int>(f), flat[f], recordedHz[f],
+                       adjustedF0Range[f], f > 0 ? flat[f - 1] : 0.0f);
   }
   const auto formantF0 = adjustedF0Range;
   const int formantSampleRate = audioData.sampleRate;
@@ -2464,16 +2490,29 @@ void IncrementalSynthesizer::runPass(ProgressCallback onProgress, CompleteCallba
                 // shift. Noise against noise has nothing to line up.
                 const auto m = handover::measure(synthGained.data(), recordedHeard.data(), renderShare,
                                                  samplesToWrite, span, formantSampleRate, kMaxPeriodLag);
-                if (std::max(m.renderPeriodic, m.recordedPeriodic) < kVoiceAlike || m.best < kAlignable)
+                const auto passedOver = [&](const char *why) {
+                  if (std::getenv("PITCHNET_HANDOVER_LOG") != nullptr)
+                    std::fprintf(stderr,
+                                 "ANCHOR %.4f s handover not lined up (%s): agree %+.2f best %+.2f at %+d; render %.1f dB "
+                                 "periodic %.2f / %.0f, recording %.1f dB periodic %.2f / %.0f\n",
+                                 (startSample + centre) / static_cast<double>(formantSampleRate), why, m.agreement, m.best,
+                                 m.bestLag, m.renderDb, m.renderPeriodic, m.renderPeriod, m.recordedDb, m.recordedPeriodic,
+                                 m.recordedPeriod);
+                };
+                if (std::max(m.renderPeriodic, m.recordedPeriodic) < kVoiceAlike || m.best < kAlignable) {
+                  passedOver(m.best < kAlignable ? "alike at no shift" : "no voice");
                   continue;
+                }
                 // Nor has one that is not heard: the quieter of the two under
                 // kHeardDb leaves no notch to hear, and its shift is carried
                 // by everything the stretch holds before the next anchor - a
                 // closure at -68 dB moved the "da" a second before it 5.4 ms
                 // off the recording's (晚餐歌 at 81.49 s, once the bursts'
                 // handovers were lined up as well).
-                if (!handover::bothHeard(m) && std::getenv("PITCHNET_ANCHOR_UNHEARD") == nullptr)
+                if (!handover::bothHeard(m) && std::getenv("PITCHNET_ANCHOR_UNHEARD") == nullptr) {
+                  passedOver("not heard");
                   continue;
+                }
                 Anchor anchor{centre, {}};
                 anchor.against = recordedHeard.data();
                 anchor.render = &synthGained;
@@ -2524,6 +2563,22 @@ void IncrementalSynthesizer::runPass(ProgressCallback onProgress, CompleteCallba
                   return false;
               return true;
             };
+            // Lined up, heard, and looked at again by the check's own measure:
+            // what is lined up is decided on the render as it is made, and the
+            // check below measures it where the anchors around it have put
+            // it. A handover just under a voice by the one (how like itself
+            // a period on: 0.46, 六等星 at 79.88 s, every note lowered 0.1)
+            // was a voice by the other (0.51), left as rendered and reported
+            // out of phase at -26 dB, the two alike at +0.84 a fifth of a
+            // period off. So what the check would report out of phase with
+            // nothing lined up there is lined up too, and the whole placed
+            // again (SYNTH_RULES 15; at most kRounds times: every round adds
+            // an anchor or is the last).
+            constexpr int kRounds = 4;
+            std::vector<Anchor> anchors;
+            for (int round = 0;; ++round) {
+            for (auto &anchor : met)
+              anchor.placed = false;
             {
               std::vector<size_t> order(met.size());
               std::iota(order.begin(), order.end(), size_t{0});
@@ -2581,7 +2636,7 @@ void IncrementalSynthesizer::runPass(ProgressCallback onProgress, CompleteCallba
             // first anchor's shift up to it and its last one's after it (one
             // with none is left as rendered), so nothing glides where the
             // render is heard but between two anchors of one stretch.
-            std::vector<Anchor> anchors;
+            anchors.clear();
             std::sort(met.begin(), met.end(), [](const Anchor &a, const Anchor &b) { return a.at < b.at; });
             {
               size_t next = 0;
@@ -2618,10 +2673,6 @@ void IncrementalSynthesizer::runPass(ProgressCallback onProgress, CompleteCallba
             if (!spliceAligned)
               for (auto &anchor : anchors)
                 anchor.alignment = {};
-            if (journalOn)
-              for (size_t k = 0; k < anchors.size(); ++k)
-                journalSplices.push_back({startSample + anchors[k].at, anchors[k].kind,
-                                          anchors[k].alignment.lag, anchors[k].alignment.angle});
             size_t segment = 0;
             for (int sample = firstSample; sample < lastSample; ++sample) {
               while (segment + 2 < anchors.size() && sample >= anchors[segment + 1].at)
@@ -2640,6 +2691,43 @@ void IncrementalSynthesizer::runPass(ProgressCallback onProgress, CompleteCallba
                   renderShare[static_cast<size_t>(sample)] * heardRender[static_cast<size_t>(sample)] +
                   keptOriginal[static_cast<size_t>(sample)];
             }
+            if (!handoversChecked || round + 1 >= kRounds || std::getenv("PITCHNET_ANCHORS_ONCE") != nullptr)
+              break;
+            bool more = false;
+            for (const auto &span : handover::spans(renderShare, std::max(0, firstSample), lastSample)) {
+              const int centre = (span.from + span.to) / 2;
+              bool linedUp = false;
+              for (const auto &anchor : met)
+                linedUp = linedUp || (anchor.at == centre && anchor.against == recordedHeard.data());
+              if (linedUp)
+                continue;
+              const auto m = handover::measure(heardRender.data(), recordedHeard.data(), renderShare, samplesToWrite,
+                                               span, formantSampleRate, formantSampleRate / 140);
+              if (!handover::verdict(m).outOfPhase)
+                continue;
+              Anchor anchor{centre, {}};
+              anchor.against = recordedHeard.data();
+              anchor.render = &synthGained;
+              anchor.hilbert = &synthHilbert;
+              anchor.half = std::max(32, (span.to - span.from) / 2);
+              anchor.reach = handover::reach(m.renderPeriodic, m.renderPeriod,
+                                             splicealign::kMaxLagSamples, kMaxPeriodLag);
+              anchor.need = std::min(m.renderDb, m.recordedDb);
+              anchor.kind = "handover";
+              anchor.renderLies = span.renderComesIn ? 1 : -1;
+              met.push_back(anchor);
+              more = true;
+              if (std::getenv("PITCHNET_HANDOVER_LOG") != nullptr)
+                std::fprintf(stderr, "ANCHOR %.4f s handover lined up after all: agree %+.2f best %+.2f at %+d\n",
+                             (startSample + centre) / static_cast<double>(formantSampleRate), m.agreement, m.best, m.bestLag);
+            }
+            if (!more)
+              break;
+            }
+            if (journalOn)
+              for (size_t k = 0; k < anchors.size(); ++k)
+                journalSplices.push_back({startSample + anchors[k].at, anchors[k].kind,
+                                          anchors[k].alignment.lag, anchors[k].alignment.angle});
 
             // What one shift and one angle leave between the two is taken up
             // partial by partial (HandoverPartials.h): the loudest handover
